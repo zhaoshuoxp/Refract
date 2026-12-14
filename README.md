@@ -40,7 +40,7 @@ Refract covers the everyday work of a Prism project: entering data, the common a
 | | GraphPad Prism 11 | Refract |
 |---|---|---|
 | Price and license | Commercial, subscription | Free, GPL-3.0 open source |
-| Platforms | macOS, Windows | macOS (Apple silicon); Windows planned |
+| Platforms | macOS, Windows | macOS (Apple silicon), Windows (x64) |
 | Data table kinds | 8 | The same 8 |
 | Graph types | Many, with more variants per type | 100, 72 of them saved as Prism's own graph type |
 | Analyses | The full menu, including simulations | 49 in the dialog (no Simulate data or Generate curve) |
@@ -95,9 +95,9 @@ Every analysis was created in documents of generated data, computed by Prism 11.
 
 **macOS** (Apple silicon, macOS 14.4 or later): download `Refract-<version>-macos-arm64.dmg` from the [Releases](../../releases) page, open it and drag Refract to Applications. The app is not signed with a Developer ID yet, so the first time, right-click Refract ▸ **Open**, then **Open** again.
 
-**Windows:** planned; the installer script exists but has not been built or tested yet.
+**Windows** (x64, Windows 10 1809 or later): download `Refract-<version>-windows-x64-setup.exe` from the [Releases](../../releases) page and run it. It installs for the current user without administrator rights. The installer is not code-signed yet, so SmartScreen may warn the first time: click **More info ▸ Run anyway**. The interface is the same as on macOS, with the menus in the window and Ctrl in place of Cmd.
 
-Refract appears in Finder's **Open With** list for `.prism` and `.pzfx` files; it never makes itself their default app. To check an installation, run `/Applications/Refract.app/Contents/MacOS/Refract selftest`.
+Refract appears in the **Open With** list (Finder on macOS, Explorer on Windows) for `.prism` and `.pzfx` files; it never makes itself their default app. To check an installation, run `/Applications/Refract.app/Contents/MacOS/Refract selftest` on macOS, or `"%LOCALAPPDATA%\Programs\Refract\Refract.exe" selftest --keep %TEMP%\refract-selftest` on Windows and read `selftest.txt` in that folder (the Windows app has no console).
 
 ## Use
 
@@ -125,8 +125,8 @@ How the file format works, and what was verified and how, is in [docs/format/fin
 ## Build packages
 
 - **macOS:** `tools/packaging/build_macos.sh` makes `dist/Refract-<version>-macos-<arch>.dmg` (ad-hoc signed; set `REFRACT_SIGN_ID` to sign and `REFRACT_NOTARY_PROFILE` to notarize). With Xcode installed it also builds the light and dark app icon.
-- **Windows (untested):** `tools\packaging\build_windows.ps1`, with Inno Setup 6.
-- The GitHub Actions workflow `.github/workflows/package.yml` builds the macOS package and runs its self-test.
+- **Windows:** `tools\packaging\build_windows.ps1` makes `dist\Refract-<version>-windows-x64-setup.exe`, with Inno Setup 6 (unsigned; set `REFRACT_SIGNTOOL_ARGS` to sign).
+- The GitHub Actions workflow `.github/workflows/package.yml` builds both packages and runs their self-tests; on Windows it first runs the test suite and saves screenshots of the app (`tools/packaging/ui_snapshots.py`) for comparing the look with macOS.
 
 ## License
 
