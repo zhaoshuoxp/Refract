@@ -77,6 +77,6 @@ def build_variants(seed_path: str, out_dir: str,
         manifest["variants"][name] = {"description": desc, "changes": ch}
         n = sum(len(v) for v in ch.values())
         print(f"{name:34s} {n:2d} entries changed  {desc}")
-    with open(os.path.join(out_dir, "manifest.json"), "w") as f:
+    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
     return manifest

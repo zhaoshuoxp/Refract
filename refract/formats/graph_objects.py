@@ -45,7 +45,7 @@ _templates: dict | None = None
 def templates() -> dict:
     global _templates
     if _templates is None:
-        with open(TEMPLATES) as f:
+        with open(TEMPLATES, encoding="utf-8") as f:
             _templates = json.load(f)
     return _templates
 

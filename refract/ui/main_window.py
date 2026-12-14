@@ -189,6 +189,11 @@ class MainWindow(QMainWindow):
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         for a in (None, self.a_save, self.a_save_as, self.a_close, None, self.a_export, self.a_print, self.a_report):
             m.addSeparator() if a is None else m.addAction(a)
+        if not look.MAC:  # macOS has Quit in the application menu
+            self.a_quit = self._action("Exit", self.close, QKeySequence.Quit)
+            self.a_quit.setMenuRole(QAction.MenuRole.QuitRole)
+            m.addSeparator()
+            m.addAction(self.a_quit)
         m = self.menuBar().addMenu("&Edit")
         for a in (self.a_undo, self.a_redo, None, self.a_cut, self.a_copy, self.a_paste, None, self.a_copy_graph):
             m.addSeparator() if a is None else m.addAction(a)
@@ -1191,7 +1196,7 @@ class MainWindow(QMainWindow):
 
     def open_request(self, path: str) -> None:
         """A file the system asks to open (Finder "Open With", a document dropped
-        on the Dock icon; refract.ui.app)."""
+        on the Dock icon, Windows "Open with"; refract.ui.app)."""
         if self.doc is not None and self.doc.path and os.path.abspath(self.doc.path) == os.path.abspath(path):
             self.raise_()
             return

@@ -56,5 +56,5 @@ def build_probes(seed_path: str, out_dir: str, probes: dict[str, tuple[str, Muta
             f.write(out)
         manifest["probes"][name] = desc
         print(f"{name:30s} {desc}")
-    with open(os.path.join(out_dir, "manifest.json"), "w") as f:
+    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)

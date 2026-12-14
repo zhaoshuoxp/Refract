@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..render import formatting as F
+from . import look
 from .format_graph import ColorButton
 
 # what each kind of object is called in the panel's heading
@@ -188,7 +189,7 @@ class ObjectPanel(QWidget):
         reset.clicked.connect(lambda: self.view.reset_object(self.key))
         self.form.addRow(reset)
         if len(chosen) <= 1:
-            self._note("Shift-click (or Cmd-click) other bars or symbols to format several data sets at once.")
+            self._note(f"Shift-click (or {look.MOD_KEY}-click) other bars or symbols to format several data sets at once.")
 
     def _shape_rows(self, sh: dict, i: int) -> None:
         self.heading.setText(f"{F.SHAPES.get(sh.get('kind'), 'Object')} {i + 1}")

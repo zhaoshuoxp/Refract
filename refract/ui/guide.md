@@ -47,7 +47,7 @@ Every new table comes with a graph sheet. The first time you open it, Refract as
 - Significance stars come from the table's first analysis with pairwise comparisons.
 - **Export** (Ctrl+E) saves the shown graph as PDF, SVG or PNG (300 dpi). Edit ▸ Copy Graph puts it on the clipboard as a picture; File ▸ Print prints it.
 
-A graph sheet shows the graph on a Letter page, as it will print. Pinch on the trackpad (or hold Ctrl/Cmd and scroll) to zoom; scroll to move around; hold Option and drag to move the page. Click the graph, or drag a box around it, to select it whole and drag it to another place on the page; the arrow keys nudge what is selected.
+A graph sheet shows the graph on a Letter page, as it will print. Pinch on the trackpad (or hold Ctrl/Cmd and scroll) to zoom; scroll to move around; hold Option (Alt on Windows) and drag, or drag with the middle button, to move the page. Click the graph, or drag a box around it, to select it whole and drag it to another place on the page; the arrow keys nudge what is selected.
 
 ### Texts on the graph
 

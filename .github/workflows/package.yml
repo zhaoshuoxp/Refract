@@ -1,6 +1,7 @@
 # Build the installable packages (PLAN phase 7) and run each one's self-test:
-# the macOS arm64 disk image (there is no Intel build), and on request the
-# Windows x64 installer, which waits until the macOS release is done. Unsigned
+# the macOS arm64 disk image (there is no Intel build) and the Windows x64
+# installer (after the test suite on Windows, with screenshots of the app on
+# Windows for comparing the look with macOS' as an artifact). Unsigned
 # unless the signing secrets are set (see tools/packaging/build_macos.sh,
 # build_windows.ps1). Run by hand (Actions > package > Run workflow) or on a
 # version tag.
@@ -9,15 +10,20 @@ name: package
 on:
   workflow_dispatch:
     inputs:
-      windows:
-        description: "Also build the Windows installer (not yet released)"
+      macos:
+        description: "Build the macOS disk image"
         type: boolean
-        default: false
+        default: true
+      windows:
+        description: "Build the Windows installer"
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 
 jobs:
   macos:
+    if: ${{ github.event_name == 'push' || inputs.macos }}
     runs-on: macos-14   # Apple silicon
     steps:
       - uses: actions/checkout@v4
@@ -33,13 +39,25 @@ jobs:
           path: dist/*.dmg
 
   windows:
-    if: ${{ inputs.windows }}
+    if: ${{ github.event_name == 'push' || inputs.windows }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Test suite
+        run: |
+          python -m pip install -q -e ".[dev]"
+          python -m pytest -q
+      - name: Screenshots (light and dark)
+        run: |
+          python tools/packaging/ui_snapshots.py snapshots/light --theme light
+          python tools/packaging/ui_snapshots.py snapshots/dark --theme dark
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refract-windows-screenshots
+          path: snapshots/
       - name: Inno Setup
         run: choco install innosetup -y --no-progress
       - name: Build, self-test and make the installer

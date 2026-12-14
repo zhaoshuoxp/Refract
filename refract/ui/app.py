@@ -56,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     app = _application_class()([sys.argv[0], *argv])
     app.setApplicationName(about.APP_NAME)
     app.setApplicationVersion(about.VERSION)
+    look.setup_platform(app)
     app.setWindowIcon(look.app_icon())
     w = MainWindow()
     if argv:

@@ -2,7 +2,7 @@
 build/icons/Refract.icns (macOS, via iconutil; the light variant),
 build/icons/Assets.car (macOS asset catalog via Xcode's actool from an Icon
 Composer icon: AppIcon in a light and a dark appearance, so Finder and the
-Dock follow the system theme; skipped without Xcode) and build/icons/Refract.ico (Windows, Qt's ico writer).
+Dock follow the system theme; skipped without Xcode) and build/icons/Refract.ico (Windows: every size Explorer and the taskbar ask for).
 
   .venv-build/bin/python tools/packaging/make_icon.py [OUT_DIR]
 """
@@ -47,6 +47,52 @@ def catalog(A, out: str) -> None:
     shutil.rmtree(work)
 
 
+ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
+
+
+def _dib(img) -> bytes:
+    """One icon image as an ICO bitmap entry: a BITMAPINFOHEADER (height
+    doubled for the mask), 32-bit BGRA rows bottom-up, an all-zero AND mask."""
+    import struct
+
+    from PySide6.QtGui import QImage
+
+    n = img.width()
+    img = img.convertToFormat(QImage.Format_ARGB32)  # BGRA in memory on little-endian systems
+    stride = img.bytesPerLine()
+    bits = bytes(img.constBits())
+    rows = b"".join(bits[y * stride:y * stride + 4 * n] for y in range(n - 1, -1, -1))
+    mask = b"\0" * (((n + 31) // 32) * 4 * n)
+    return struct.pack("<IiiHHIIiiII", 40, n, 2 * n, 1, 32, 0, len(rows) + len(mask), 0, 0, 0, 0) + rows + mask
+
+
+def write_ico(A, path: str) -> None:
+    """Refract.ico with ICO_SIZES (Qt's own writer stores a single image):
+    bitmaps up to 128 px, PNG for 256 px, as Windows' own icons are made."""
+    import struct
+
+    from PySide6.QtCore import QBuffer, QIODevice
+
+    blobs = []
+    for n in ICO_SIZES:
+        img = A.image(n)
+        if n >= 256:
+            buf = QBuffer()
+            buf.open(QIODevice.WriteOnly)
+            img.save(buf, "PNG")
+            blobs.append(bytes(buf.data()))
+        else:
+            blobs.append(_dib(img))
+    head = struct.pack("<HHH", 0, 1, len(blobs))
+    offset = 6 + 16 * len(blobs)
+    entries = b""
+    for n, b in zip(ICO_SIZES, blobs, strict=True):
+        entries += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(b), offset)
+        offset += len(b)
+    with open(path, "wb") as f:
+        f.write(head + entries + b"".join(blobs))
+
+
 def main() -> int:
     out = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "icons"))
     from refract.render import qt
@@ -65,9 +111,7 @@ def main() -> int:
         subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(out, "Refract.icns")], check=True)
         shutil.rmtree(iconset)
         catalog(A, out)
-    # .ico: Qt writes one image per file, so use the 256 px one (Windows scales it)
-    if not A.image(256).save(os.path.join(out, "Refract.ico"), "ICO"):
-        print("warning: this Qt has no ICO writer; Refract.ico not written")
+    write_ico(A, os.path.join(out, "Refract.ico"))
     A.image(1024).save(os.path.join(out, "Refract.png"))
     A.image(1024, True).save(os.path.join(out, "Refract-dark.png"))
     print("icons in", out)

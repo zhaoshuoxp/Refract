@@ -4,6 +4,7 @@ style sheet, the start page and recent files (docs/ui-spec.md §1, §2)."""
 from __future__ import annotations
 
 import os
+import sys
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import (
@@ -17,6 +18,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QLabel,
     QListWidget,
@@ -45,6 +47,40 @@ DARK = {
     "accent_soft": "#3f6ea8", "folder": "#d9b257", "list_hover": "#33363b", "base": "#1b1c1f",
     "bad": "#ff8a80",
 }
+
+
+MAC = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
+MOD_KEY = "Cmd" if MAC else "Ctrl"  # the key that adds to a selection, as named in hints
+APP_USER_MODEL_ID = "Refract.Refract"  # Windows taskbar identity (groups windows, shows Refract's icon)
+
+
+def setup_platform(app: QApplication) -> None:
+    """Make the desktop app look the same on every system; call once, right
+    after the application object is created. macOS keeps its native style
+    (the reference look). Elsewhere the Fusion style is used: it honours the
+    style sheet and the system's light or dark scheme the same way the macOS
+    style does, where Windows' own styles draw controls their own way (and
+    the Windows 10 one has no dark mode). The interface font is sized to
+    macOS' 13 px, the size every fixed width and style sheet font size here
+    was laid out for, and Helvetica (drawn icons, small labels) maps to
+    Arial where it is not installed."""
+    if MAC:
+        return
+    app.setStyle("Fusion")
+    f = app.font()
+    if WINDOWS:
+        f.setFamily("Segoe UI")
+    f.setPointSizeF(10)  # 13.3 px at 96 dpi, Windows' 100 % scale
+    app.setFont(f)
+    QFont.insertSubstitution("Helvetica", "Arial")
+    if WINDOWS:
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except (AttributeError, OSError):
+            pass
 
 
 def is_dark() -> bool:

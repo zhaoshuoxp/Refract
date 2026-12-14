@@ -37,7 +37,7 @@ def path() -> str | None:
 
 
 def _from_dir(d: str) -> dict[str, Seed]:
-    with open(os.path.join(d, "index.json")) as f:
+    with open(os.path.join(d, "index.json"), encoding="utf-8") as f:
         index = json.load(f)
     out: dict[str, Seed] = {}
     for kind, e in index.items():
@@ -86,7 +86,7 @@ def type_seed(key: str) -> Seed | None:
         _types = {}
         index = os.path.join(TYPES, "index.json")
         if os.path.exists(index):
-            with open(index) as f:
+            with open(index, encoding="utf-8") as f:
                 for k, e in json.load(f).items():
                     with open(os.path.join(TYPES, e["file"]), "rb") as g:
                         blob = g.read()
