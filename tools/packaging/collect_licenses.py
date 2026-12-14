@@ -102,7 +102,7 @@ def collect(out: str) -> list[str]:
         else:
             with open(dst, "w", encoding="utf-8") as f:
                 f.write(text)
-        written.append(name)
+        written.append(name.replace(os.sep, "/"))  # the same names on every system
 
     put("NOTICE.txt", text=about.about_text() + "\n")
     put("Refract/LICENSE.txt", os.path.join(ROOT, "LICENSE"))
