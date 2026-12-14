@@ -5,7 +5,7 @@ look across platforms (CI uploads them from the Windows build):
 
 Uses the real platform plugin (not offscreen), so fonts, style and scaling are
 the system's own. Writes start.png, then one PNG per sheet of a sample project
-(generated tables only), and the New Data Table dialog.
+(generated tables only), three graphs at 300 dpi and the New Data Table dialog.
 """
 
 from __future__ import annotations
@@ -74,6 +74,13 @@ def main() -> int:
         w.nav.setCurrentItem(item)
         name = "".join(c if c.isalnum() else "_" for c in item.text(0))[:40]
         shot(w, f"sheet_{i:02d}_{name}.png")
+
+    from refract.render import native
+
+    for i, ng in enumerate(doc.project.native_graphs[:3]):  # the drawing itself, at print resolution
+        g = native.graph(doc.project, ng, doc.results, doc.source_of)
+        qt.to_png(g, os.path.join(args.out, f"graph_{i + 1}_300dpi.png"), dpi=300)
+        print(f"wrote graph_{i + 1}_300dpi.png", flush=True)
 
     from refract.ui.new_table import NewTableDialog
 

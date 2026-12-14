@@ -252,6 +252,10 @@ def _font(family: str, size: float, bold: bool = False, italic: bool = False, un
     f.setItalic(italic)
     f.setUnderline(underline)
     f.setKerning(True)
+    # outline (design) metrics on every system: Windows hints glyphs to whole
+    # pixels by default, which changes text widths and so the layout (macOS
+    # never hints, and Prism lays graphs out in fractional points)
+    f.setHintingPreference(QFont.PreferNoHinting)
     return f
 
 
