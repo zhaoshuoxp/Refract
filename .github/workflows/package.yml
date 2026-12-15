@@ -152,7 +152,12 @@ jobs:
       - name: Desktop integration
         run: |
           export HOME="$(mktemp -d)"
-          ./Refract-*-linux-x86_64/Refract install-desktop
+          ./Refract-*-linux-x86_64/Refract install-desktop | tee out.txt
+          if grep -q "warning:" out.txt; then exit 1; fi
           desktop-file-validate "$HOME/.local/share/applications/org.refract.app.desktop"
           grep "application/x-p" "$HOME/.local/share/mime/globs2"
           ./Refract-*-linux-x86_64/Refract uninstall-desktop
+          rm -rf "$HOME/.local"
+          APPIMAGE_EXTRACT_AND_RUN=1 ./Refract-*-linux-x86_64.AppImage install-desktop | tee out.txt
+          if grep -q "warning:" out.txt; then exit 1; fi
+          grep "^Exec=.*AppImage" "$HOME/.local/share/applications/org.refract.app.desktop"

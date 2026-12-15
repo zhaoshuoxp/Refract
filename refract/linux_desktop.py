@@ -59,7 +59,7 @@ def desktop_entry(exec_args: list[str], icon: str = APP_ID) -> str:
         f"Exec={' '.join(quote(a) for a in exec_args)} %f",
         f"Icon={icon}",
         "Terminal=false",
-        "Categories=Science;Education;Math;DataVisualization;",
+        "Categories=Science;Math;DataVisualization;",
         "Keywords=graph;plot;statistics;ANOVA;regression;prism;pzfx;",
         f"MimeType={''.join(m + ';' for m, *_ in MIME_TYPES)}",
         f"StartupWMClass={about.APP_NAME}",
@@ -95,7 +95,9 @@ def _refresh(root: str) -> None:
                       ("gtk-update-icon-cache", os.path.join(root, "icons", "hicolor"))):
         if shutil.which(tool) and os.path.isdir(arg):
             extra = ["-q", "-t", "-f"] if tool == "gtk-update-icon-cache" else []
-            subprocess.run([tool, *extra, arg], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r = subprocess.run([tool, *extra, arg], check=False, capture_output=True, text=True)
+            if r.returncode:
+                print(f"warning: {tool} failed: {r.stderr.strip()[:300]}")
 
 
 def install(root: str | None = None) -> list[str]:

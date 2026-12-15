@@ -12,7 +12,7 @@ A project holds **data tables**, **info sheets**, **results** (one sheet per ana
 - **Save As** (Ctrl+Shift+S) can also turn a `.pzfx` file into a `.prism` file (see Working with Prism).
 - **Open Recent** lists the last eight files.
 
-On macOS you can also open a project from Finder with **Open With ▸ Refract**. Installing Refract does not change which application opens these files by default.
+On macOS you can also open a project from Finder with **Open With ▸ Refract** (on Windows, from Explorer; on Linux, from the file manager once `Refract install-desktop` has been run). Installing Refract does not change which application opens these files by default.
 
 ## Data tables
 
