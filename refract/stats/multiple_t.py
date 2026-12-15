@@ -3,7 +3,9 @@
 Input: a grouped table with two data sets; each row is one test of the row's
 replicates in data set A against data set B. Result keys, validity rules,
 thresholds and quirks follow Prism 11.1 (verified, tools/multi_t_parity.py;
-docs/format/findings.md).
+docs/format/findings.md). A row without variation (both groups constant, or
+equal differences / ratios when paired) is SD_ZERO: no P, and outside the
+corrected family like a row with too few values (verified, E-audit3).
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from fractions import Fraction
 import numpy as np
 from scipy import stats
 
+from . import two_sample as T2
 from .multiple_comparisons import _bky_qvalues, _holm_sidak
 
 U = "undefined"
@@ -50,10 +53,15 @@ def _t_unpaired(a, b, sign: int, welch: bool) -> dict:
     if welch:
         va, vb = a.var(ddof=1) / n1, b.var(ddof=1) / n2
         se = math.sqrt(va + vb)
-        df = (va + vb) ** 2 / (va ** 2 / (n1 - 1) + vb ** 2 / (n2 - 1))
+        df = (va + vb) ** 2 / (va ** 2 / (n1 - 1) + vb ** 2 / (n2 - 1)) if se else U
     else:
         df = n1 + n2 - 2
         se = math.sqrt((((a - a.mean()) ** 2).sum() + ((b - b.mean()) ** 2).sum()) / df * (1 / n1 + 1 / n2))
+    if se == 0:  # no variation in either group: no t, no P, not in the corrected family (verified)
+        return {"key": key, "test": "unpairedTTest", "status": "SD_ZERO", "p": None,
+                "fields": {"t": U, "df": U if df == U else float(df)},
+                "extra": ("differenceOfMeans", {"n1": n1, "mean1": m1, "n2": n2, "mean2": m2, "difference": diff,
+                                                "stdErrorOfDifference": 0.0})}
     t = abs(diff) / se
     return {"key": key, "test": "unpairedTTest", "status": "VALID", "p": float(2 * stats.t.sf(t, df)),
             "fields": {"t": t, "df": float(df)},
@@ -81,6 +89,11 @@ def paired(a, b, sign: int) -> dict:
                 "fields": {"t": U, "df": float(n - 2)},
                 "extra": ("meanOfDifferences", {"mean1": mean1, "mean2": mean2,
                                                 "meanOfDifferences": float(d.mean()) if n else U, "stdErrorOfDifferences": U})}
+    if T2.no_spread(d):  # every difference equal: SD_ZERO, as the single paired t test (verified)
+        return {"key": "pairedTTestModel", "test": "pairedTTest", "status": "SD_ZERO", "p": None,
+                "fields": {"t": U, "df": float(n - 1)},
+                "extra": ("meanOfDifferences", {"mean1": mean1, "mean2": mean2, "meanOfDifferences": float(d.mean()),
+                                                "stdErrorOfDifferences": 0.0})}
     se = float(d.std(ddof=1) / math.sqrt(n))
     t = abs(d.mean()) / se
     return {"key": "pairedTTestModel", "test": "pairedTTest", "status": "VALID", "p": float(2 * stats.t.sf(t, n - 1)),
@@ -103,6 +116,10 @@ def ratio_paired(a, b, sign: int) -> dict:
     if n < 2:
         return {"key": "ratioPairedTTestModel", "test": "ratioPairedTTest", "status": "TOO_FEW_POINTS", "p": None,
                 "fields": {"t": U, "df": float(n - 2)}, "extra": ("ratioOfPairs", {**base, "stdErrorOfLogRatios": U})}
+    if T2.no_spread(d):  # every ratio equal; Prism then reports the mean log ratio as the geometric mean
+        return {"key": "ratioPairedTTestModel", "test": "ratioPairedTTest", "status": "SD_ZERO", "p": None,
+                "fields": {"t": U, "df": float(n - 1)},
+                "extra": ("ratioOfPairs", {**base, "geometricMeanOfRatios": float(d.mean()), "stdErrorOfLogRatios": 0.0})}
     se = float(d.std(ddof=1) / math.sqrt(n))
     t = abs(d.mean()) / se
     return {"key": "ratioPairedTTestModel", "test": "ratioPairedTTest", "status": "VALID",
@@ -111,8 +128,6 @@ def ratio_paired(a, b, sign: int) -> dict:
 
 
 def mann_whitney(a, b, sign: int) -> dict:
-    from . import two_sample as T2
-
     a, b = _clean(a), _clean(b)
     g1, g2 = (b, a) if sign < 0 else (a, b)
     n1, n2 = len(g1), len(g2)
@@ -137,8 +152,6 @@ def mann_whitney(a, b, sign: int) -> dict:
 
 
 def wilcoxon(a, b, sign: int) -> dict:
-    from . import two_sample as T2
-
     x, y = _pairs(a, b)
     d = (y - x) if sign < 0 else (x - y)
     if len(d) < 3:

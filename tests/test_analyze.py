@@ -277,8 +277,11 @@ def test_phase8b_dialog_analyses_computed_from_tables():
     col = doc.add_table(T.make("column", "C", sample=True), with_graph=False)
     xy = doc.add_table(T.make("xy", "X", sample=True), with_graph=False)
     mv = doc.add_table(T.make("multivariable", "MV", sample=True), with_graph=False)
+    from refract.model.document import DataSet, DataTable
+    pv = doc.add_table(DataTable("P", "column", "y_single", [DataSet("P", [["0.001", "0.04", "0.3", "0.8"]])], 4),
+                       with_graph=False)  # a stack of P values (other values are refused, as in Prism)
     plan = [(col, "corr_matrix", {}, None), (col, "corr_matrix", {"design": "NONPARAMETRIC"}, None),
-            (col, "p_values", {}, [0]), (col, "frequency", {"tabulate": "RELATIVE_PERCENTAGES"}, None),
+            (pv, "p_values", {}, [0]), (col, "frequency", {"tabulate": "RELATIVE_PERCENTAGES"}, None),
             (mv, "mv_corr", {}, None), (xy, "correlation", {"pairs": "ALL_VS_ALL"}, None),
             (xy, "deming", {}, None), (xy, "smooth", {"what": "FIRST_DERIVATIVE"}, None),
             (xy, "nonlinear", {"equation": "line"}, None), (xy, "interpolate", {}, None)]

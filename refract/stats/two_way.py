@@ -72,14 +72,23 @@ def anova_terms(y, ri, ci, nr, nc, interaction: bool, ss_type: int = 3) -> dict:
     return {"ss": ss, "sse": sse_full}
 
 
+def fitted_interaction(cells, interaction: bool = True) -> bool:
+    """Whether the ordinary two-way fit includes the interaction: Prism fits main effects only when
+    a cell is empty, or without replicates (and saves includeInteractionTerm = false then)."""
+    g, y, _, _ = design(cells)
+    nr, nc = len(g), len(g[0])
+    if any(len(g[r][c]) == 0 for r in range(nr) for c in range(nc)) or len(y) <= nr * nc:
+        return False
+    return bool(interaction)
+
+
 def ordinary(cells, alpha: float = 0.05, interaction: bool = True, row_titles=None, col_titles=None,
              ss_type: int = 3) -> dict:
     g, y, ri, ci = design(cells)
     nr, nc = len(g), len(g[0])
     counts = np.array([[len(g[r][c]) for c in range(nc)] for r in range(nr)])
     n = len(y)
-    if (counts == 0).any() or n <= nr * nc:
-        interaction = False  # Prism fits main effects only when a cell is empty, or without replicates
+    interaction = fitted_interaction(cells, interaction)
     if n <= nr + nc - 1 or nr < 2 or nc < 2:
         raise ValueError("two-way ANOVA needs at least two rows and two data sets with values, "
                          "and more values than rows and data sets together")

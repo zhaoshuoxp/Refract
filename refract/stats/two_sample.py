@@ -299,11 +299,17 @@ def _no_test(key: str, status: str) -> dict:
     return {key + "Model": {"status": "VALID", key: {"status": status}}}
 
 
+def no_spread(d: np.ndarray) -> bool:
+    """All values equal, up to rounding: log ratios such as log 1 - log 2 and log 2 - log 4 differ in
+    the last bit, and Prism calls them SD_ZERO (verified, E-audit3)."""
+    return len(d) > 0 and float(np.ptp(d)) <= 1e-12 * float(np.abs(d).max())
+
+
 def _paired_status(d: np.ndarray) -> str | None:
     """Why paired differences cannot be tested (verified: equal differences are SD_ZERO)."""
     if len(d) < 2:
         return "TOO_FEW_POINTS"
-    if np.ptp(d) == 0:
+    if no_spread(d):
         return "SD_ZERO"
     return None
 

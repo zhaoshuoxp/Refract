@@ -53,22 +53,26 @@ def _ci_loglog(s: float, gw: float, z: float) -> tuple[float, float]:
     return s ** math.exp(z * se), s ** math.exp(-z * se)
 
 
+HALF_TOL = 1e-12  # S counts as exactly 0.5 within this (rounding of the product limit)
+
+
 def median_survival(km, z: float):
     """Median and its CI, as Prism:
     - median = first time with S <= 0.5; when S is exactly 0.5 there, the
-      average of that time and the next event time; "undefined" (inf) when S
-      stays above 0.5;
+      average of that time and the next event time (the last time on the
+      curve when no event follows); "undefined" (inf) when S stays above 0.5;
     - CI (Brookmeyer & Crowley): first times at which the lower / upper limit
       of the log-log band reaches 0.5; points with S = 0 (no band) are skipped,
       so an upper limit that never reaches 0.5 is +inf."""
     med = math.inf
     for i, r in enumerate(km):
-        if r[4] <= 0.5:
+        if r[4] <= 0.5 + HALF_TOL:  # S is a running product: 0.5 may come out as 0.5000000000000001
             med = r[0]
-            if r[4] == 0.5:
-                nxt = next((q[0] for q in km[i + 1:] if q[2] > 0), None)
-                if nxt is not None:
-                    med = (r[0] + nxt) / 2
+            if abs(r[4] - 0.5) <= HALF_TOL:
+                # the midpoint with the next event time, or with the last time on the curve when only
+                # censored subjects follow (verified, Prism stores that average)
+                nxt = next((q[0] for q in km[i + 1:] if q[2] > 0), km[-1][0])
+                med = (r[0] + nxt) / 2
             break
     band = [(r[0], *_ci_loglog(r[4], r[5], z)) for r in km if r[4] > 0]
     lo = next((t for t, lower, _ in band if lower <= 0.5), math.inf)

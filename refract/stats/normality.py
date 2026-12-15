@@ -25,14 +25,22 @@ def dagostino_pearson(x: np.ndarray, alpha: float) -> dict:
     return {"status": "VALID", "K2": float(k2), "pValue": _p(p, alpha)}
 
 
+AD_P_ZERO = 10.0  # corrected A2 from which Prism's P is 0 (verified: 9.967 -> 4.49e-24, 10.035 -> 0)
+
+
 def anderson_darling(x: np.ndarray, alpha: float) -> dict:
     n = len(x)
     z = np.sort((x - x.mean()) / x.std(ddof=1))
     cdf = stats.norm.cdf(z)
     i = np.arange(1, n + 1)
-    a2 = float(-n - np.sum((2 * i - 1) * (np.log(cdf) + np.log1p(-cdf[::-1]))) / n)
+    with np.errstate(divide="ignore"):
+        a2 = float(-n - np.sum((2 * i - 1) * (np.log(cdf) + np.log1p(-cdf[::-1]))) / n)
+    if not math.isfinite(a2):  # a CDF of exactly 0 or 1 (a far outlier): Prism reports no statistic
+        return {"status": "INVALID"}
     a = a2 * (1 + 0.75 / n + 2.25 / n ** 2)  # D'Agostino & Stephens (1986) correction
-    if a >= 0.6:
+    if a >= AD_P_ZERO:
+        p = 0.0  # beyond the approximation's range (it turns upward near a = 153): Prism reports 0
+    elif a >= 0.6:
         p = math.exp(1.2937 - 5.709 * a + 0.0186 * a * a)
     elif a >= 0.34:
         p = math.exp(0.9177 - 4.279 * a - 1.38 * a * a)
@@ -85,7 +93,8 @@ def _model(x: np.ndarray, which: dict, alpha: float, run: bool) -> dict:
                 continue
             t = fn(x, alpha)
             out[name] = t
-            passed = passed and t["pValue"]["value"] >= alpha
+            if "pValue" in t:  # a test without a statistic does not fail the column (as Prism)
+                passed = passed and t["pValue"]["value"] >= alpha
     out["allTestsPassed"] = passed
     return out
 

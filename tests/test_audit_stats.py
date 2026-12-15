@@ -504,7 +504,8 @@ def test_one_way_fdr_discoveries_are_judged_at_the_real_level():
 
 def test_prism_agrees_on_the_audit_cases():
     """The documents tools/audit_parity.py had Prism compute (corpus/auto/audit1, not in the
-    repository): every number Prism stored is reproduced, except the two cases listed there."""
+    repository): every number and status Prism stored is reproduced, except the differences listed
+    there (KNOWN, KNOWN_FIELDS)."""
     import glob
     import os
     import sys
@@ -523,7 +524,7 @@ def test_prism_agrees_on_the_audit_cases():
         for path in files:
             case = os.path.basename(os.path.dirname(path))
             key = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(path))))
-            for title, n, bad in audit_parity.differences(path):
+            for title, n, bad in audit_parity.differences(path, audit_parity.KNOWN_FIELDS.get((key, case), ())):
                 if (key, case) in audit_parity.KNOWN:
                     continue
                 assert not bad, (key, case, title, [(b.path, b.stored, b.ours) for b in bad[:3]])

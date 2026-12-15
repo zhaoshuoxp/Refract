@@ -8,6 +8,8 @@ up to the total (or 100 %), Prism still computes, with the status
 INVALID_PARAMETER_EXPECTED_COUNTS / _PERCENTAGES.
 
   * CHI_SQUARE_TEST: sum (O - E)^2 / E, df = outcomes - 1.
+  * an expected value of zero: no result, status INVALID_PARAMETER_EXPECTED_ZERO
+    (verified, E-audit3).
   * BINOMIAL_TEST (two outcomes): the exact binomial test of the first
     outcome's count, one-tailed in the direction observed, two-tailed by
     adding the outcomes no more likely than the one observed; each observed
@@ -43,6 +45,10 @@ def observed_expected(params: dict, columns: list) -> dict:
             exp.append(n * float(o.get("expectedPercentage") or 0.0) / 100)
         else:
             exp.append(float(o.get("expectedCount") or 0.0))
+    if any(e <= 0 for e in exp):
+        # verified: an expected count of zero is refused whatever was observed there (1 or 0);
+        # a negative one (not tried in Prism) is refused the same way
+        return {"status": {"error": "INVALID_PARAMETER_EXPECTED_ZERO", "warning": []}}
     status = "VALID"
     if pct and not math.isclose(sum(float((outs[k] if k < len(outs) else {}).get("expectedPercentage") or 0)
                                     for k in range(len(obs))), 100.0, abs_tol=1e-6):
@@ -57,7 +63,7 @@ def observed_expected(params: dict, columns: list) -> dict:
                            "value": {"observedCount": o, "expectedCount": e, "observedPercentage": 100 * o / n,
                                      "expectedPercentage": 100 * e / n}}
     if test == "CHI_SQUARE_TEST":
-        chi = sum((o - e) ** 2 / e for o, e in zip(obs, exp, strict=True) if e)
+        chi = sum((o - e) ** 2 / e for o, e in zip(obs, exp, strict=True))
         df = len(obs) - 1
         out["chiSquareTest"] = {"status": "VALID", "chiSquared": chi, "df": float(df),
                                 "pValueTwoTailed": _p(stats.chi2.sf(chi, df))}

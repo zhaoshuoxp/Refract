@@ -31,6 +31,8 @@ def t_test(x, mu: float, alpha: float = 0.05, level: float = 95.0) -> dict:
     if n < 2:
         return {"tTestModel": {"status": "TOO_FEW_POINTS"}, "descriptiveStatistics": desc}
     sd = float(x.std(ddof=1))
+    if sd == 0:  # every value equal: no t (verified, Prism's status of the column's test)
+        return {"tTestModel": {"status": "VALID", "tTest": {"status": "SD_ZERO"}}, "descriptiveStatistics": desc}
     se = sd / math.sqrt(n)
     disc = float(x.mean() - mu)
     t = abs(disc) / se

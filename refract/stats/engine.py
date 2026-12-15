@@ -400,7 +400,9 @@ def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], ti
                             row_titles, titles, resid["ms"], resid["df"],
                             mcp.get("fdr", {}).get("options", {}).get("discoveryLevel", 0.05),
                             subjects=subjects,
-                            interaction=params.get("options", {}).get("includeInteractionTerm", True),
+                            interaction=TW.fitted_interaction(cells, params.get("options", {}).get(
+                                "includeInteractionTerm", True)) if design == "ORDINARY_ANOVA" else
+                            params.get("options", {}).get("includeInteractionTerm", True),
                             rm_pooled=design != "ORDINARY_ANOVA" and sph, mixed_fit=mixed_fit)
             blk = mc.pop("tests")
             items, tests = blk["items"], blk["pairs"]

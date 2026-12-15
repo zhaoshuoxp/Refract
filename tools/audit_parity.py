@@ -44,7 +44,22 @@ KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
          # X in mol/L: Prism calls Bmax UNSTABLE (SE undefined); Refract reports its finite SE (Kd agrees)
          ("d", "nl_molar"),
          # parallel analysis simulates random data sets: Prism's random numbers are not Refract's
-         ("d", "pca_pa_0"), ("d", "pca_pa_1"), ("d", "pca_pa_2")}
+         ("d", "pca_pa_0"), ("d", "pca_pa_1"), ("d", "pca_pa_2"),
+         # E-audit3, for the record: Prism t-tests the row means of a multi-row Mean/SD/N table (with the
+         # warning MEAN_VALUES_ANALYZED), and a blank SD gives t = 0, P = 1, SE +inf; Refract does neither
+         ("e", "sum_grouped_sample"), ("e", "sum_grouped_changed"), ("e", "sum_col_blank_sd")}
+# Accepted differences in single fields: (set, case) -> path fragments
+KNOWN_FIELDS = {
+    # the status strings only (every number agrees): a Mann-Whitney test of two constant groups is
+    # EQUAL_VALUES, the variance test of one value against three UNKNOWN, a perfect line PERFECT_LINE
+    ("c", "t_const"): ("mannWhitneyTest/status",),
+    ("c", "t_single"): ("varianceTest/status",),
+    ("c", "xy_line"): ("pearsonTestModel/col-1/col0/status",),
+    # Refract has no compact letter display for a two-way comparison of every cell
+    ("e", "tw_norep_cells"): ("compactLetterDisplay",),
+    # X with each Y: Prism halves P for one tail (E-audit3); Refract reports the two-tailed P
+    ("e", "corr_xy_complete"): ("pearsonTestModel/col-1/col0/pValue", "pearsonTestModel/col-1/col1/pValue"),
+}
 
 
 def set_a() -> list[Case]:
@@ -266,11 +281,165 @@ def set_d() -> list[Case]:
     return cases
 
 
-SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d}
+def set_e() -> list[Case]:
+    """Third audit (2026-12-15): rows without variation in multiple t tests, a zero expected count,
+    the Anderson-Darling P of a two-point distribution, Kaplan-Meier medians at exactly 50 %, a
+    constant column in a one-sample t test, P values outside [0, 1], the post tests of a two-way
+    ANOVA without replicates; and, for the record, summary-data t tests and complete-row
+    correlation of X with each Y."""
+    from refract.model import templates
+
+    cases: list[Case] = []
+    rnd = random.Random(71)
+
+    def col(*sets, fmt="y_single"):
+        return TableSpec("C", "column", fmt, [DataSet(chr(65 + i), s if fmt != "y_single" else [s])
+                                               for i, s in enumerate(sets)])
+
+    def grouped(a_rows, b_rows):
+        reps = len(a_rows[0])
+        def subs(rows): return [[r[k] for r in rows] for k in range(reps)]
+        return TableSpec("G", "grouped", "y_replicates", [DataSet("A", subs(a_rows)), DataSet("B", subs(b_rows))],
+                         row_titles=[f"R{i}" for i in range(len(a_rows))], replicates=reps)
+
+    def mt(test, mc="FDR", fdr="BENJAMINI_KRIEGER_YEKUTIELI"):
+        c = catalog.build(catalog.by_key("multiple_t"), {"correction": mc})
+        c["test"] = test
+        c["multipleComparisons"]["fdr"]["test"] = fdr
+        return c
+
+    # multiple t tests: the auditor's two rows (one identical, one strong effect), then rows
+    # without variation of every kind next to ordinary rows
+    cases.append(Case("mt_audit", [grouped([(1, 1, 1), (1, 2, 3)], [(1, 1, 1), (100, 101, 104)])],
+                      [("MULTIPLE_TWO_SAMPLE_TESTS", mt("MULTIPLE_PAIRED_TWO_SAMPLE_TESTS"), 0, "paired"),
+                       ("MULTIPLE_TWO_SAMPLE_TESTS", mt("MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS"), 0, "unpaired")]))
+    a = [(1, 1, 1), (1, 2, 3), (2, 2, 2), (1, 2, 3), (3, 5, 4), (1, 2, 4), (10, 12, 11)]
+    b = [(1, 1, 1), (100, 101, 104), (5, 5, 5), (2, 3, 4), (6, 9, 7), (2, 4, 8), (11, 12, 15)]
+    an = []
+    for test in ("MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS", "MULTIPLE_UNPAIRED_TWO_SAMPLE_UNEQUAL_SD_TESTS",
+                 "MULTIPLE_PAIRED_TWO_SAMPLE_TESTS", "MULTIPLE_RATIO_PAIRED_TWO_SAMPLE_TESTS"):
+        an.append(("MULTIPLE_TWO_SAMPLE_TESTS", mt(test), 0, test.split("_", 1)[1][:24] + "_bky"))
+    for fdr in ("BENJAMINI_HOCHBERG",):
+        an.append(("MULTIPLE_TWO_SAMPLE_TESTS", mt("MULTIPLE_PAIRED_TWO_SAMPLE_TESTS", fdr=fdr), 0, "paired_bh"))
+    an.append(("MULTIPLE_TWO_SAMPLE_TESTS", mt("MULTIPLE_PAIRED_TWO_SAMPLE_TESTS", "STATISTICAL"), 0, "paired_holm"))
+    an.append(("MULTIPLE_TWO_SAMPLE_TESTS", mt("MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS", "STATISTICAL"), 0,
+               "unpaired_holm"))
+    cases.append(Case("mt_sd0", [grouped(a, b)], an))
+
+    # observed vs expected with a zero expected count
+    def oe(obs, exp):
+        c = catalog.build(catalog.by_key("observed_expected"), {"as": "COUNTS"})
+        tot = sum(obs)
+        c["calc"]["outcomes"] = [{"rowIdx": r + 1, "rowTitle": f"K{r + 1}", "observedCount": float(o),
+                                  "expectedCount": float(e), "observedPercentage": 100 * o / tot,
+                                  "expectedPercentage": 100 * e / tot} for r, (o, e) in enumerate(zip(obs, exp, strict=True))]
+        return c
+    for name, obs, exp in (("oe_pos_zero", [1, 99], [0, 100]), ("oe_zero_zero", [0, 60, 40], [0, 50, 50]),
+                           ("oe_pos_zero3", [1, 59, 40], [0, 50, 50])):
+        cases.append(Case(name, [TableSpec("C", "column", "y_single", [DataSet("O", [[float(v) for v in obs]])],
+                                           row_titles=[f"K{r + 1}" for r in range(len(obs))])],
+                          [("CHI2", oe(obs, exp), 0, "chi2")]))
+
+    # Anderson-Darling only: two-point distributions and a skewed sample
+    ad = catalog.build(catalog.by_key("normality"), {"dAgostinoPearson": False, "shaproWilks": False,
+                                                     "kolmogorovSmirnov": False})
+    for n in (2000, 3000):
+        cases.append(Case(f"ad_01_{n}", [col([0.0, 1.0] * (n // 2))], [("NORMALITY_TESTS", ad, 0, "ad")]))
+    skew = [round(rnd.expovariate(1) ** 3, 4) for _ in range(400)]
+    two = [0.0] * 30 + [1.0] * 30
+    cases.append(Case("ad_mid", [col(skew, two, [round(rnd.expovariate(1), 4) for _ in range(300)])],
+                      [("NORMALITY_TESTS", ad, 0, "ad")]))
+    # where Prism's P reaches 0: balanced 0/1 columns (A2 ~ 0.18 n), and one far outlier
+    # (normal CDF of its z rounds to 1: A2 is not finite)
+    curve = [[0.0, 1.0] * (n // 2) for n in (8, 12, 16, 20, 24, 30, 40, 50, 80, 120, 200, 400, 800, 860, 1000)]
+    curve.append([round(rnd.gauss(0, 1), 4) for _ in range(99)] + [1e6])
+    cases.append(Case("ad_curve", [col(*curve)], [("NORMALITY_TESTS", ad, 0, "ad")]))
+
+    # Kaplan-Meier medians: N uncensored events at 1..N; S = 0.5 followed only by censored times
+    sv = catalog.build(catalog.by_key("survival"), {})
+    for n in (24, 28, 30, 40, 48, 50, 100):
+        cases.append(Case(f"sv_{n}", [TableSpec("S", "survival", "y_single", [DataSet("G", [[1] * n])],
+                                                x_title="Days", x_values=[float(v) for v in range(1, n + 1)])],
+                          [("SURVIVAL", sv, 0, "sv")]))
+    cases.append(Case("sv_tail_cens", [TableSpec("S", "survival", "y_single", [DataSet("G", [[1, 1, 0, 0]])],
+                                                 x_title="Days", x_values=[1.0, 2.0, 3.0, 4.0])],
+                      [("SURVIVAL", sv, 0, "sv")]))
+
+    # one-sample t test of a constant column next to an ordinary one
+    def os_(mu): return catalog.build(catalog.by_key("one_sample"), {"design": "ONE_SAMPLE_T_TEST", "mu": mu})
+    cases.append(Case("os_const", [col([5.0, 5.0, 5.0], [1.2, 2.3, 3.1, 4.0])],
+                      [("ONE_SAMPLE_TESTS", os_(0.0), 0, "mu0"), ("ONE_SAMPLE_TESTS", os_(5.0), 0, "mu5")]))
+
+    # a stack of P values with values outside [0, 1]
+    pv = []
+    for m in ("BENJAMINI_HOCHBERG", "BONFERRONI_DUNN"):
+        c = catalog.build(catalog.by_key("p_values"), {"method": m, "q": 5.0})
+        pv.append(("MULTIPLE_COMPARISONS", c, 0, m))
+    cases.append(Case("pv_out", [col([-0.1, 0.6, 1.1, 0.01, 0.02])], pv))
+
+    # two-way ANOVA, one value per cell, interaction asked, every cell compared
+    tw = catalog.build(catalog.by_key("two_way"), {"design": "ORDINARY_ANOVA", "interaction": True,
+                                                   "compare": "COMPARE_CELLS", "test": "HOLM_SIDAK"})
+    cases.append(Case("tw_norep_cells", [TableSpec("G", "grouped", "y_single", [DataSet("A", [[1.0, 2.0, 3.0, 4.0]]),
+                                                                              DataSet("B", [[3.0, 4.0, 6.0, 5.0]])],
+                                                   row_titles=["R1", "R2", "R3", "R4"])],
+                      [("TWO_WAY_ANOVA", tw, 0, "tw")]))
+
+    # for the record: t tests of Mean/SD/N tables
+    tt = catalog.build(catalog.by_key("t_test"), {})
+    sample = templates.make("grouped", "Summary", data_format="y_sd_n", sample=True)
+    def num(s): return float(s) if s not in ("", None) else None
+    sets = [DataSet(d.title, [[num(v) for v in sc] for sc in d.subcolumns]) for d in sample.datasets]
+    rows = list(sample.row_titles.subcolumns[0])
+    cases.append(Case("sum_grouped_sample", [TableSpec("G", "grouped", "y_sd_n", sets, row_titles=rows)],
+                      [("T_TESTS_AND_NONPARAMETRIC", tt, 0, "t")]))
+    changed = copy.deepcopy(sets)
+    changed[0].subcolumns[0][1:] = [1000.0, 2000.0]
+    cases.append(Case("sum_grouped_changed", [TableSpec("G", "grouped", "y_sd_n", changed, row_titles=rows)],
+                      [("T_TESTS_AND_NONPARAMETRIC", tt, 0, "t")]))
+    cases.append(Case("sum_col_blank_sd", [col([[10.0], [None], [10.0]], [[11.0], [1.0], [10.0]], fmt="y_sd_n")],
+                      [("T_TESTS_AND_NONPARAMETRIC", tt, 0, "t")]))
+
+    # for the record: X with each Y, only complete rows, two- and one-tailed
+    corr = []
+    for name, vals in (("two", {}), ("complete", {"complete": True}), ("complete_one", {"complete": True, "one_tailed": True}),
+                       ("one", {"one_tailed": True})):
+        corr.append(("CORRELATION", catalog.build(catalog.by_key("correlation"), vals), 0, name))
+    cases.append(Case("corr_xy_complete", [TableSpec("XY", "xy", "y_single",
+                                                     [DataSet("Y1", [[1.0, 2.0, 3.0, 6.0, 5.0, 4.0]]),
+                                                      DataSet("Y2", [[None, 4.0, 5.0, 2.0, 1.0, 3.0]])],
+                                                     x_title="X", x_values=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])], corr))
+    return cases
 
 
-def differences(path: str) -> list[tuple[str, int, list]]:
-    """Per analysis of a document Prism saved: (title, fields compared, fields that differ)."""
+SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d, "e": set_e}
+
+
+def statuses(d, path: str = "") -> dict[str, str]:
+    """The status strings of a results tree ("status", "error" keys), keyed by path as INP.leaves."""
+    out: dict[str, str] = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            if (k == "id" and path) or str(k).startswith("_"):
+                continue
+            if isinstance(v, dict) and "value" in v and isinstance(v.get("id"), dict):
+                k, v = INP._sig(v["id"]) or k, v["value"]
+            p = f"{path}/{k}" if path else str(k)
+            if k in ("status", "error") and isinstance(v, str):
+                out[p] = v
+            else:
+                out.update(statuses(v, p))
+    return out
+
+
+def _diff(p, stored, ours):
+    return type("D", (), {"path": p, "stored": stored, "ours": ours, "agrees": False})()
+
+
+def differences(path: str, known: tuple[str, ...] = ()) -> list[tuple[str, int, list]]:
+    """Per analysis of a document Prism saved: (title, fields compared, fields that differ). The
+    fields are the numbers Prism stored and the status strings (the analysis's and each test's);
+    known: path fragments of accepted differences (KNOWN_FIELDS)."""
     proj = open_document(path)
     out = []
     for a in proj.analyses:
@@ -278,10 +447,14 @@ def differences(path: str) -> list[tuple[str, int, list]]:
         try:
             ours = INP.recompute(proj, a)
         except Exception as e:  # noqa: BLE001 - reported as a difference
-            out.append((a.title, 0, [type("D", (), {"path": "(Refract)", "stored": "a result", "ours": f"{type(e).__name__}: {e}"})()]))
+            out.append((a.title, 0, [_diff("(Refract)", "a result", f"{type(e).__name__}: {e}")]))
             continue
         diffs = [d for d in INP.compare(stored, ours) if "descriptiveStatistics" not in d.path]
-        out.append((a.title, len(diffs), [d for d in diffs if not d.agrees and d.stored is not None]))
+        mine = statuses(ours)
+        st = [(p, s, mine.get(p)) for p, s in statuses(stored).items() if "descriptiveStatistics" not in p]
+        bad = [d for d in diffs if not d.agrees and d.stored is not None] + [_diff(p, s, o) for p, s, o in st if s != o]
+        bad = [d for d in bad if not any(k in d.path for k in known)]
+        out.append((a.title, len(diffs) + len(st), bad))
     return out
 
 
@@ -303,7 +476,7 @@ def main() -> None:
             if not os.path.exists(path):
                 print(f"{key}/{c.name}: no document from Prism")
                 continue
-            for title, n, bad in differences(path):
+            for title, n, bad in differences(path, KNOWN_FIELDS.get((key, c.name), ())):
                 note = "  (known)" if (key, c.name) in KNOWN and bad else ""
                 print(f"{key}/{c.name}/{title}: {n} fields, {len(bad)} differ{note}")
                 for b in bad[:4]:

@@ -67,8 +67,10 @@ ONE_WAY_DESIGNS = [
 ]
 TWO_WAY_DESIGNS = [
     ("ORDINARY_ANOVA", "Ordinary two-way ANOVA (no matching)"),
-    ("REPEATED_MEASURES_BY_ROWS", "Repeated measures: matched across a row"),
-    ("REPEATED_MEASURES_BY_COLS", "Repeated measures: matched within a column (subcolumns)"),
+    # Prism's two wordings: BY_ROWS = each row is a time point, a subject is one subcolumn down the rows;
+    # BY_COLS = a subject is one subcolumn of a row, measured in every data set
+    ("REPEATED_MEASURES_BY_ROWS", "Repeated measures: each row a time point, matched values stacked in a subcolumn"),
+    ("REPEATED_MEASURES_BY_COLS", "Repeated measures: matched values spread across a row"),
     ("REPEATED_MEASURES_BY_BOTH_FACTORS", "Repeated measures: matched by both factors"),
 ]
 COMPARE = [("NONE", "No multiple comparisons"), ("ALL_VS_ALL", "Compare every mean with every other"),

@@ -22,6 +22,8 @@ def stack(params: dict, columns: list) -> dict:
     col = columns[0] if columns else []
     rows = [(r, float(v)) for r, v in enumerate(col) if v is not None and math.isfinite(v)]
     ps = [v for _, v in rows]
+    if any(not 0 <= p <= 1 for p in ps):  # verified: Prism computes nothing then
+        return {"status": {"error": "INVALID_DATA_NOT_P_VALUES", "warning": []}}
     cor = correct(ps, params.get("multipleComparisons", {}))
     thr = cor["threshold"]
     order = sorted(range(len(ps)), key=lambda i: ps[i])
