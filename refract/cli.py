@@ -7,6 +7,10 @@
   anonymize FILE OUT          clear account names and info-sheet personal fields
   gui [FILE]                  open the desktop app
   selftest [--keep DIR]       check this installation (statistics, drawing, saving)
+  export-scripts FILE OUTDIR [--table TITLE]
+                              each data table as CSV with scripts that reproduce its
+                              analyses and graphs (refract.export_scripts)
+  run SCRIPT [ARGS]           run a Python script (an exported one) with this Refract
   install-desktop             Linux: add Refract to the application menu and Open With
   uninstall-desktop           Linux: remove that again
 
@@ -205,6 +209,72 @@ def cmd_selftest(a) -> int:
     return run(a.keep)
 
 
+def cmd_export_scripts(a) -> int:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from .export_scripts import export_document_table
+    from .render import qt
+    from .ui.document import Document
+
+    qt.ensure_app()
+    doc = Document.open(a.file)
+    tables = [t for t in doc.project.tables if not t.is_result and (a.table is None or t.title == a.table)]
+    if not tables:
+        print(f"no data table {a.table!r} in {a.file}" if a.table else f"no data tables in {a.file}")
+        return 1
+    from .reproduce import slug
+
+    used: set[str] = set()
+    for t in tables:
+        name, k = slug(t.title, "table"), 2
+        while name.lower() in used:  # tables of the same title: one folder each
+            name, k = f"{slug(t.title, 'table')}_{k}", k + 1
+        used.add(name.lower())
+        r = export_document_table(doc, t, a.outdir, name)
+        print(f"{t.title}: {len(r.analyses)} analyses, {len(r.graphs)} graphs -> {r.folder}")
+        for s in r.skipped:
+            print(f"  not reproduced: {s}")
+    return 0
+
+
+def run_script(path: str, args=()) -> int:
+    """Run a script as `python SCRIPT` would, in this process: its folder first
+    on the import path; returns its exit status. The modules it imports from
+    its folder (table, analyses) are forgotten afterwards."""
+    import runpy
+
+    path = os.path.abspath(path)
+    folder = os.path.dirname(path)
+    saved_argv, saved_path = sys.argv, list(sys.path)
+    sys.path.insert(0, folder)
+    sys.argv = [path, *args]
+    try:
+        runpy.run_path(path, run_name="__main__")
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    finally:
+        sys.argv, sys.path[:] = saved_argv, saved_path
+        for k, m in list(sys.modules.items()):
+            f = getattr(m, "__file__", None)
+            if f and os.path.dirname(os.path.abspath(f)) == folder:
+                del sys.modules[k]
+    return 0
+
+
+def cmd_run(a) -> int:
+    """`refract run SCRIPT`: run an exported script with this Refract (the
+    packaged app's Python, Qt and fonts)."""
+    log = None
+    if sys.stdout is None:  # the windowed Windows app has no console: write run.log beside the script
+        log = open(os.path.join(os.path.dirname(os.path.abspath(a.script)), "run.log"), "w",  # noqa: SIM115
+                   encoding="utf-8")
+        sys.stdout = sys.stderr = log
+    try:
+        return run_script(a.script, a.args)
+    finally:
+        if log is not None:
+            log.close()
+
+
 def cmd_desktop(a) -> int:
     from .linux_desktop import main as desktop
 
@@ -224,6 +294,10 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("anonymize"); s.add_argument("file"); s.add_argument("out"); s.set_defaults(fn=cmd_anonymize)
     s = sub.add_parser("gui"); s.add_argument("file", nargs="?"); s.set_defaults(fn=cmd_gui)
     s = sub.add_parser("selftest"); s.add_argument("--keep"); s.set_defaults(fn=cmd_selftest)
+    s = sub.add_parser("export-scripts"); s.add_argument("file"); s.add_argument("outdir")
+    s.add_argument("--table"); s.set_defaults(fn=cmd_export_scripts)
+    s = sub.add_parser("run"); s.add_argument("script"); s.add_argument("args", nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_run)
     for name in ("install-desktop", "uninstall-desktop"):
         sub.add_parser(name).set_defaults(fn=cmd_desktop)
     a = ap.parse_args(argv)

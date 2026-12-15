@@ -18,6 +18,7 @@ Refract lets you keep working on projects that colleagues made in GraphPad Prism
 - **Data tables:** XY, column, grouped, contingency, survival, parts of whole, nested and multiple variables, with replicates, entered mean/SD/SEM and excluded values.
 - **Graphs:** 100 graph types across the eight table kinds, edited on the canvas: select any element (a bar, a data set, a text, a significance bracket) to move, resize or format it; right-click menus; colour schemes; fill patterns; drawn lines, arrows, brackets and shapes. Export to PNG, PDF and SVG.
 - **Analyses (49 in the New Analysis dialog):** descriptive statistics, normality and outlier tests, t tests and their nonparametric versions, one-, two- and three-way ANOVA with multiple comparisons, nested tests, correlation, linear, nonlinear (curve fitting), Deming and logistic regression, standard curves, survival curves, ROC and Bland-Altman, contingency tests, multiple regression, Cox regression, PCA, hierarchical and k-means clustering, splines and smoothing, and data transforms.
+- **Reproducible outside the app:** File ▸ Export Table with Scripts writes a data table as CSV with Python scripts that recompute its analyses and redraw its graphs, with every setting and format option written out. They use the same code as the app, so the results are identical value for value and the images pixel for pixel. Each script checks its output against the app's and says so.
 - **Checked against Prism:** every analysis is compared value for value with Prism 11.1 on generated data sets; the few known differences (for example random simulations) are listed in [docs/format/findings.md](docs/format/findings.md).
 - **Light and dark:** the app and its icon follow the system theme.
 
@@ -124,6 +125,8 @@ The user guide is in the app under **Help ▸ Refract User Guide** ([source](ref
 ```bash
 python -m refract inspect FILE        # tables, analyses, graphs
 python -m refract export FILE OUTDIR  # every data table as CSV
+python -m refract export-scripts FILE OUTDIR  # every data table as CSV with scripts for its analyses and graphs
+python -m refract run SCRIPT          # run an exported script (the packaged app: Refract run SCRIPT)
 python -m refract anonymize FILE OUT  # clear account names and personal fields
 python -m refract gui [FILE]          # the desktop app
 ```

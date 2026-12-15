@@ -77,6 +77,17 @@ cp "$LIC/Refract/refract-$VERSION-source.tar.gz" "$APP/"
 echo "== self-test"
 "$APP/Refract" selftest --keep "$BUILD/selftest"
 
+echo "== exported scripts run with the app"
+rm -rf "$BUILD/scripts"
+"$APP/Refract" export-scripts "$BUILD/selftest/selftest.prism" "$BUILD/scripts"
+for d in "$BUILD"/scripts/*/; do
+  for s in analyses.py graphs.py; do
+    out=$("$APP/Refract" run "$d$s")
+    echo "$out"
+    if echo "$out" | grep -q DIFFERENT; then echo "error: $d$s differs"; exit 1; fi
+  done
+done
+
 if command -v xvfb-run >/dev/null; then
   echo "== window on X11 (xvfb)"
   # the app must still be running after 10 s: the X11 platform plugin and its

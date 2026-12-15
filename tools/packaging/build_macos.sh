@@ -80,6 +80,17 @@ codesign --verify --deep --strict "$APP"
 echo "== self-test"
 "$APP/Contents/MacOS/Refract" selftest --keep "$BUILD/selftest"
 
+echo "== exported scripts run with the app"
+rm -rf "$BUILD/scripts"
+"$APP/Contents/MacOS/Refract" export-scripts "$BUILD/selftest/selftest.prism" "$BUILD/scripts"
+for d in "$BUILD"/scripts/*/; do
+  for s in analyses.py graphs.py; do
+    out=$("$APP/Contents/MacOS/Refract" run "$d$s")
+    echo "$out"
+    if echo "$out" | grep -q DIFFERENT; then echo "error: $d$s differs"; exit 1; fi
+  done
+done
+
 echo "== disk image"
 DMG="$BUILD/Refract-$VERSION-macos-$ARCH.dmg"
 STAGE="$BUILD/dmg"

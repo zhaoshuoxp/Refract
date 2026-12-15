@@ -85,6 +85,19 @@ Every change is one undo step. When the project is saved as a .prism file, Prism
 
 Graph ▸ New Layout (Ctrl+L) places graphs on a Letter or A4 page. Drag a graph to move it and drag its corner to resize it. Layouts export like graphs.
 
+## Reproducing results outside Refract
+
+File ▸ Export Table with Scripts (also in the Table menu) writes the shown data table into a folder of its own:
+
+- the table as a CSV file, with the values exactly as they were entered;
+- `analyses.py`, which recomputes every analysis of the table with all its settings and writes each result as text and as JSON;
+- `graphs.py`, which redraws every Refract graph of the table with all its formatting as PDF, SVG and PNG;
+- `expected/`, the results and graph images as Refract made them, and a README with instructions.
+
+The scripts use Refract's own code, so the results are identical value for value and the graphs pixel for pixel. Each script compares what it makes with `expected/` and prints "identical" or "DIFFERENT". To run them with the app itself, type `Refract run analyses.py` (README.txt gives the full path for each system). To run them with Python, install the refract package of the same version. Edit the CSV and run them again to analyse new values with the same settings.
+
+Graphs that came from a Prism file are not redrawn by the scripts. The README lists anything the scripts do not reproduce.
+
 ## Working with Prism
 
 When you save, Refract writes its own graphs of Column, Grouped, XY, Survival and Parts-of-whole tables as real Prism graphs. Your colleagues can open and edit them in Prism. File ▸ Prism Compatibility Report lists anything Prism will show differently, for example significance stars, which Prism does not add by itself.

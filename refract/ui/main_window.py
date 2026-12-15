@@ -124,6 +124,8 @@ class MainWindow(QMainWindow):
         self.a_close = self._action("Close", self.close_document, QKeySequence.Close)
         self.a_report = self._action("Prism Compatibility Report…", self.show_report)
         self.a_export = self._action("Export Graph…", self.export_dialog, "Ctrl+E", "export")
+        self.a_export_scripts = self._action("Export Table with Scripts…", lambda: self.export_scripts_dialog())
+        self.a_export_scripts.setStatusTip("The table as CSV, with Python scripts that reproduce its analyses and graphs")
         self.a_undo = self._action("Undo", self.undo, QKeySequence.Undo, "undo")
         self.a_redo = self._action("Redo", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"],
                                    "redo")
@@ -187,7 +189,8 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_open)
         self.recent_menu = m.addMenu("Open Recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
-        for a in (None, self.a_save, self.a_save_as, self.a_close, None, self.a_export, self.a_print, self.a_report):
+        for a in (None, self.a_save, self.a_save_as, self.a_close, None, self.a_export, self.a_export_scripts,
+                  self.a_print, self.a_report):
             m.addSeparator() if a is None else m.addAction(a)
         if not look.MAC:  # macOS has Quit in the application menu
             self.a_quit = self._action("Exit", self.close, QKeySequence.Quit)
@@ -311,6 +314,7 @@ class MainWindow(QMainWindow):
             a.setEnabled(doc is not None)
         if doc is None:
             self.a_analyze.setEnabled(False)
+            self.a_export_scripts.setEnabled(False)
             self.a_params.setEnabled(False)
             self.a_new_graph.setEnabled(False)
             self.a_format_graph.setEnabled(False)
@@ -519,6 +523,7 @@ class MainWindow(QMainWindow):
         self._text_controls(v if isinstance(v, GraphView) else None)
         self.a_graph_type.setEnabled(isinstance(v, NativeGraphView))
         self.a_analyze.setEnabled(self._analyzed_table() is not None)
+        self.a_export_scripts.setEnabled(self._analyzed_table() is not None)
         self.a_params.setEnabled(isinstance(v, ResultView) and v.params_button.isEnabled())
         self._fill_table_menu(v if isinstance(v, TableSheet) else None)
 
@@ -1193,6 +1198,7 @@ class MainWindow(QMainWindow):
                 self.table_menu.addAction(grid.actions_[k])
             self.table_menu.addSeparator()
         self.table_menu.addAction(self.a_rename_table)
+        self.table_menu.addAction(self.a_export_scripts)
 
     def open_request(self, path: str) -> None:
         """A file the system asks to open (Finder "Open With", a document dropped
@@ -1355,6 +1361,43 @@ class MainWindow(QMainWindow):
         if path:
             v.export(path)
             self.statusBar().showMessage(f"Exported {os.path.basename(path)}")
+
+    def export_scripts_dialog(self, out_dir: str | None = None) -> None:
+        """The shown data table as CSV with scripts that reproduce its analyses
+        and graphs outside the app (refract.export_scripts)."""
+        from .. import export_scripts
+        from ..reproduce import slug
+
+        table = self._analyzed_table()
+        if table is None:
+            return
+        if out_dir is None:
+            out_dir = QFileDialog.getExistingDirectory(self, f"Export \u201c{table.title}\u201d with Scripts into")
+            if not out_dir:
+                return
+            folder = os.path.join(out_dir, slug(table.title, "table"))
+            if os.path.exists(folder) and QMessageBox.question(
+                    self, "Export Table with Scripts",
+                    f"{folder} already exists. Replace the files the export writes there?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            r = export_scripts.export_document_table(self.doc, table, out_dir)
+        except OSError as e:
+            QGuiApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Export Table with Scripts", f"Could not write the files:\n{e}")
+            return
+        QGuiApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(f"Exported {os.path.basename(r.folder)}")
+        if self.isVisible():
+            text = (f"Wrote {r.folder}:\n\nthe table as CSV, {len(r.analyses)} "
+                    f"analys{'is' if len(r.analyses) == 1 else 'es'} (analyses.py) and {len(r.graphs)} "
+                    f"graph{'' if len(r.graphs) == 1 else 's'} (graphs.py). README.txt says how to run them.")
+            if r.skipped:
+                text += "\n\nNot reproduced:\n" + "\n".join(f"\u2022 {s}" for s in r.skipped)
+            QMessageBox.information(self, "Export Table with Scripts", text)
+        self.last_export = r
 
     def closeEvent(self, e) -> None:
         if self.maybe_save():

@@ -48,6 +48,21 @@ $p = Start-Process -FilePath (Join-Path $App "Refract.exe") -ArgumentList "selft
 Get-Content (Join-Path $St "selftest.txt")
 if ($p.ExitCode) { throw "self-test failed" }
 
+Write-Host "== exported scripts run with the app"
+$Exe = Join-Path $App "Refract.exe"
+$Sc = Join-Path $Build "scripts"
+if (Test-Path $Sc) { Remove-Item -Recurse -Force $Sc }
+$p = Start-Process -FilePath $Exe -ArgumentList "export-scripts", "`"$(Join-Path $St 'selftest.prism')`"", "`"$Sc`"" -Wait -PassThru
+if ($p.ExitCode) { throw "export-scripts failed" }
+foreach ($d in Get-ChildItem -Directory $Sc) {
+    foreach ($s in "analyses.py", "graphs.py") {
+        $p = Start-Process -FilePath $Exe -ArgumentList "run", "`"$(Join-Path $d.FullName $s)`"" -Wait -PassThru
+        $log = Get-Content -Raw (Join-Path $d.FullName "run.log")  # the windowed app writes its output there
+        Write-Host $log
+        if ($p.ExitCode -or $log -match "DIFFERENT") { throw "$s of $($d.Name) failed" }
+    }
+}
+
 Write-Host "== installer"
 $Iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $Iscc) { $Iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }

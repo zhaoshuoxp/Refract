@@ -72,6 +72,24 @@ def run(keep: str | None = None) -> int:
         return f"{n} graphs as PDF and PNG"
 
     step("draw graphs", draw)
+
+    def export_and_run():
+        import contextlib
+        import io
+
+        from .cli import run_script
+        from .export_scripts import export_document_table
+
+        r = export_document_table(doc, tables["column"], os.path.join(out, "export"))
+        for script in ("analyses.py", "graphs.py"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = run_script(os.path.join(r.folder, script))
+            if code != 0 or "DIFFERENT" in buf.getvalue() or "identical" not in buf.getvalue():
+                raise RuntimeError(f"{script} exited {code}: {buf.getvalue().strip()}")
+        return f"{len(r.analyses)} analyses and {len(r.graphs)} graphs reproduced identically"
+
+    step("export table with scripts", export_and_run)
     path = os.path.join(out, "selftest.prism")
     step("save .prism", lambda: (doc.save(path), f"{os.path.getsize(path)} bytes")[1])
 
