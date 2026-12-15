@@ -22,7 +22,7 @@ if command -v dnf >/dev/null; then
   dnf install -y -q --setopt=strict=0 mesa-libGL mesa-libEGL fontconfig freetype libxkbcommon \
     libxkbcommon-x11 dbus-libs glib2 libX11 libX11-xcb libxcb xcb-util xcb-util-image xcb-util-keysyms \
     xcb-util-renderutil xcb-util-wm xcb-util-cursor liberation-sans-fonts binutils which \
-    xorg-x11-server-Xvfb xorg-x11-xauth >/dev/null
+    xorg-x11-server-Xvfb xorg-x11-xauth file >/dev/null
   /opt/python/cp312-cp312/bin/python -m pip install -q --root-user-action=ignore uv
   UV=/opt/python/cp312-cp312/bin/uv
 else
@@ -32,7 +32,7 @@ else
     libxkbcommon-x11-0 libdbus-1-3 libglib2.0-0 libx11-6 libx11-xcb1 libxcb1 libxcb-cursor0 libxcb-icccm4 \
     libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-randr0 libxcb-xfixes0 \
     libxcb-xinerama0 libxcb-xkb1 libxcb-shm0 libxcb-sync1 libxcb-glx0 fonts-liberation binutils curl \
-    ca-certificates git xvfb xauth python3-venv >/dev/null
+    ca-certificates git xvfb xauth python3-venv file >/dev/null
   python3 -m venv /opt/uv-venv
   /opt/uv-venv/bin/pip install -q uv
   UV=/opt/uv-venv/bin/uv
