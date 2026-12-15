@@ -94,7 +94,7 @@ File ▸ Export Table with Scripts (also in the Table menu) writes the shown dat
 - `graphs.py`, which redraws every Refract graph of the table with all its formatting as PDF, SVG and PNG;
 - `expected/`, the results and graph images as Refract made them, and a README with instructions.
 
-The scripts use Refract's own code, so the results are identical value for value and the graphs pixel for pixel. Each script compares what it makes with `expected/` and prints "identical" or "DIFFERENT". To run them with the app itself, type `Refract run analyses.py` (README.txt gives the full path for each system). To run them with Python, install the refract package of the same version. Edit the CSV and run them again to analyse new values with the same settings.
+The scripts use Refract's own code, so the results are identical value for value and the graphs are drawn identically: every shape, text and coordinate. Each script compares what it makes with `expected/` and prints "identical" or "DIFFERENT". Two small exceptions are reported rather than hidden: on x86 processors a value can differ in its 16th significant digit, because linear algebra libraries round differently from run to run (the script prints "equal" and the largest difference); on Windows a few pixels of a PNG can differ along line edges while the drawing itself is identical. To run them with the app itself, type `Refract run analyses.py` (README.txt gives the full path for each system). To run them with Python, install the refract package of the same version. Edit the CSV and run them again to analyse new values with the same settings.
 
 Graphs that came from a Prism file are not redrawn by the scripts. The README lists anything the scripts do not reproduce.
 
