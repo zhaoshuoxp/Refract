@@ -15,12 +15,32 @@ ARCH="$(uname -m)"
 IMG="$(ls dist/Refract-*-linux-"$ARCH".AppImage)"
 export LANG=C.UTF-8
 
+diagnose() {  # what the X11 plugin of this app cannot load
+  local app="$1" dir
+  set +e
+  if [ "${app%.AppImage}" != "$app" ]; then
+    (cd /tmp && "$OLDPWD/$app" --appimage-extract >/dev/null)
+    dir=/tmp/squashfs-root/usr/lib/refract/_internal
+  else
+    dir="$(dirname "$(readlink -f "$(command -v "$app")")")/_internal"
+  fi
+  echo "-- libraries the X11 plugin needs that are not found:"
+  LD_LIBRARY_PATH="$dir" ldd "$dir/PySide6/Qt/plugins/platforms/libqxcb.so" | grep "not found" || echo "(none)"
+  LD_LIBRARY_PATH="$dir" ldd "$dir/PySide6/Qt/lib/libQt6XcbQpa.so.6" | grep "not found" || true
+  ls "$dir" | grep -i xcb || true
+  QT_DEBUG_PLUGINS=1 QT_QPA_PLATFORM=xcb xvfb-run -a timeout 10 "$app" 2>&1 | grep -iE "cannot|error|not found|failed" | head -20 || true
+}
+
 window() {  # the app keeps running on X11 for 10 s
   set +e
   QT_QPA_PLATFORM=xcb xvfb-run -a timeout 10 "$@"
   local rc=$?
   set -e
-  if [ "$rc" != 124 ]; then echo "FAIL: $* quit on X11 (exit $rc)"; exit 1; fi
+  if [ "$rc" != 124 ]; then
+    echo "FAIL: $* quit on X11 (exit $rc)"
+    diagnose "$1"
+    exit 1
+  fi
   echo "ok: window stays open"
 }
 
