@@ -106,6 +106,33 @@ def _row_means(subs):
     return out
 
 
+def _ok(v) -> bool:
+    return isinstance(v, (int, float)) and math.isfinite(v)
+
+
+# "Only complete rows" with X correlated with each Y: Prism 11.1 stores the option but ignores it (probe,
+# 2026-12-15: Y data sets of 6 and 5 pairs keep n = 6 and 5, every value as without the option).
+# Set True to keep only rows where X and every analysed Y have a value (_complete_rows).
+XY_EACH_Y_COMPLETE_ROWS = False
+
+
+def _complete_rows(x, ys: list) -> tuple[list, list]:
+    """'Only complete rows' for X with each Y: keep the rows where X and every analysed Y data set have a
+    value (applied only when XY_EACH_Y_COMPLETE_ROWS)."""
+    rows = max([len(x), *(len(y) for y in ys)], default=0)
+    x = (list(x) + [None] * rows)[:rows]
+    ys = [(list(y) + [None] * rows)[:rows] for y in ys]
+    keep = [_ok(x[r]) and all(_ok(y[r]) for y in ys) for r in range(rows)]
+    return [v if keep[r] else None for r, v in enumerate(x)], ys
+
+
+def _one_tailed(v: dict, alpha: float) -> None:
+    """One-tailed P values: half the two-tailed ones, as the correlation matrix (verified against Prism)."""
+    for key in ("pValue", "pValueExact", "pValueApproximate"):
+        if isinstance(v.get(key, {}).get("value"), float):
+            v[key] = _p(v[key]["value"] / 2, alpha)
+
+
 def correlation(params: dict, x, ys: list, titles: list[str]) -> dict:
     """ys: per Y data set either a list of values or [subcolumn][row]."""
     ys = [_row_means(y) for y in ys]
@@ -113,6 +140,9 @@ def correlation(params: dict, x, ys: list, titles: list[str]) -> dict:
     opt = params.get("options", {})
     level = opt.get("confidenceLevel", 95.0)
     alpha = 1 - level / 100
+    one_tail = opt.get("pValueTailType") == "P_VALUE_ONE_TAILED"
+    if opt.get("excludeIncompleteRows") and XY_EACH_Y_COMPLETE_ROWS:
+        x, ys = _complete_rows(x, ys)
     fn = pearson if design == "PARAMETRIC" else spearman
     key = "pearsonTestModel" if design == "PARAMETRIC" else "spearmanTestModel"
     inner, warning = {}, []
@@ -123,6 +153,8 @@ def correlation(params: dict, x, ys: list, titles: list[str]) -> dict:
             warning = ["INVALID_INDIVIDUAL_CORRELATIONS"]
         else:
             value = fn(x, y, level, alpha)
+            if one_tail:
+                _one_tailed(value, alpha)
         inner[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}}, "value": value}
     return {"status": {"error": "VALID", "warning": warning},
             key: {"x": {"id": {"col": {"idx": -1}}, "value": inner}}}
@@ -373,9 +405,7 @@ def correlation_matrix(params: dict, ys: list, titles: list[str]) -> dict:
                     v = {"status": "INVALID", "n": float(len(_pairs(ys[i], ys[j])[0])), "r": "undefined",
                          "rCI": {"lower": "undefined", "upper": "undefined", "level": level}, "pValue": u}
                 if one_tail:
-                    for key in ("pValue", "pValueExact", "pValueApproximate"):
-                        if isinstance(v.get(key, {}).get("value"), float):
-                            v[key] = _p(v[key]["value"] / 2, alpha)
+                    _one_tailed(v, alpha)
             res[i][j] = res[j][i] = v
     key = "spearmanTestModel" if spear else "pearsonTestModel"
 

@@ -77,25 +77,37 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
         v = t.values(i, k)
         return (v + [None] * rows)[:rows]
 
+    chosen = set(sets)
     if analysis_class in WHOLE_TABLE | VARIABLES:  # the parameters index the table's own data sets
         sets = list(range(len(t.datasets)))
         titles = [_title(t, i) for i in sets]
     if analysis_class in VARIABLES:
-        columns = [_variable(t, i, rows) for i in sets]
+        if analysis_class == "DESCRIPTIVE_STATISTICS":
+            # Prism describes the analysis' input variables only: the others are passed without values
+            # (and left out), each keeping its colN index in the table
+            columns = [_variable(t, i, rows) if i in chosen else [] for i in sets]
+        else:
+            columns = [_variable(t, i, rows) for i in sets]
         return Inputs(columns, titles)
     if analysis_class == "CORRELATION" and t.x is None:
         # a correlation matrix names data sets by their index in the table: every data set is passed,
         # those not analysed (and categorical variables) without values, and left out
-        chosen = set(sets)
         columns = [[col(i, k) if i in chosen else [] for k in range(n)] for i in range(len(t.datasets))]
         return Inputs(columns, [_title(t, i) for i in range(len(t.datasets))])
     if analysis_class in NESTED:
         columns = [[_trim(col(i, k)) for k in range(len(t.datasets[i].subcolumns))] for i in sets]
         return Inputs(columns, titles)
+    summary = analysis_class in SUMMARY_OK and t.data_format in SUMMARY_FORMATS
+    filled = _summary_rows(t, sets) if summary else []
     if analysis_class in XY_MEANS:
         columns = [_row_means([col(i, k) for k in range(n)]) for i in sets]
-    elif analysis_class in SUMMARY_OK and t.data_format in SUMMARY_FORMATS:
-        columns = [_from_summary(t, i) for i in sets]  # entered mean, SD (or SEM) and N
+    elif summary and len(filled) > 1:
+        # several rows of entered means: each row's mean is one value, SD and N unused (Prism 11.1 probe,
+        # 2026-12-15: a three-row grouped Mean/SD/N table gave a t test of the three means, df = 4)
+        columns = [_trim(col(i, 0)) for i in sets]
+        summary = False
+    elif summary:  # one row (the first; verified on column tables): entered mean, SD (or SEM) and N
+        columns = [_from_summary(t, i) for i in sets]
     elif analysis_class in COLUMNS or analysis_class in WHOLE_TABLE:
         if n != 1 and t.data_format not in REPLICATE_FORMATS:
             raise NotImplementedError(f"{analysis_class} on a table with {n} subcolumns per data set")
@@ -115,18 +127,26 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
     if x is not None:
         x = [(v if not (t.x.is_excluded(0, r) if t.x.generated is None else False) else None)
              for r, v in enumerate((x + [None] * rows)[:rows])]
-    return Inputs(columns, titles, row_titles, x,
-                  analysis_class in SUMMARY_OK and t.data_format in SUMMARY_FORMATS)
+    return Inputs(columns, titles, row_titles, x, summary)
+
+
+def _summary_rows(t: DataTable, sets: list[int]) -> list[int]:
+    """The rows holding any entered mean, SD/SEM or N in data sets `sets`."""
+    return sorted({r for i in sets for k in range(min(3, len(t.datasets[i].subcolumns)))
+                   for r, v in enumerate(t.values(i, k)) if v is not None})
 
 
 def _from_summary(t: DataTable, i: int) -> list:
     """N values with exactly the entered mean and SD (the first row's; SD from SEM x sqrt(N)): what the
-    parametric tests compute from (E-stats8: Prism's t tests and one-way ANOVA of such tables)."""
+    parametric tests compute from (E-stats8: Prism's t tests and one-way ANOVA of such tables).
+    A blank mean, N, or (N > 1) SD/SEM: no data for this set. An explicit SD of 0 stays 0."""
     mean, err, n = (t.values(i, k) for k in range(3))
     m, e, k = (v[0] if v else None for v in (mean, err, n))
     if m is None or k is None or k < 1:
         return []
     k = round(k)
+    if e is None and k > 1:
+        return []
     sd = (e or 0.0) * (math.sqrt(k) if t.data_format == "y_se_n" else 1.0)
     if k == 1:
         return [m]
@@ -148,6 +168,8 @@ def _variable(t: DataTable, i: int, rows: int) -> list:
     vals = (t.values(i, 0) + [None] * rows)[:rows]
     ds = t.datasets[i]
     texts = ((ds.subcolumns[0] if ds.subcolumns else []) + [""] * rows)[:rows]
+    # an excluded cell is blank: it neither makes the variable categorical nor comes back as a level
+    texts = ["" if ds.is_excluded(0, r) else c for r, c in enumerate(texts)]
     if any(v is None and str(c).strip() for v, c in zip(vals, texts, strict=True)):  # a categorical variable
         return [str(c).strip() or None for c in texts]
     return vals

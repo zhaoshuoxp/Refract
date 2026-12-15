@@ -12,7 +12,7 @@ import numpy as np
 from scipy import optimize, stats
 
 from . import normality as NT
-from .cox import design
+from .cox import _level, design
 
 
 def _p(value: float, alpha: float = 0.05) -> dict:
@@ -58,19 +58,50 @@ def _vif(x, intercept):
     return {"vif": out_vif, "r2": out_r2}
 
 
+def _least_squares(x, y, intercept: bool):
+    """Least squares of y on design x, solved stably: with an intercept (column 0) the other columns are
+    centred, and all are scaled to unit RMS, then solved by QR; the coefficients and their unscaled
+    covariance ((X'X)^-1) are transformed back. Returns (the centred-scaled design z, coefficients,
+    residuals, unscaled covariance, whether the fit is stable). Raises ValueError for collinear predictors."""
+    n, p = x.shape
+    shift = np.zeros(p)
+    if intercept:
+        shift[1:] = x[:, 1:].mean(axis=0)
+    z = x - shift
+    scale = np.sqrt((z * z).mean(axis=0))
+    scale[scale == 0] = 1.0
+    if intercept:
+        scale[0] = 1.0
+    z = z / scale
+    sv = np.linalg.svd(z, compute_uv=False)
+    if sv.size < p or sv[-1] <= sv[0] * max(n, p) * np.finfo(float).eps:
+        raise ValueError("multiple linear regression cannot be fitted: a predictor is constant or a combination "
+                         "of the others (or there are fewer rows than parameters)")
+    q, r = np.linalg.qr(z)
+    gamma = np.linalg.solve(r, q.T @ y)
+    res = y - z @ gamma
+    rinv = np.linalg.solve(r, np.eye(p))
+    # b = T gamma: each slope gamma_j / scale_j; the intercept gamma_0 - sum(shift_j * slope_j)
+    t = np.diag(1 / scale)
+    if intercept:
+        t[0, 1:] = -shift[1:] / scale[1:]
+    b = t @ gamma
+    cov = t @ (rinv @ rinv.T) @ t.T
+    stable = bool(sv[0] / sv[-1] < 1 / math.sqrt(np.finfo(float).eps))
+    return z, b, res, cov, stable
+
+
 def multiple_linear(params: dict, columns, titles) -> dict:
     conf, diag = params.get("confidence", {}), params.get("diagnostics", {})
     level, alpha = conf.get("confidenceLevel", 95.0), diag.get("alpha", 0.05)
     x, names, keep, yi, intercept, comp_cols = _matrix(params, columns, titles)
     y = np.array([float(columns[yi][r]) for r in keep])
     n, p = x.shape
-    xtx_inv = np.linalg.inv(x.T @ x)
-    b = xtx_inv @ x.T @ y
-    res = y - x @ b
+    z, b, res, unscaled_cov, stable = _least_squares(x, y, intercept)
     ss = float(res @ res)
     df = n - p
     ms = ss / df
-    cov = xtx_inv * ms
+    cov = unscaled_cov * ms
     se = np.sqrt(np.diag(cov))
     tc = stats.t.ppf(1 - (1 - level / 100) / 2, df)
     keys = [f"β{j}" if intercept else f"β{j + 1}" for j in range(p)]
@@ -83,9 +114,9 @@ def multiple_linear(params: dict, columns, titles) -> dict:
         if diag.get("parSignificanceTest", True):
             pars[k]["significanceTest"] = {"status": "VALID", "statistic": float(abs(t)),
                                            "pValue": _p(2 * stats.t.sf(abs(t), df), alpha)}
-    model = {"status": "COMPLETED", "fitStatus": "CONVERGED", "isFitStable": True, "parameters": pars}
+    model = {"status": "COMPLETED", "fitStatus": "CONVERGED", "isFitStable": stable, "parameters": pars}
     if diag.get("parMulticollinearity"):
-        model["multcollinearity"] = _vif(x, intercept)
+        model["multcollinearity"] = _vif(z, intercept)  # centring and scaling leave each R² unchanged
     if diag.get("parCorrelation"):
         sd = np.sqrt(np.diag(cov))
         corr = cov / np.outer(sd, sd)
@@ -97,7 +128,7 @@ def multiple_linear(params: dict, columns, titles) -> dict:
     f = (ssr / df_reg) / ms
     comps = {}
     for name, cols_ in comp_cols:
-        xr = np.delete(x, cols_, axis=1)
+        xr = np.delete(z, cols_, axis=1)  # spans the same space as the reduced design
         br, *_ = np.linalg.lstsq(xr, y, rcond=None)
         rr = y - xr @ br
         ssc = float(rr @ rr) - ss
@@ -199,17 +230,22 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
     conf, diag = params.get("confidence", {}), params.get("diagnostics", {})
     level, alpha = conf.get("confidenceLevel", 95.0), diag.get("alpha", 0.05)
     x, names, keep, yi, intercept, _ = _matrix(params, columns, titles)
-    ylab = [columns[yi][r] for r in keep]
+    # outcomes compared as text: a numeric outcome column holds 1.0 where the parameters say "1"
+    ylab = [_level(columns[yi][r]) for r in keep]
     info = {v["variable"]["col"]["idx"]: v for v in m.get("variableInfo", [])}
-    levels = list(dict.fromkeys(v for v in columns[yi] if v not in (None, "")))
+    levels = list(dict.fromkeys(_level(v) for v in columns[yi] if v not in (None, "")))
+    if len(levels) != 2:
+        raise ValueError("multiple logistic regression needs an outcome with exactly two values (such as 0 and 1); "
+                         f"{titles[yi]!r} has {len(levels)}" + (f": {', '.join(levels[:5])}" if levels else ""))
     yinfo = info.get(yi, {})
-    o0 = (m.get("outcome0") or {}).get("value")
-    if o0 in levels and (m.get("outcome1") or {}).get("value") in levels:  # the model's coding wins (verified)
+    o0, o1 = (_level((m.get(k) or {}).get("value", "")) for k in ("outcome0", "outcome1"))
+    if o0 in levels and o1 in levels and o0 != o1:  # the model's coding wins (verified)
         ref = o0
     elif yinfo.get("referenceLevelType", "AUTO_FIRST_LEVEL") == "AUTO_FIRST_LEVEL":
         ref = levels[0]
     else:
-        ref = yinfo.get("referenceLevelValue", levels[0])
+        ref = _level(yinfo.get("referenceLevelValue", levels[0]))
+        ref = ref if ref in levels else levels[0]
     other = next(v for v in levels if v != ref)
     y = np.array([0.0 if v == ref else 1.0 for v in ylab])
     n, p = x.shape

@@ -179,6 +179,10 @@ def simple_logistic(params: dict, x, y) -> dict:
     pts = [(float(a), float(b)) for a, b in zip(x, y, strict=False)
            if a is not None and b is not None and math.isfinite(a) and math.isfinite(b)]
     rows_total = sum(1 for v in y if v is not None and math.isfinite(v))  # rows with an outcome (verified)
+    bad = sorted({b for _, b in pts if b not in (0.0, 1.0)})
+    if bad:  # a 2 would count as two events, a 0.5 as half of one
+        raise ValueError("simple logistic regression needs Y values of 0 or 1 (each row one outcome); found "
+                         + ", ".join(f"{v:g}" for v in bad[:5]))
     xa = np.array([p[0] for p in pts])
     ya = np.array([p[1] for p in pts])
     n = len(ya)
