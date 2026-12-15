@@ -40,7 +40,7 @@ Refract covers the everyday work of a Prism project: entering data, the common a
 | | GraphPad Prism 11 | Refract |
 |---|---|---|
 | Price and license | Commercial, subscription | Free, GPL-3.0 open source |
-| Platforms | macOS, Windows | macOS (Apple silicon), Windows (x64) |
+| Platforms | macOS, Windows | macOS (Apple silicon), Windows (x64), Linux (x86_64) |
 | Data table kinds | 8 | The same 8 |
 | Graph types | Many, with more variants per type | 100, 72 of them saved as Prism's own graph type |
 | Analyses | The full menu, including simulations | 49 in the dialog (no Simulate data or Generate curve) |
@@ -97,7 +97,13 @@ Every analysis was created in documents of generated data, computed by Prism 11.
 
 **Windows** (x64, Windows 10 1809 or later): download `Refract-<version>-windows-x64-setup.exe` from the [Releases](../../releases) page and run it. It installs for the current user without administrator rights. The installer is not code-signed yet, so SmartScreen may warn the first time: click **More info ▸ Run anyway**. The interface is the same as on macOS, with the menus in the window and Ctrl in place of Cmd.
 
-Refract appears in the **Open With** list (Finder on macOS, Explorer on Windows) for `.prism` and `.pzfx` files; it never makes itself their default app. To check an installation, run `/Applications/Refract.app/Contents/MacOS/Refract selftest` on macOS, or `"%LOCALAPPDATA%\Programs\Refract\Refract.exe" selftest --keep %TEMP%\refract-selftest` on Windows and read `selftest.txt` in that folder (the Windows app has no console).
+**Linux** (x86_64, glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 or newer, Arch and others): download either package from the [Releases](../../releases) page.
+- `Refract-<version>-linux-x86_64.AppImage`: one file. Make it executable (`chmod +x Refract-*.AppImage`) and run it. Older systems need FUSE 2 for AppImages (on Ubuntu, `sudo apt install libfuse2`); without it, run it with `--appimage-extract-and-run`.
+- `Refract-<version>-linux-x86_64.tar.gz`: the app folder. Unpack it anywhere and run `./Refract` inside.
+
+Either way, `Refract install-desktop` (for the AppImage: `./Refract-*.AppImage install-desktop`) adds Refract to the application menu and to **Open With** for `.prism` and `.pzfx` files, for your account only; `uninstall-desktop` removes it. Refract needs the libraries every desktop has (OpenGL, fontconfig, X11 or Wayland); on X11 also `libxcb-cursor0`. The interface is the same as on Windows.
+
+Refract appears in the **Open With** list (Finder on macOS, Explorer on Windows, the file manager on Linux after `install-desktop`) for `.prism` and `.pzfx` files; it never makes itself their default app. To check an installation, run `/Applications/Refract.app/Contents/MacOS/Refract selftest` on macOS, or `"%LOCALAPPDATA%\Programs\Refract\Refract.exe" selftest --keep %TEMP%\refract-selftest` on Windows and read `selftest.txt` in that folder (the Windows app has no console), or `./Refract selftest` on Linux.
 
 ## Use
 
@@ -126,7 +132,8 @@ How the file format works, and what was verified and how, is in [docs/format/fin
 
 - **macOS:** `tools/packaging/build_macos.sh` makes `dist/Refract-<version>-macos-<arch>.dmg` (ad-hoc signed; set `REFRACT_SIGN_ID` to sign and `REFRACT_NOTARY_PROFILE` to notarize). With Xcode installed it also builds the light and dark app icon.
 - **Windows:** `tools\packaging\build_windows.ps1` makes `dist\Refract-<version>-windows-x64-setup.exe`, with Inno Setup 6 (unsigned; set `REFRACT_SIGNTOOL_ARGS` to sign).
-- The GitHub Actions workflow `.github/workflows/package.yml` builds both packages and runs their self-tests; on Windows it first runs the test suite and saves screenshots of the app (`tools/packaging/ui_snapshots.py`) for comparing the look with macOS.
+- **Linux:** `tools/packaging/build_linux.sh` makes `dist/Refract-<version>-linux-<arch>.tar.gz` and, with [appimagetool](https://github.com/AppImage/appimagetool) (`REFRACT_APPIMAGETOOL`), the AppImage. The packages need the glibc of the build system or newer.
+- The GitHub Actions workflow `.github/workflows/package.yml` builds the packages and runs their self-tests; on Windows and Linux it first runs the test suite, on Windows it saves screenshots of the app (`tools/packaging/ui_snapshots.py`) for comparing the look with macOS, and the Linux packages are also tested on Ubuntu 22.04 and 24.04, Debian 12, Fedora 41 and Arch.
 
 ## License
 
