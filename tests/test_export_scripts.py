@@ -225,3 +225,17 @@ def test_menu_action_exports_the_shown_table(qapp, tmp_path):
     w.export_scripts_dialog(str(tmp_path))
     assert os.path.isdir(os.path.join(tmp_path, "Shown")) and w.last_export.graphs
     w.doc.set_modified(False) if hasattr(w.doc, "set_modified") else None
+
+
+def test_compare_results():
+    a = R.canonical({"p": 0.1 + 0.2, "rows": [1, 2.5, "x"], "nan": float("nan")})
+    assert R.compare_results(a, a) == ("identical", "")
+    b = R.canonical({"p": 0.3, "rows": [1, 2.5, "x"], "nan": float("nan")})  # 0.30000000000000004 vs 0.3
+    status, where = R.compare_results(a, b)
+    assert status == "equal" and "['p']" in where
+    c = R.canonical({"p": 0.31, "rows": [1, 2.5, "x"], "nan": float("nan")})
+    assert R.compare_results(a, c)[0] == "different"
+    d = R.canonical({"p": 0.1 + 0.2, "rows": [1, 2.5, "y"], "nan": float("nan")})
+    assert R.compare_results(a, d) == ("different", "['rows'][2]: 'x' made, 'y' expected")
+    e = R.canonical({"p": 0.1 + 0.2, "rows": [1, 2.5], "nan": float("nan")})
+    assert R.compare_results(a, e)[0] == "different"

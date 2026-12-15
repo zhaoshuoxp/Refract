@@ -82,9 +82,10 @@ rm -rf "$BUILD/scripts"
 "$APP/Refract" export-scripts "$BUILD/selftest/selftest.prism" "$BUILD/scripts"
 for d in "$BUILD"/scripts/*/; do
   for s in analyses.py graphs.py; do
-    out=$("$APP/Refract" run "$d$s")
+    code=0
+    out=$("$APP/Refract" run "$d$s" 2>&1) || code=$?
     echo "$out"
-    if echo "$out" | grep -q DIFFERENT; then echo "error: $d$s differs"; exit 1; fi
+    if [ "$code" -ne 0 ] || echo "$out" | grep -q DIFFERENT; then echo "error: $d$s exited $code"; exit 1; fi
   done
 done
 

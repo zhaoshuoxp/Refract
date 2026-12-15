@@ -114,6 +114,52 @@ def _plain(o: Any) -> Any:
     return repr(o)
 
 
+def compare_results(made: str, expected: str, digits: int = 12) -> tuple[str, str]:
+    """Compare two canonical results (JSON text): "identical" (the same text,
+    every value to the last bit), "equal" (the same but for numbers that agree
+    to `digits` significant digits) or "different"; with where they differ."""
+    if made == expected:
+        return "identical", ""
+    a, b = json.loads(made), json.loads(expected)
+    worst: list = [0.0, "", None, None]
+    tol = 10.0 ** -digits
+
+    def walk(x, y, path: str) -> str | None:
+        if isinstance(x, dict) and isinstance(y, dict):
+            if x.keys() != y.keys():
+                return f"{path or 'results'}: keys {sorted(set(x) ^ set(y))[:5]} in only one"
+            for k in x:
+                r = walk(x[k], y[k], f"{path}[{k!r}]")
+                if r:
+                    return r
+            return None
+        if isinstance(x, list) and isinstance(y, list):
+            if len(x) != len(y):
+                return f"{path}: {len(x)} values made, {len(y)} expected"
+            for i, (u, v) in enumerate(zip(x, y, strict=True)):
+                r = walk(u, v, f"{path}[{i}]")
+                if r:
+                    return r
+            return None
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)) and not isinstance(x, bool) \
+                and not isinstance(y, bool):
+            if x == y:
+                return None
+            rel = abs(x - y) / max(abs(x), abs(y))
+            if rel > tol:
+                return f"{path}: {x!r} made, {y!r} expected"
+            if rel > worst[0]:
+                worst[:] = [rel, path, x, y]
+            return None
+        return None if x == y else f"{path}: {x!r} made, {y!r} expected"
+
+    where = walk(a, b, "")
+    if where:
+        return "different", where
+    return "equal", (f"equal to {digits} significant digits; the last digits differ, most at {worst[1]}: "
+                     f"{worst[2]!r} made, {worst[3]!r} expected")
+
+
 def canonical(results: Any) -> str:
     """Results as canonical JSON: floats written exactly (shortest repr), keys
     sorted; two results are identical when these strings are equal."""

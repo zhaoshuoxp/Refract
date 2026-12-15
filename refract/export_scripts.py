@@ -169,7 +169,7 @@ import os
 import sys
 
 import table
-from refract.reproduce import canonical, check_versions, compute, here, report_text
+from refract.reproduce import canonical, check_versions, compare_results, compute, here, report_text
 
 VERSIONS = {versions!r}  # of the app that exported this
 
@@ -199,9 +199,10 @@ def main() -> int:
         exp = os.path.join(d, "expected", "results", a["file"] + ".json")
         if os.path.exists(exp):
             with open(exp, encoding="utf-8") as f:
-                ok = f.read() == canonical(r)
-            same &= ok
-            print(f"{{'identical' if ok else 'DIFFERENT':10s}} {{a['title']}}")
+                status, where = compare_results(canonical(r), f.read())
+            same &= status != "different"
+            label = status.upper() if status == "different" else status
+            print(f"{{label:10s}} {{a['title']}}" + (f" ({{where}})" if where else ""))
         else:
             print(f"{{'computed':10s}} {{a['title']}}")
     print(f"results in {{os.path.join(d, 'results')}}")
@@ -271,6 +272,9 @@ Files
 
 Each script compares what it makes with expected/ and prints "identical" or
 "DIFFERENT" for each analysis and graph (exit status 1 if anything differs).
+Results are identical when every value is, to the last bit. Where linear
+algebra libraries round the last bit differently from run to run (some x86
+processors), analyses.py prints "equal" and the largest such difference.
 A graph is identical when its drawing is: every shape, text and coordinate
 (the SVG files); the script also compares the PNG pixels and says if any differ.
 {skipped}
