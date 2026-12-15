@@ -217,7 +217,7 @@ import os
 import sys
 
 import analyses
-from refract.reproduce import check_versions, draw, here, same_image, save
+from refract.reproduce import check_versions, compare_images, draw, first_difference, here, same_text, save
 
 # each graph: its title, graph type, plot option, significance stars and all
 # its formatting (refract.render.formatting); the stars come from the first
@@ -233,11 +233,20 @@ def main() -> int:
     same = True
     for g in GRAPHS:
         paths = save(draw(t, analyses.ANALYSES, results, g), os.path.join(d, "graphs", g["file"]))
-        exp = os.path.join(d, "expected", "graphs", g["file"] + ".png")
-        if os.path.exists(exp):
-            ok, n = same_image(paths[-1], exp)
-            same &= ok
-            print(f"{{'identical' if ok else 'DIFFERENT':10s}} {{g['title']}}" + ("" if ok else f" ({{n}} pixels differ)"))
+        exp = os.path.join(d, "expected", "graphs", g["file"])
+        if os.path.exists(exp + ".svg"):
+            # the drawing: every shape, text and coordinate (SVG); then the pixels (PNG)
+            drawing = same_text(paths[1], exp + ".svg")
+            pixels, n, where = compare_images(paths[2], exp + ".png")
+            same &= drawing
+            png = "the PNG is the same" if pixels else (where if n < 0 else f"{{n}} pixels of the PNG differ: {{where}}")
+            if drawing and pixels:
+                print(f"{{'identical':10s}} {{g['title']}}")
+            elif drawing:
+                print(f"{{'identical':10s}} {{g['title']}} (the same drawing, but {{png}})")
+            else:
+                print(f"{{'DIFFERENT':10s}} {{g['title']}} ({{png}})")
+                print(first_difference(paths[1], exp + ".svg"))
         else:
             print(f"{{'drawn':10s}} {{g['title']}}")
     print(f"graphs in {{os.path.join(d, 'graphs')}} (PDF, SVG and PNG at 300 dpi)")
@@ -262,6 +271,8 @@ Files
 
 Each script compares what it makes with expected/ and prints "identical" or
 "DIFFERENT" for each analysis and graph (exit status 1 if anything differs).
+A graph is identical when its drawing is: every shape, text and coordinate
+(the SVG files); the script also compares the PNG pixels and says if any differ.
 {skipped}
 Running the scripts
   With the app (the same code, Qt and fonts: identical results and images):
@@ -377,6 +388,7 @@ def export_table(project, table: DataTable, out_dir: str, results, source, other
                        "show_ns": ng.show_ns, "format": ng.format, "options": ng.options})
         g = native.graph(project, ng, results, source)  # as the app draws it (NativeGraphView)
         qt.to_png(g, os.path.join(folder, "expected", "graphs", name + ".png"), dpi=300)
+        qt.to_svg(g, os.path.join(folder, "expected", "graphs", name + ".svg"))
         report.graphs.append(ng.title)
     for title in other_graphs:
         report.skipped.append(f'graph "{title}": made in Prism (its drawing comes from the Prism file); '

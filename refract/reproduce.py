@@ -162,6 +162,13 @@ def save(g, base: str) -> list[str]:
 
 def same_image(a: str, b: str) -> tuple[bool, int]:
     """Whether two PNG files have the same pixels, and how many differ."""
+    ok, n, _ = compare_images(a, b)
+    return ok, n
+
+
+def compare_images(a: str, b: str) -> tuple[bool, int, str]:
+    """Whether two PNG files have the same pixels, how many differ, and where
+    (the box around them and the largest difference of a colour channel)."""
     from PySide6.QtGui import QImage
 
     from .render import qt
@@ -169,17 +176,42 @@ def same_image(a: str, b: str) -> tuple[bool, int]:
     qt.ensure_app()
     ia, ib = QImage(a), QImage(b)
     if ia.isNull() or ib.isNull() or ia.size() != ib.size():
-        return False, -1
+        return False, -1, "the images differ in size"
     ia = ia.convertToFormat(QImage.Format_ARGB32)
     ib = ib.convertToFormat(QImage.Format_ARGB32)
     if ia == ib:
-        return True, 0
+        return True, 0, ""
     w, h = ia.width(), ia.height()
     ba, bb = bytes(ia.constBits()), bytes(ib.constBits())
     stride = ia.bytesPerLine()
-    diff = sum(1 for y in range(h) for x in range(w)
-               if ba[y * stride + 4 * x:y * stride + 4 * x + 4] != bb[y * stride + 4 * x:y * stride + 4 * x + 4])
-    return False, diff
+    n, box, most = 0, [w, h, -1, -1], 0
+    for y in range(h):
+        ra, rb = ba[y * stride:y * stride + 4 * w], bb[y * stride:y * stride + 4 * w]
+        if ra == rb:
+            continue
+        for x in range(w):
+            pa, pb = ra[4 * x:4 * x + 4], rb[4 * x:4 * x + 4]
+            if pa != pb:
+                n += 1
+                box = [min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)]
+                most = max(most, *(abs(i - j) for i, j in zip(pa, pb, strict=True)))
+    return False, n, f"pixels {box[0]}-{box[2]} x {box[1]}-{box[3]} of {w} x {h}, up to {most}/255 apart"
+
+
+def first_difference(a: str, b: str) -> str:
+    """Where two text files first differ (this script's line, then expected/'s)."""
+    with open(a, encoding="utf-8") as fa, open(b, encoding="utf-8") as fb:
+        la, lb = fa.read().splitlines(), fb.read().splitlines()
+    for i, (x, y) in enumerate(zip(la, lb)):
+        if x != y:
+            return f"  first difference, line {i + 1}:\n    made:     {x.strip()}\n    expected: {y.strip()}"
+    return f"  {len(la)} lines made, {len(lb)} expected"
+
+
+def same_text(a: str, b: str) -> bool:
+    """Whether two text files (SVG drawings) are the same."""
+    with open(a, encoding="utf-8") as fa, open(b, encoding="utf-8") as fb:
+        return fa.read() == fb.read()
 
 
 def check_versions(versions: dict, images: bool) -> None:
