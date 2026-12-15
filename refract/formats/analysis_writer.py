@@ -140,6 +140,51 @@ def _letters(i: int) -> str:
     return s
 
 
+def _set_title(arc: ZipArchive, u: str) -> str:
+    j = B.get_json(arc, f"data/sets/{u}.json")
+    ti = j.get("title")
+    return ti.get("string") if isinstance(ti, dict) else (ti or "")
+
+
+def _inputs(arc: ZipArchive, table_sets: list[str], sets: list[str]) -> list[dict]:
+    """sheet.json inputDataSets as Prism writes them: uid, title and the
+    data set's letter by its place in the table."""
+    return [{"uid": u, "title": _set_title(arc, u), "idx": _letters(table_sets.index(u))} for u in sets]
+
+
+def all_data_inputs(arc: ZipArchive, uid: str) -> list[str] | None:
+    """For an analysis of all data sets (isAllDataAnalyzed): the data set
+    uids its sheet should list, when they differ from what it lists (data
+    sets added, removed, moved or renamed since). None: nothing to rewrite."""
+    s = B.get_json(arc, f"analyses/{uid}/sheet.json")
+    ins = s.get("inputSheets") or []
+    if not s.get("isAllDataAnalyzed") or not ins or not arc.has(f"data/sheets/{ins[0]['uid']}/sheet.json"):
+        return None
+    sets = list(B.get_json(arc, f"data/sheets/{ins[0]['uid']}/sheet.json")["table"].get("dataSets", []))
+    want = _inputs(arc, sets, sets)
+    return None if s.get("inputDataSets") == want else sets
+
+
+def set_inputs(arc: ZipArchive, uid: str, sets: list[str]) -> None:
+    """Rewrite an all-data analysis's inputDataSets to the table's current data sets."""
+    def upd(s):
+        t = B.get_json(arc, f"data/sheets/{s['inputSheets'][0]['uid']}/sheet.json")["table"]
+        s["inputDataSets"] = _inputs(arc, list(t.get("dataSets", [])), sets)
+    B.edit_json(arc, f"analyses/{uid}/sheet.json", upd)
+
+
+def result_sheets(arc: ZipArchive, uid: str) -> list[str]:
+    """The uids of an analysis's result sheets (what chained analyses read)."""
+    n = f"analyses/{uid}/sheet.json"
+    return [r["uid"] for r in B.get_json(arc, n).get("resultSheets", []) if isinstance(r, dict) and "uid" in r] \
+        if arc.has(n) else []
+
+
+def empty_results(arc: ZipArchive, uid: str) -> None:
+    """Empty an analysis's stored results (Prism recomputes them on open)."""
+    B.put_json(arc, f"analyses/{uid}/results.json", {"@class": "AnalysisResults"})
+
+
 def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet_uid: str,
                  dataset_uids: list[str] | None = None, title: str | None = None,
                  schema_id: str | None = None) -> str:
@@ -149,11 +194,9 @@ def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet
     sets = dataset_uids if dataset_uids is not None else list(t["dataSets"])
 
     def set_title(u):
-        j = B.get_json(arc, f"data/sets/{u}.json")
-        ti = j.get("title")
-        return ti.get("string") if isinstance(ti, dict) else (ti or "")
+        return _set_title(arc, u)
 
-    inputs = [{"uid": u, "title": set_title(u), "idx": _letters(t["dataSets"].index(u))} for u in sets]
+    inputs = _inputs(arc, list(t["dataSets"]), sets)
     _fill_control(content, inputs)
     _fill_x_control(content, t, set_title)
     _fill_col_refs(content, list(t["dataSets"]), set_title)
@@ -192,7 +235,7 @@ def set_parameters(arc: ZipArchive, uid: str, content: dict) -> None:
     base = f"analyses/{uid}"
     B.edit_json(arc, f"{base}/parameters.json", lambda p: p.__setitem__("content", content))
     arc.put(f"{base}/parameters.dt", new_token().encode())
-    B.put_json(arc, f"{base}/results.json", {"@class": "AnalysisResults"})
+    empty_results(arc, uid)
 
 
 def remove_analysis(arc: ZipArchive, uid: str) -> None:

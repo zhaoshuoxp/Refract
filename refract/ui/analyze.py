@@ -242,8 +242,8 @@ class ParametersDialog(QDialog):
 
     def _refill_tests(self, *_a, selected: str | None = None) -> None:
         w = self.widgets.get("test")
-        if not isinstance(w, QComboBox):
-            return
+        if not isinstance(w, QComboBox) or not any(f.key == "test" and f.kind == "tests" for f in self.choice.fields):
+            return  # no post-test method (observed vs expected: its "test" is a choice of its own)
         keep = selected or w.currentData()
         design = self.value("design")
         compare = self.value("compare")
@@ -293,3 +293,22 @@ class ParametersDialog(QDialog):
 
     def values(self) -> dict:
         return {f.key: self.value(f.key) for f in self.choice.fields}
+
+
+def parameters_dialog(doc, a, parent=None) -> ParametersDialog | None:
+    """The parameter dialog of an existing analysis (Change Parameters): the
+    choice that made it (its class, the analysed table's kind and its
+    parameters tell), showing the values its parameters hold. None when the
+    analysis or its data table is not one Refract can edit."""
+    content = a.parameters.get("content", {}) if a is not None else {}
+    src = doc.source_of(a) if a is not None else None
+    if src is None or not isinstance(content, dict):
+        return None
+    t, sets = src
+    choice = catalog.for_class(a.analysis_class, content, t.kind)
+    if choice is None:
+        return None
+    sets = list(range(len(t.datasets))) if sets is None else sets
+    p = ParametersDialog(choice, t, sets, catalog.options_of(choice, content), parent)
+    p.shown = p.values()  # what it shows before any change: accepting it unchanged changes nothing
+    return p

@@ -132,6 +132,9 @@ class Graph:
     # significance brackets in data units: {"x1", "x2", "y" (the bar), "top" (above
     # its label, for the axis range), "label"} (refract.render.build.add_significance)
     significance: list[dict] = field(default_factory=list)
+    # grouped graphs: the table row each plotted row is, in order (rows without values are left
+    # out, so a row's comparison is drawn where that row is); None: every row, in place
+    row_index: list[int] | None = None
     x_length: float | None = None  # axis lengths in points; None: Prism's defaults (refract.render.style)
     y_length: float | None = None
     # an estimation plot (t tests): two groups and their difference on a second,

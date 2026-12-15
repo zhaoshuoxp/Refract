@@ -416,7 +416,7 @@ def source(project: Project, a: Analysis) -> tuple[DataTable, list[int]] | None:
         return None
     uids = [d.uid for d in t.datasets]
     sets = [uids.index(u) for u in a.input_datasets if u in uids]
-    return t, (sets or None)
+    return t, (None if a.all_data else sets or None)  # isAllDataAnalyzed: data sets added later too
 
 
 def recompute(project: Project, a: Analysis) -> dict[str, Any]:

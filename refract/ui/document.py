@@ -760,7 +760,12 @@ class Document(QObject):
         todo_del = [k for k in self.written if k not in live]
         todo_set += [a for a in self.project.analyses if id(a) not in self.created and a.uid in self.saved_params
                      and a.parameters.get("content") != self.saved_params[a.uid]]
-        if not (todo_add or todo_set or todo_del):
+        stored = [a for a in self.project.analyses if id(a) not in self.created and a.uid]
+        # stored results that no longer describe the data: the analysed table was edited
+        stale = [a for a in stored if self._table_edited(a)]
+        # analyses of all data sets: their sheets list the table's data sets, which may have changed
+        all_data = [a for a in self.project.analyses if a.all_data and self._table_edited(a)]
+        if not (todo_add or todo_set or todo_del or stale or all_data):
             return out, []
         arc = ZipArchive.from_bytes(out)
         touched: list[str] = []
@@ -787,7 +792,45 @@ class Document(QObject):
             self.written[id(a)] = uid
             self.written_content[uid] = copy.deepcopy(a.parameters["content"])
             touched.append(f"analyses/{uid}/")
+        touched += self._empty_stale_results(arc, stored, stale + [a for a in todo_set if id(a) not in self.created])
+        for a in all_data:
+            uid = self.written.get(id(a), a.uid)
+            sets = AW.all_data_inputs(arc, uid) if uid else None
+            if sets is not None:
+                AW.set_inputs(arc, uid, sets)
+                a.input_datasets = list(sets)
+                touched.append(f"analyses/{uid}/sheet.json")
+        if not touched:
+            return out, []
         return arc.to_bytes(), touched + (["document.json"] if todo_add or todo_del else [])
+
+    def _table_edited(self, a: Analysis) -> bool:
+        src = self.source_of(a)
+        return src is not None and id(src[0]) in self.edited
+
+    @staticmethod
+    def _empty_stale_results(arc: ZipArchive, stored: list[Analysis], seeds: list[Analysis]) -> list[str]:
+        """Empty the stored results of `seeds` (their data or parameters
+        changed) and of every analysis chained off their result sheets, at
+        any depth, as a parameter change does: Prism recomputes them on open,
+        and Refract never shows the old values as current."""
+        readers: dict[str, list[Analysis]] = {}
+        for a in stored:
+            for u in a.input_sheets:
+                readers.setdefault(u, []).append(a)
+        touched, seen, todo = [], set(), list(seeds)
+        while todo:
+            a = todo.pop()
+            if a.uid in seen:
+                continue
+            seen.add(a.uid)
+            if "content" in a.results:
+                AW.empty_results(arc, a.uid)
+                a.results = {}
+                touched.append(f"analyses/{a.uid}/results.json")
+            for r in AW.result_sheets(arc, a.uid):
+                todo += readers.get(r, [])
+        return touched
 
     # ----------------------------------------------------------- analyses
     def is_new(self, a: Analysis) -> bool:
@@ -849,15 +892,32 @@ class Document(QObject):
         while title in names:
             title, n = f"{base} ({n})", n + 1
         a = Analysis(title, cls, params, {}, [table.sheet_uid] if table.sheet_uid else [],
-                     [table.datasets[i].uid for i in idx if table.datasets[i].uid])
+                     [table.datasets[i].uid for i in idx if table.datasets[i].uid], all_data=sets is None)
         self.created[id(a)] = (table, None if sets is None else [table.datasets[i] for i in sets])
         self.undo.push(_AddAnalysis(self, a))
         return a
 
-    def set_parameters(self, a: Analysis, choice: catalog.Choice, values: dict) -> None:
+    def set_parameters(self, a: Analysis, choice: catalog.Choice, values: dict, before: dict | None = None) -> None:
+        """Apply the options a parameter dialog shows (`values`; `before`:
+        what it showed when opened, by default what the parameters hold).
+        Only what the changed options build differently is written into the
+        parameters: everything the dialog does not show (Prism's own
+        settings, a Multiple variables design, chosen pairs...) is kept, and
+        accepting it unchanged changes nothing."""
         src = self.source_of(a)
         table, sets = (src[0], src[1]) if src is not None else (None, None)
-        self.undo.push(_SetParameters(self, a, catalog.build(choice, values, table, sets)))
+        content = a.parameters.get("content")
+        if not isinstance(content, dict):
+            self.undo.push(_SetParameters(self, a, catalog.build(choice, values, table, sets)))
+            return
+        if before is None:
+            shown = catalog.options_of(choice, content)
+            before = {f.key: shown.get(f.key) for f in choice.fields}
+        if values == before:
+            return
+        changed = _merge(content, catalog.build(choice, before, table, sets), catalog.build(choice, values, table, sets))
+        if changed != content:
+            self.undo.push(_SetParameters(self, a, changed))
 
     def _parameters_changed(self, a: Analysis) -> None:
         self._results.pop(id(a), None)
@@ -1065,6 +1125,34 @@ def _same(a, b) -> bool:
     return (a[0] == b[0] and a[1] == b[1] and [id(d) for d in a[2]] == [id(d) for d in b[2]]
             and len(a[3]) == len(b[3])
             and all(x[0] is y[0] and x[1:] == y[1:] for x, y in zip(a[3], b[3], strict=True)))
+
+
+def _merge(content: dict, old: dict, new: dict) -> dict:
+    """content with what differs between `old` and `new` (parameters built
+    from a dialog's values before and after the change) applied to it: keys
+    whose built value changed take the new value, keys no longer built are
+    removed, everything else stays as it is. Lists and data-set references
+    are replaced whole."""
+    out = copy.deepcopy(content)
+
+    def walk(target: dict, o: dict, n: dict) -> None:
+        for k in o.keys() - n.keys():
+            target.pop(k, None)
+        for k, nv in n.items():
+            ov = o.get(k, _MISSING)
+            if ov == nv:
+                continue
+            if isinstance(ov, dict) and isinstance(nv, dict) and not (_is_ref(ov) or _is_ref(nv)) \
+                    and isinstance(target.get(k), dict):
+                walk(target[k], ov, nv)
+            else:
+                target[k] = copy.deepcopy(nv)
+
+    walk(out, old, new)
+    return out
+
+
+_MISSING = object()
 
 
 def _is_ref(o) -> bool:

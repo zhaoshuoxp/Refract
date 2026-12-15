@@ -843,10 +843,16 @@ def options_of(choice: Choice, content: dict) -> dict[str, Any]:
     opt = g("options", {}) or {}
     if "alpha" in v:
         v["alpha"] = opt.get("significanceLevel", v["alpha"])
-    if k in ("t_test", "one_way", "one_sample", "two_way", "correlation"):
+    if k in ("t_test", "one_way", "one_sample", "two_way", "correlation", "corr_matrix", "mv_corr"):
         v["design"] = g("experimentalDesign", v["design"])
-    if k in ("column_stats", "correlation"):
+    if k in ("column_stats", "correlation", "corr_matrix", "mv_corr", "row_stats"):
         v["level"] = opt.get("confidenceLevel", v["level"])
+    if k in ("correlation", "corr_matrix", "mv_corr"):
+        v["one_tailed"] = opt.get("pValueTailType") == "P_VALUE_ONE_TAILED"
+        v["complete"] = bool(opt.get("excludeIncompleteRows", v["complete"]))
+        if k == "correlation":
+            v["pairs"] = "ALL_VS_ALL" if (g("pairwiseDesign", {}) or {}).get("type") == "ALL_VS_ALL" \
+                else "CONTROL_VS_ALL"
     if k == "one_sample":
         v["mu"] = (g("calc", {}) or {}).get("hypotheticalValue", v["mu"])
     if k == "normality":
@@ -861,6 +867,11 @@ def options_of(choice: Choice, content: dict) -> dict[str, Any]:
             v["compare"] = "NONE" if pt.get("type") != "PAIRWISE_TESTS" else \
                 (pw.get("pairwiseDesign", {}) or {}).get("type", "ALL_VS_ALL")
             v["control"] = ((pw.get("pairwiseDesign", {}) or {}).get("controlID") or {}).get("col", {}).get("idx", 0)
+            if v["compare"] == "SELECTED_VS_SELECTED":  # indices among the analysed data sets
+                pairs = [[((x or {}).get("col") or {}).get("idx") for x in p_[:2]]
+                         for p_ in (pw.get("pairwiseDesign", {}) or {}).get("selectedPairIDList") or []
+                         if isinstance(p_, list) and len(p_) >= 2]
+                v["pairs"] = [sorted(p_) for p_ in pairs if all(isinstance(i, int) for i in p_)] or None
         else:
             v["compare"] = pw.get("meansDesignType", "NO_TESTS") if pt.get("type") == "PAIRWISE_TESTS" else "NO_TESTS"
             v["interaction"] = opt.get("includeInteractionTerm", True)
@@ -868,6 +879,8 @@ def options_of(choice: Choice, content: dict) -> dict[str, Any]:
         v["test"] = {"FDR": "FDR", "NO_CORRECTION": "FISHER_LSD"}.get(t) or mc.get("statistical", {}).get("test", "TUKEY")
         if t == "STATISTICAL":
             v["alpha"] = mc.get("statistical", {}).get("options", {}).get("significanceLevel", v["alpha"])
+        elif t == "NO_CORRECTION":
+            v["alpha"] = ((mc.get("noCorrection") or {}).get("options") or {}).get("significanceLevel", v["alpha"])
     if k == "multiple_t":
         v["design"] = g("test", v["design"])
         v["correction"] = (g("multipleComparisons", {}) or {}).get("type", v["correction"])
@@ -876,6 +889,7 @@ def options_of(choice: Choice, content: dict) -> dict[str, Any]:
     calc = g("calc", {}) or {}
     if k == "frequency":
         v["cumulative"] = calc.get("distributionType") == "CUMULATIVE_FREQUENCY"
+        v["tabulate"] = calc.get("tabulate", v["tabulate"])
         bw = calc.get("binWidth", {}) or {}
         v["bin"] = float(bw.get("value", 0.0)) if bw.get("type") == "BIN_WIDTH" else 0.0
     if k == "outliers":
@@ -930,11 +944,109 @@ def options_of(choice: Choice, content: dict) -> dict[str, Any]:
                  cols=idx("columnFactorVariable", v["cols"]))
     if k == "nway":
         v["y"] = (((m.get("response") or {}).get("variable") or {}).get("id") or {}).get("col", {}).get("idx", v["y"])
+    v.update(_options_more(k, content, v))
     return v
 
 
-def for_class(analysis_class: str) -> Choice | None:
-    return next((c for _, cs in CATALOG for c in cs if c.analysis_class == analysis_class), None)
+def _num(x, default):
+    return float(x) if isinstance(x, int | float) and not isinstance(x, bool) else default
+
+
+def _options_more(k: str, content: dict, v: dict) -> dict[str, Any]:
+    """options_of for the choices whose options are read back here."""
+    g = content.get
+    calc = g("calc", {}) or {}
+    opt = g("options", {}) or {}
+    out: dict[str, Any] = {}
+    if k == "p_values":
+        mc = g("multipleComparisons", {}) or {}
+        if mc.get("type") == "FDR":
+            f = mc.get("fdr") or {}
+            out.update(method=f.get("test", v["method"]), q=_num((f.get("options") or {}).get("discoveryLevel"), v["q"]))
+        elif mc.get("type") == "STATISTICAL":
+            st = mc.get("statistical") or {}
+            out.update(method=st.get("test", v["method"]),
+                       alpha=_num((st.get("options") or {}).get("significanceLevel"), v["alpha"]))
+    elif k in ("nonlinear", "interpolate", "mv_nonlinear"):
+        definition = "".join(str(((g("model", {}) or {}).get("equation") or {}).get("definition", "")).split())
+        out["equation"] = next((key for key, e in EQ.EQUATIONS.items() if "".join(e["definition"].split()) == definition),
+                               v["equation"])
+        if k != "interpolate":
+            out["level"] = _num((g("confidence", {}) or {}).get("confidenceLevel"), v["level"])
+    elif k == "transform":
+        sf = calc.get("standardFunction", {}) or {}
+        xt, yt = sf.get("xTransform", {}) or {}, sf.get("yTransform", {}) or {}
+        out.update(y=yt.get("function", "") if yt.get("enabled") else "",
+                   x=xt.get("function", "") if xt.get("enabled") else "",
+                   k=_num(xt.get("k"), _num(yt.get("k"), v["k"])) if xt.get("enabled") and not yt.get("enabled")
+                   else _num(yt.get("k"), _num(xt.get("k"), v["k"])))
+    elif k == "normalize":
+        z, h = calc.get("value_0", {}) or {}, calc.get("value_100", {}) or {}
+        out.update(zero=z.get("defineAs", v["zero"]), hundred=h.get("defineAs", v["hundred"]),
+                   fractions=opt.get("reportResultsAs") == "FRACTIONS")
+        if out["zero"] == "CUSTOM":
+            out["zero_value"] = _num(z.get("customValue"), v["zero_value"])
+        if out["hundred"] == "CUSTOM":
+            out["hundred_value"] = _num(h.get("customValue"), v["hundred_value"])
+    elif k == "baseline":
+        data = g("data", {}) or {}
+        where = (data.get("rowBaseline") if data.get("baselineType") == "BASELINE_ROW"
+                 else data.get("columnBaseline")) or {}
+        out.update(where=where.get("type", v["where"]), expr=calc.get("expression", v["expr"]))
+    elif k == "row_stats":
+        out.update(stat=calc.get("statistics", v["stat"]), per_set=(g("data", {}) or {}).get("scope") == "COLUMN")
+    elif k == "fraction":
+        ci = calc.get("ci", {}) or {}
+        out.update(of=calc.get("type", v["of"]), pct=opt.get("reportResultsAs") == "PERCENTAGES",
+                   ci=bool(ci.get("calculate", v["ci"])), method=ci.get("method", v["method"]),
+                   level=_num(ci.get("level"), v["level"]))
+    elif k == "prune":
+        rng = calc.get("xRangeToKeep", {}) or {}
+        only = calc.get("averageOnly", {}) or {}
+        out.update(mode="RANGE" if calc.get("pruneByRange", True) else
+                   "PAIRS" if calc.get("averageType") == "EVERY_OTHER_ROW" else "GROUPS",
+                   n=_num(calc.get("n"), v["n"]), above=bool(only.get("greaterThan", v["above"])),
+                   threshold=_num(only.get("xThreshold"), v["threshold"]))
+        if rng.get("from") != rng.get("to"):  # an empty range (built without a table): the table's X range
+            out.update(**{"from": _num(rng.get("from"), v["from"]), "to": _num(rng.get("to"), v["to"])})
+    elif k == "deming":
+        m = g("model", {}) or {}
+        out.update(sd=m.get("sdType", v["sd"]), xsd=_num(m.get("xSD"), v["xsd"]), ysd=_num(m.get("ySD"), v["ysd"]),
+                   reps=(g("data", {}) or {}).get("handleReplicatesAs", v["reps"]))
+    elif k == "smooth":
+        sm = calc.get("smoothing", {}) or {}
+        out.update(what=calc.get("type", v["what"]), y0=_num(calc.get("integralY0"), v["y0"]),
+                   smooth=bool(sm.get("enabled", v["smooth"])), neighbors=_num(sm.get("neighborCount"), v["neighbors"]),
+                   order=str(sm.get("polynomialOrder", v["order"])))
+    elif k == "select":
+        tr = [x for x in g("transforms") or [] if isinstance(x, dict)]
+        if tr:
+            out["defs"] = ", ".join(str(x.get("definition", "")) for x in tr)
+        rng = (g("rowFilters", {}) or {}).get("range", {}) or {}
+        a, b = rng.get("from", -1), rng.get("to", -1)
+        if isinstance(a, int | float) and isinstance(b, int | float) and a > 0 and b > 0:
+            out.update(first=float(a), last=float(b))
+    elif k == "observed_expected":
+        data = g("data", {}) or {}
+        out.update(test=calc.get("test", v["test"]), ci=calc.get("ciMethod", v["ci"]),
+                   **{"as": data.get("expectedValuesType", v["as"])})
+        key = "expectedPercentage" if out["as"] == "PERCENTAGES" else "expectedCount"
+        exp = [o.get(key) for o in calc.get("outcomes") or [] if isinstance(o, dict)]
+        if exp and all(isinstance(e, int | float) for e in exp):
+            out["expected"] = ", ".join(format(float(e), ".15g") for e in exp)
+    return out
+
+
+def for_class(analysis_class: str, content: dict | None = None, kind: str | None = None) -> Choice | None:
+    """The choice of an analysis class; given its parameter content and the
+    analysed table's kind, the one that made it (several choices share a
+    class: a correlation of an XY table or a matrix, a t test of a table or
+    of a Multiple variables table's variables...)."""
+    cs = [c for _, group in CATALOG for c in group if c.analysis_class == analysis_class]
+    if content is not None or kind is not None:
+        mv = isinstance(content, dict) and "variableDesign" in content
+        cs = sorted(cs, key=lambda c: ((c.key in MV_OF) != mv, kind is not None and kind not in c.kinds))
+    return cs[0] if cs else None
 
 
 def describe(analysis_class: str, content: dict) -> str:

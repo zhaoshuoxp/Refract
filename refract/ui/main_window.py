@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from ..formats.pzfx_writer import PzfxUnsupported
 from ..stats import catalog
 from . import look
-from .analyze import AnalyzeDialog, ParametersDialog
+from .analyze import AnalyzeDialog, ParametersDialog, parameters_dialog
 from .document import Document
 from .layout_view import NativeLayoutView, PrismLayoutView
 from .new_table import NewTableDialog
@@ -581,15 +581,9 @@ class MainWindow(QMainWindow):
     def change_parameters(self, analysis=None) -> None:
         v = self.current_view()
         a = analysis or (v.analysis if isinstance(v, ResultView) else None)
-        choice = catalog.for_class(a.analysis_class) if a is not None else None
-        src = self.doc.source_of(a) if a is not None else None
-        if choice is None or src is None:
-            return
-        t, sets = src
-        sets = list(range(len(t.datasets))) if sets is None else sets
-        p = ParametersDialog(choice, t, sets, catalog.options_of(choice, a.parameters.get("content", {})), self)
-        if p.exec():
-            self.doc.set_parameters(a, choice, p.values())
+        p = parameters_dialog(self.doc, a, self)
+        if p is not None and p.exec():
+            self.doc.set_parameters(a, p.choice, p.values(), p.shown)
 
     def _sheets_changed(self) -> None:
         cur = self.nav.currentItem()

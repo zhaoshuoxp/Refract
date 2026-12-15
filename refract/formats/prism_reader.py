@@ -206,7 +206,8 @@ def read_prism(path_or_bytes: str | bytes, include_results: bool = False) -> Pro
         results = json.loads(arc.read(f"{base}/results.json")) if arc.has(f"{base}/results.json") else {}
         p.analyses.append(Analysis(s.get("title", ""), s.get("analysisClass", ""), params, results,
                                    [x["uid"] for x in s.get("inputSheets", [])],
-                                   [x["uid"] for x in s.get("inputDataSets", [])], u))
+                                   [x["uid"] for x in s.get("inputDataSets", [])], u,
+                                   bool(s.get("isAllDataAnalyzed"))))
     for kind, target in (("graphs", p.graphs), ("layouts", p.layouts)):
         for u in sheets.get(kind, []):
             sj = f"{kind}/{u}/sheet.json"

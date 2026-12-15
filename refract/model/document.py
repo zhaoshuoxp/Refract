@@ -138,6 +138,7 @@ class Analysis:
     input_sheets: list[str]
     input_datasets: list[str]
     uid: str | None = None
+    all_data: bool = False  # sheet.json isAllDataAnalyzed: every data set of the table, also ones added later
 
 
 @dataclass

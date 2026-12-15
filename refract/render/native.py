@@ -97,6 +97,10 @@ def _positions(g: Graph, t: DataTable, sets: list[int] | None, first: dict, seco
     if g.family == "grouped":
         if r1 is None or r1 != r2:
             return None  # across rows: not drawn
+        if g.row_index is not None:  # the analysis' row -> where it is drawn (rows without values left out)
+            r1 = next((p for p, r in enumerate(g.row_index) if r == r1), None)
+            if r1 is None:
+                return None  # a row not drawn
         s1, s2 = g.series[c1], g.series[c2]
         if r1 >= len(s1.xs) or r1 >= len(s2.xs) or abs(s1.xs[r1] - s2.xs[r1]) < 1e-9:
             return None  # the two at one place (stacked bars): no bracket to draw

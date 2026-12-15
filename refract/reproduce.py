@@ -40,12 +40,20 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
     """The data table of `spec` (written by refract.export_scripts.table_spec)
     with the cells of its CSV: each CSV column is one subcolumn, in the order
     spec["columns"] gives ([part, data set, subcolumn, length]); cells are kept
-    as the text the table stores, so nothing is rounded."""
+    as the text the table stores, so nothing is rounded. The CSV may have been
+    edited: values typed below a column's exported length and rows appended
+    or deleted are taken as they are (a column keeps its exported length
+    unless it has values further down; the table's row count follows the
+    CSV's)."""
     with open(csv_path, newline="", encoding=ENCODING) as f:
         rows = list(csv.reader(f))[1:]  # the first row: column titles
     cols: dict[tuple, list[str]] = {}
+    exported = max([c[3] for c in spec["columns"]] + [0])  # the CSV's rows as written
     for j, (part, ds, sub, length) in enumerate(spec["columns"]):
-        cols[(part, ds, sub)] = [(row[j] if j < len(row) else "") for row in rows][:length]
+        cells = [(row[j] if j < len(row) else "") for row in rows]
+        filled = max((r + 1 for r, c in enumerate(cells) if c.strip()), default=0)
+        cols[(part, ds, sub)] = cells[:max(length, filled)]
+    n_rows = max([spec["n_rows"] + len(rows) - exported] + [len(c) for c in cols.values()] + [0])
 
     def subcolumns(part: str, ds: int, n: int) -> list[list[str]]:
         return [cols.get((part, ds, s), []) for s in range(n)]
@@ -59,7 +67,7 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
         return _dataset(d, subcolumns(name, 0, d["subcolumns"]))
 
     sets = [_dataset(d, subcolumns("set", i, d["subcolumns"])) for i, d in enumerate(spec["datasets"])]
-    return DataTable(spec["title"], spec["kind"], spec["data_format"], sets, spec["n_rows"],
+    return DataTable(spec["title"], spec["kind"], spec["data_format"], sets, n_rows,
                      replicates=spec["replicates"], row_titles=part("row_titles"), x=part("x"),
                      subcolumn_titles=part("subcolumn_titles"), sheet_uid=spec.get("sheet_uid"),
                      table_uid=spec.get("table_uid"))

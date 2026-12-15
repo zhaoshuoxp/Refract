@@ -419,6 +419,12 @@ def cells(t: DataTable, keep_empty: bool = False) -> tuple[list[str], list[str],
     """(row labels, data set titles, values[row][set]) of a grouped-like table:
     an XY table's X values as the rows. Rows without any value are left out
     unless keep_empty (the rows then stay those of build.from_table)."""
+    return kept_cells(t, keep_empty)[:3]
+
+
+def kept_cells(t: DataTable, keep_empty: bool = False) -> tuple[list[str], list[str], list[list[list[float]]], list[int]]:
+    """cells() and, last, the table row each of its rows is (rows left out
+    move the later ones up: what was compared in a row is drawn at its place)."""
     if t.kind == "xy":
         xs = t.x_values()
         rows = [f"{x:g}" if x is not None else "" for x in xs]
@@ -439,7 +445,7 @@ def cells(t: DataTable, keep_empty: bool = False) -> tuple[list[str], list[str],
                 row.append([] if c is None else Entered(t, j, r, c))
         vals.append(row)
     keep = [r for r in range(n) if keep_empty or any(vals[r])]
-    return [rows[r] for r in keep], [ds.title or "" for ds in t.datasets], [vals[r] for r in keep]
+    return [rows[r] for r in keep], [ds.title or "" for ds in t.datasets], [vals[r] for r in keep], keep
 
 
 # --------------------------------------------------------------- builders
@@ -604,6 +610,12 @@ def _letters(j: int) -> str:
 
 
 def _grouped(t: DataTable, gt: GraphType, plot: str | None, title: str) -> Graph:
+    g = _grouped_graph(t, gt, plot, title)
+    g.row_index = kept_cells(t)[3]
+    return g
+
+
+def _grouped_graph(t: DataTable, gt: GraphType, plot: str | None, title: str) -> Graph:
     rows, sets, vals = cells(t)
     k = gt.key
     if k.startswith("grp_heat_"):
@@ -668,9 +680,9 @@ def _grouped(t: DataTable, gt: GraphType, plot: str | None, title: str) -> Graph
 def _contingency(t: DataTable, gt: GraphType, title: str) -> Graph:
     if gt.key in ("cont_bars", "cont_bars_sep"):  # Prism's grouped graphs of the counts (E-compare, E-types)
         return _grouped(t, BY_KEY["grp_bars" if gt.key == "cont_bars" else "grp_bars_sep"], "mean", title)
-    rows, sets, vals = cells(t)
+    rows, sets, vals, kept = kept_cells(t)
     counts = [[(v[0] if v else 0.0) for v in row] for row in vals]
-    g = Graph(title=title, family="grouped", categories=rows)
+    g = Graph(title=title, family="grouped", categories=rows, row_index=kept)
     n, m = len(rows), max(len(sets), 1)
     if gt.key == "cont_bars_sep":  # grouped by outcome: the outcomes are the categories
         g.categories, n, m = sets, len(sets), max(len(rows), 1)
