@@ -69,6 +69,46 @@ def test_windows_installer_never_sets_the_default():
     assert any("SupportedTypes" in ln and ".prism" in ln for ln in lines)
 
 
+def test_linux_desktop_integration_never_sets_the_default(app, tmp_path, monkeypatch):
+    from refract import linux_desktop as D
+
+    monkeypatch.setattr(D, "_refresh", lambda root: None)  # no system cache tools in tests
+    monkeypatch.setattr(D, "command", lambda: ["/opt/My Apps/Refract"])
+    written = D.install(str(tmp_path))
+    files = sorted(os.path.relpath(p, tmp_path) for p in written)
+    assert "applications/org.refract.app.desktop" in files
+    assert "mime/packages/org.refract.app.xml" in files
+    assert "icons/hicolor/256x256/apps/org.refract.app.png" in files
+    assert not any("mimeapps" in f for f in files)  # Open With only, never the default
+    with open(tmp_path / "applications" / "org.refract.app.desktop", encoding="utf-8") as f:
+        entry = f.read()
+    assert 'Exec="/opt/My Apps/Refract" %f' in entry
+    assert "MimeType=application/x-prism;application/x-pzfx;" in entry
+    assert "Prism" not in entry.split("Comment=")[0]  # never the other product's name as ours
+    with open(tmp_path / "mime" / "packages" / "org.refract.app.xml", encoding="utf-8") as f:
+        mime = f.read()
+    assert '<glob pattern="*.prism"/>' in mime and '<glob pattern="*.pzfx"/>' in mime
+    from PySide6.QtGui import QImage
+
+    assert QImage(str(tmp_path / "icons" / "hicolor" / "64x64" / "apps" / "org.refract.app.png")).width() == 64
+    assert sorted(D.uninstall(str(tmp_path))) == sorted(written)
+    assert D.uninstall(str(tmp_path)) == []
+
+
+def test_linux_desktop_command(monkeypatch, tmp_path):
+    from refract import linux_desktop as D
+
+    img = tmp_path / "Refract.AppImage"
+    img.write_bytes(b"")
+    monkeypatch.setenv("APPIMAGE", str(img))
+    assert D.command() == [str(img)]
+    monkeypatch.delenv("APPIMAGE")
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert D.command()[1:] == ["-m", "refract", "gui"]
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert D.command() == [sys.executable]
+
+
 def test_spec_ships_every_package_data_file():
     with open(os.path.join(PKG, "refract.spec"), encoding="utf-8") as f:
         spec = f.read()

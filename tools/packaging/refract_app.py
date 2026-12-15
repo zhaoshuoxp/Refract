@@ -7,7 +7,7 @@ it starts the desktop app; with a command-line command (`selftest`,
 
 import sys
 
-COMMANDS = {"inspect", "verify", "export", "diff", "anonymize", "selftest", "gui", "--version", "-h", "--help"}
+COMMANDS = {"inspect", "verify", "export", "diff", "anonymize", "selftest", "install-desktop", "uninstall-desktop", "gui", "--version", "-h", "--help"}
 
 
 def main() -> int:

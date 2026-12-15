@@ -51,6 +51,7 @@ DARK = {
 
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
+LINUX = sys.platform.startswith("linux")
 MOD_KEY = "Cmd" if MAC else "Ctrl"  # the key that adds to a selection, as named in hints
 APP_USER_MODEL_ID = "Refract.Refract"  # Windows taskbar identity (groups windows, shows Refract's icon)
 
@@ -64,7 +65,10 @@ def setup_platform(app: QApplication) -> None:
     the Windows 10 one has no dark mode). The interface font is sized to
     macOS' 13 px, the size every fixed width and style sheet font size here
     was laid out for, and Helvetica (drawn icons, small labels) maps to
-    Arial where it is not installed."""
+    Arial where it is not installed; on Linux, where Arial is often missing
+    too, both map to the fonts made with Arial's widths (Liberation Sans,
+    Arimo), and the window is tied to Refract's desktop entry (taskbar icon,
+    Wayland app id; refract.linux_desktop)."""
     if MAC:
         return
     app.setStyle("Fusion")
@@ -74,6 +78,12 @@ def setup_platform(app: QApplication) -> None:
     f.setPointSizeF(10)  # 13.3 px at 96 dpi, Windows' 100 % scale
     app.setFont(f)
     QFont.insertSubstitution("Helvetica", "Arial")
+    if LINUX:
+        QFont.insertSubstitutions("Helvetica", ["Liberation Sans", "Arimo", "Nimbus Sans"])
+        QFont.insertSubstitutions("Arial", ["Liberation Sans", "Arimo", "Nimbus Sans"])
+        from .. import about
+
+        QGuiApplication.setDesktopFileName(about.BUNDLE_ID)
     if WINDOWS:
         try:
             import ctypes

@@ -7,6 +7,8 @@
   anonymize FILE OUT          clear account names and info-sheet personal fields
   gui [FILE]                  open the desktop app
   selftest [--keep DIR]       check this installation (statistics, drawing, saving)
+  install-desktop             Linux: add Refract to the application menu and Open With
+  uninstall-desktop           Linux: remove that again
 
 Values are printed by `diff` and `export`: do not paste their output anywhere
 public when the file holds unpublished data.
@@ -203,6 +205,12 @@ def cmd_selftest(a) -> int:
     return run(a.keep)
 
 
+def cmd_desktop(a) -> int:
+    from .linux_desktop import main as desktop
+
+    return desktop(a.cmd)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="refract", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     from . import about
@@ -216,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("anonymize"); s.add_argument("file"); s.add_argument("out"); s.set_defaults(fn=cmd_anonymize)
     s = sub.add_parser("gui"); s.add_argument("file", nargs="?"); s.set_defaults(fn=cmd_gui)
     s = sub.add_parser("selftest"); s.add_argument("--keep"); s.set_defaults(fn=cmd_selftest)
+    for name in ("install-desktop", "uninstall-desktop"):
+        sub.add_parser(name).set_defaults(fn=cmd_desktop)
     a = ap.parse_args(argv)
     return a.fn(a)
 

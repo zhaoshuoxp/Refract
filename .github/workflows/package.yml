@@ -1,5 +1,7 @@
 # Build the installable packages (PLAN phase 7) and run each one's self-test:
-# the macOS arm64 disk image (there is no Intel build) and the Windows x64
+# the macOS arm64 disk image (there is no Intel build), the Linux x86_64
+# AppImage and .tar.gz (after the test suite on Linux; then each package's
+# self-test on other distributions) and the Windows x64
 # installer (after the test suite on Windows, with screenshots of the app on
 # Windows for comparing the look with macOS' as an artifact). Unsigned
 # unless the signing secrets are set (see tools/packaging/build_macos.sh,
@@ -16,6 +18,10 @@ on:
         default: true
       windows:
         description: "Build the Windows installer"
+        type: boolean
+        default: true
+      linux:
+        description: "Build the Linux AppImage and .tar.gz"
         type: boolean
         default: true
   push:
@@ -66,3 +72,87 @@ jobs:
         with:
           name: refract-windows-x64
           path: dist/*.exe
+
+  linux:
+    if: ${{ github.event_name == 'push' || inputs.linux }}
+    runs-on: ubuntu-22.04   # glibc 2.35: the oldest the packages support
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System libraries (Qt's X11 platform, a virtual display, fonts)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb libegl1 libgl1 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xfixes0 libfontconfig1 libdbus-1-3 fonts-liberation
+      - name: Test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install -q -e ".[dev]"
+          python -m pytest -q -rs
+      - name: appimagetool (pinned release, checked)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/appimagetool"
+      - name: Build, self-test and make the packages
+        env:
+          REFRACT_APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+          REFRACT_BUILD_DIR: ${{ runner.temp }}/refract-build
+        run: |
+          python -m venv .venv-build
+          .venv-build/bin/python -m pip install -q numpy scipy PySide6-Essentials "pyinstaller>=6.10"
+          tools/packaging/build_linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refract-linux-x86_64
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
+
+  # the packages on other distributions, with only the libraries a desktop
+  # install has: the self-test (statistics, drawing, saving) of the .tar.gz
+  # and of the AppImage, and the desktop integration
+  linux-check:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "fedora:41", "archlinux:latest"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Desktop libraries
+        run: |
+          if command -v apt-get >/dev/null; then
+            apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+              libegl1 libgl1 libfontconfig1 libxkbcommon0 libdbus-1-3 fonts-liberation desktop-file-utils shared-mime-info
+          elif command -v dnf >/dev/null; then
+            dnf install -y -q mesa-libEGL mesa-libGL fontconfig libxkbcommon dbus-libs liberation-sans-fonts \
+              desktop-file-utils shared-mime-info findutils
+          else
+            pacman -Sy --noconfirm --needed libglvnd mesa fontconfig libxkbcommon dbus ttf-liberation \
+              desktop-file-utils shared-mime-info
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: refract-linux-x86_64
+      - name: Self-test, .tar.gz
+        run: |
+          tar -xzf Refract-*-linux-x86_64.tar.gz
+          ./Refract-*-linux-x86_64/Refract selftest
+      - name: Self-test, AppImage
+        run: |
+          chmod +x Refract-*-linux-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ./Refract-*-linux-x86_64.AppImage selftest
+      - name: Desktop integration
+        run: |
+          export HOME="$(mktemp -d)"
+          ./Refract-*-linux-x86_64/Refract install-desktop
+          desktop-file-validate "$HOME/.local/share/applications/org.refract.app.desktop"
+          grep "application/x-p" "$HOME/.local/share/mime/globs2"
+          ./Refract-*-linux-x86_64/Refract uninstall-desktop

@@ -1,7 +1,8 @@
-# PyInstaller spec for Refract (macOS .app and Windows folder build).
-# Run through tools/packaging/build_macos.sh or build_windows.ps1, which set:
+# PyInstaller spec for Refract (macOS .app; Windows and Linux folder builds).
+# Run through tools/packaging/build_macos.sh, build_windows.ps1 or build_linux.sh, which set:
 #   REFRACT_MIN_MACOS   LSMinimumSystemVersion (the highest minos of the bundled binaries)
-#   REFRACT_ICON_DIR    where make_icon.py wrote Refract.icns / Refract.ico
+#   REFRACT_ICON_DIR    where make_icon.py wrote Refract.icns / Refract.ico (Linux: no icon
+#                       in the executable; refract.linux_desktop installs it)
 #   REFRACT_TARGET_ARCH macOS only; default: this Python's (releases are arm64 only)
 import os
 import sys
@@ -48,7 +49,7 @@ exe = EXE(
     console=False,
     argv_emulation=False,  # file-open events reach Qt directly (refract.ui.app)
     target_arch=os.environ.get("REFRACT_TARGET_ARCH") or None,
-    icon=os.path.join(ICONS, "Refract.icns" if MAC else "Refract.ico"),
+    icon=None if sys.platform.startswith("linux") else os.path.join(ICONS, "Refract.icns" if MAC else "Refract.ico"),
     codesign_identity=None,  # signed afterwards by build_macos.sh
     upx=False,
 )
