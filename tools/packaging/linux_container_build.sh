@@ -1,10 +1,14 @@
 #!/bin/bash
-# The Linux release build, run as root in a manylinux_2_28 container (AlmaLinux 8,
-# glibc 2.28) of the target architecture, with the repository at the current folder:
+# The Linux release build, run as root in a container with the oldest glibc the
+# package supports, with the repository at the current folder:
 #
 #   docker run --rm -v "$PWD:/src" -w /src -e REFRACT_PYSIDE6=6.8.3 \
 #     quay.io/pypa/manylinux_2_28_x86_64 tools/packaging/linux_container_build.sh
+#   docker run --rm -v "$PWD:/src" -w /src -e REFRACT_PYSIDE6=6.8.0.2 \
+#     debian:11 tools/packaging/linux_container_build.sh            (on arm64)
 #
+# x86_64: manylinux_2_28 (AlmaLinux 8, glibc 2.28); arm64: Debian 11 (glibc 2.31),
+# as the arm64 Qt 6.8 wheels need 2.31.
 # Installs the system libraries Qt needs (so PyInstaller finds and bundles the
 # ones a desktop may lack), Python 3.12 with uv (a shared libpython, which
 # PyInstaller needs), runs the test suite with the pinned Qt, downloads the
@@ -13,14 +17,27 @@
 set -euo pipefail
 
 ARCH="$(uname -m)"
-dnf install -y -q epel-release >/dev/null 2>&1 || true
-dnf install -y -q --setopt=strict=0 mesa-libGL mesa-libEGL fontconfig freetype libxkbcommon \
-  libxkbcommon-x11 dbus-libs glib2 libX11 libX11-xcb libxcb xcb-util xcb-util-image xcb-util-keysyms \
-  xcb-util-renderutil xcb-util-wm xcb-util-cursor liberation-sans-fonts binutils which \
-  xorg-x11-server-Xvfb xorg-x11-xauth >/dev/null
-
-/opt/python/cp312-cp312/bin/python -m pip install -q --root-user-action=ignore uv
-UV=/opt/python/cp312-cp312/bin/uv
+if command -v dnf >/dev/null; then
+  dnf install -y -q epel-release >/dev/null 2>&1 || true
+  dnf install -y -q --setopt=strict=0 mesa-libGL mesa-libEGL fontconfig freetype libxkbcommon \
+    libxkbcommon-x11 dbus-libs glib2 libX11 libX11-xcb libxcb xcb-util xcb-util-image xcb-util-keysyms \
+    xcb-util-renderutil xcb-util-wm xcb-util-cursor liberation-sans-fonts binutils which \
+    xorg-x11-server-Xvfb xorg-x11-xauth >/dev/null
+  /opt/python/cp312-cp312/bin/python -m pip install -q --root-user-action=ignore uv
+  UV=/opt/python/cp312-cp312/bin/uv
+else
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends libgl1 libegl1 libfontconfig1 libfreetype6 libxkbcommon0 \
+    libxkbcommon-x11-0 libdbus-1-3 libglib2.0-0 libx11-6 libx11-xcb1 libxcb1 libxcb-cursor0 libxcb-icccm4 \
+    libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-randr0 libxcb-xfixes0 \
+    libxcb-xinerama0 libxcb-xkb1 libxcb-shm0 libxcb-sync1 libxcb-glx0 fonts-liberation binutils curl \
+    ca-certificates git xvfb xauth python3-venv >/dev/null
+  python3 -m venv /opt/uv-venv
+  /opt/uv-venv/bin/pip install -q uv
+  UV=/opt/uv-venv/bin/uv
+fi
+git config --global --add safe.directory "$PWD"  # the checkout belongs to the runner's user, not root
 export UV_PYTHON_INSTALL_DIR=/opt/uv-python
 "$UV" python install -q 3.12
 PYSIDE="PySide6-Essentials${REFRACT_PYSIDE6:+==$REFRACT_PYSIDE6}"

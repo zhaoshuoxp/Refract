@@ -75,7 +75,7 @@ def test_linux_desktop_integration_never_sets_the_default(app, tmp_path, monkeyp
     monkeypatch.setattr(D, "_refresh", lambda root: None)  # no system cache tools in tests
     monkeypatch.setattr(D, "command", lambda: ["/opt/My Apps/Refract"])
     written = D.install(str(tmp_path))
-    files = sorted(os.path.relpath(p, tmp_path) for p in written)
+    files = sorted(os.path.relpath(p, tmp_path).replace(os.sep, "/") for p in written)
     assert "applications/org.refract.app.desktop" in files
     assert "mime/packages/org.refract.app.xml" in files
     assert "icons/hicolor/256x256/apps/org.refract.app.png" in files

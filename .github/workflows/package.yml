@@ -1,6 +1,6 @@
 # Build the installable packages (PLAN phase 7) and run each one's self-test:
 # the macOS disk images (Apple silicon and Intel), the Linux AppImage and .deb
-# for x86_64 and arm64 (built in manylinux_2_28 containers after the test suite
+# for x86_64 and arm64 (built in old-glibc containers after the test suite
 # there; then installed and checked on other distributions) and the Windows x64
 # installer (after the test suite on Windows, with screenshots of the app on
 # Windows for comparing the look with macOS' as an artifact). Unsigned
@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: arm64, runner: macos-14}         # Apple silicon
+          - {arch: arm64, runner: macos-15}         # Apple silicon
           - {arch: x86_64, runner: macos-15-intel}  # Intel
     runs-on: ${{ matrix.runner }}
     steps:
@@ -89,18 +89,21 @@ jobs:
           - arch: x86_64
             runner: ubuntu-24.04
             pyside: "6.8.3"
+            image: "quay.io/pypa/manylinux_2_28_x86_64"
             check: "debian/eol:buster ubuntu:20.04 debian:12 ubuntu:24.04 fedora:41 archlinux:latest"
+          # arm64: the Qt 6.8 wheels need glibc 2.31, so the build runs on Debian 11
           - arch: aarch64
             runner: ubuntu-24.04-arm
             pyside: "6.8.0.2"
+            image: "debian:11"
             check: "ubuntu:20.04 debian:12 ubuntu:24.04 fedora:41"
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: Test suite, build, self-test and make the packages (manylinux_2_28, glibc 2.28)
+      - name: Test suite, build, self-test and make the packages (in ${{ matrix.image }})
         run: |
           docker run --rm -v "$PWD:/src" -w /src -e REFRACT_PYSIDE6=${{ matrix.pyside }} \
-            quay.io/pypa/manylinux_2_28_${{ matrix.arch }} tools/packaging/linux_container_build.sh
+            ${{ matrix.image }} tools/packaging/linux_container_build.sh
           ls -l dist
       # each package on other distributions, with only their own libraries: the
       # .deb installed with apt (debian/eol:buster has the glibc of UOS 20,

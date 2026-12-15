@@ -141,14 +141,14 @@ def build(app: str, out_dir: str, arch: str) -> str:
         linux_desktop.install(share, [PACKAGE], refresh=False)
         doc = os.path.join(share, "doc", PACKAGE)
         os.makedirs(doc)
-        with open(os.path.join(doc, "copyright"), "w", encoding="utf-8") as f:
+        with open(os.path.join(doc, "copyright"), "w", encoding="utf-8", newline="\n") as f:
             f.write(copyright_file())
         size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(data) for f in fs
                    if not os.path.islink(os.path.join(d, f)))
         glibc = min_glibc(opt)
         ctl = os.path.join(work, "control")
         os.makedirs(ctl)
-        with open(os.path.join(ctl, "control"), "w", encoding="utf-8") as f:
+        with open(os.path.join(ctl, "control"), "w", encoding="utf-8", newline="\n") as f:
             f.write(control(arch, (size + 1023) // 1024, glibc))
         os.makedirs(out_dir, exist_ok=True)
         deb = os.path.join(out_dir, f"{PACKAGE}_{about.VERSION}_{arch}.deb")

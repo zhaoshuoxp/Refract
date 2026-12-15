@@ -116,7 +116,7 @@ def install(root: str | None = None, exec_args: list[str] | None = None, refresh
             raise OSError(f"could not write {p[f'icon{n}']}")
     for key, text in (("mime", mime_package()), ("desktop", desktop_entry(exec_args or command()))):
         os.makedirs(os.path.dirname(p[key]), exist_ok=True)
-        with open(p[key], "w", encoding="utf-8") as f:
+        with open(p[key], "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     if refresh:
         _refresh(root)
