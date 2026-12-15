@@ -61,7 +61,8 @@ if sys.platform.startswith("linux"):
     # font configurations), as AppImage's exclude list does; and the Qt plugins
     # Refract does not use (the GTK theme, which pulls in GTK; framebuffer, VNC
     # and embedded platforms). The libraries a desktop may lack (xcb-util,
-    # xkbcommon, ICU, Python's own) stay in the bundle. The .deb names the
+    # xkbcommon, ICU, libbsd (X11 libraries need it on Debian-built systems;
+    # Fedora has none), Python's own) stay in the bundle. The .deb names the
     # system ones as dependencies (make_deb.py).
     SYSTEM_LIBS = (
         "libstdc++.so", "libgcc_s.so", "libGL.so", "libGLX.so", "libGLdispatch.so", "libEGL.so",
@@ -72,7 +73,7 @@ if sys.platform.startswith("linux"):
         "libglib-2.0.so", "libgobject-2.0.so", "libgio-2.0.so", "libgmodule-2.0.so", "libgthread-2.0.so",
         "libdbus-1.so", "libsystemd.so", "libselinux.so", "libmount.so", "libblkid.so", "libcap.so",
         "libgcrypt.so", "libgpg-error.so", "liblz4.so", "libzstd.so", "liblzma.so", "libpcre.so",
-        "libpcre2-8.so", "libuuid.so", "libbsd.so", "libmd.so", "libbrotlicommon.so", "libbrotlidec.so",
+        "libpcre2-8.so", "libuuid.so", "libbrotlicommon.so", "libbrotlidec.so",
         "libgtk-3.so", "libgdk-3.so", "libgdk_pixbuf-2.0.so", "libatk-1.0.so", "libatk-bridge-2.0.so",
         "libatspi.so", "libcairo.so", "libcairo-gobject.so", "libpango-1.0.so", "libpangocairo-1.0.so",
         "libpangoft2-1.0.so", "libpixman-1.so", "libepoxy.so", "libfribidi.so", "libthai.so",
