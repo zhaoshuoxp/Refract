@@ -16,7 +16,7 @@ from ..formats import open_document
 from ..formats import prism_writer as PW
 from ..formats import pzfx_writer as XW
 from ..formats.prism_writer import save_project
-from ..formats.zipio import ZipArchive
+from ..formats.zipio import ZipArchive, write_atomic
 from ..model.document import (
     Analysis,
     DataSet,
@@ -139,6 +139,9 @@ class Document(QObject):
                        "Refract cannot convert yet")
         if len(self.project.infos) > 1:
             out.append(f"info sheets after the first ({len(self.project.infos) - 1})")
+        dropped = [t.title for t in self.project.tables if not t.is_result and PW.x_error_dropped(t)]
+        if dropped:
+            out.append("X error values of " + ", ".join(dropped) + ": a .prism file written here holds X values only")
         return out
 
     def save(self, path: str | None = None) -> list[str]:
@@ -151,24 +154,79 @@ class Document(QObject):
         target = path or self.path
         if not target:
             raise ValueError("a new project needs a file name (Save As)")
+        state = self._save_state()
+        try:
+            return self._save(target)
+        except BaseException:  # nothing was written: what is recorded as saved must not change either
+            self._restore_state(state)
+            raise
+
+    # what a save records of the file it writes: restored when the save fails
+    _SAVE_STATE = ("source", "path", "archive", "new_tables", "tables_written", "written", "written_content",
+                   "prism_copies", "prism_companions", "last_report", "prism_formats", "prism_formats_written",
+                   "original_blobs", "saved_params")
+
+    @staticmethod
+    def _held(attrs: dict) -> dict:
+        """Attributes with their lists, dicts and sets copied one level (what a save rebinds or edits)."""
+        return {k: (v, copy.copy(v) if isinstance(v, list | dict | set) else None) for k, v in attrs.items()}
+
+    @staticmethod
+    def _put_back(held: dict) -> dict:
+        """The attributes as they were held: each container the same object, with its contents restored."""
+        out = {}
+        for k, (v, was) in held.items():
+            if isinstance(v, list):
+                v[:] = was
+            elif isinstance(v, dict | set):
+                v.clear()
+                v.update(was)
+            out[k] = v
+        return out
+
+    def _save_state(self) -> dict:
+        """Everything a save changes besides the file: this document's records
+        of what the source holds and the bundle identities of the project's
+        sheets (uids given to new tables, analyses and graphs)."""
+        p = self.project
+        objs: list = [p, *p.analyses, *p.native_graphs, *p.graphs]
+        tables = {id(t): t for t in [*p.tables, *self.new_tables.values()]}
+        for t in tables.values():
+            objs += [t, *(d for d in (t.row_titles, t.x, t.subcolumn_titles, *t.datasets) if d is not None)]
+        return {"mine": self._held({k: getattr(self, k) for k in self._SAVE_STATE}), "format": p.source_format,
+                "objects": [(o, self._held(vars(o))) for o in objs]}
+
+    def _restore_state(self, state: dict) -> None:
+        converted = self.project.source_format != state["format"]
+        for k, v in self._put_back(state["mine"]).items():
+            setattr(self, k, v)
+        for o, held in state["objects"]:
+            was = self._put_back(held)
+            vars(o).clear()
+            vars(o).update(was)
+        if converted:  # a .pzfx document a failed Save As .prism had begun to convert
+            self.sheetsChanged.emit()
+
+    def _save(self, target: str) -> list[str]:
         if self.is_pzfx:
             if target.lower().endswith(".pzfx"):
                 return self._save_pzfx(target)
             self._convert_to_prism()
         out, touched = save_project(self.source, self.project, None)
+        self._table_notes: list[str] = []
         out, more = self._write_tables(out)
         touched += more
         out, more = self._write_analyses(out)  # before the graphs: a survival graph may plot one of them
         touched += more
         out, more = self._write_prism_graphs(out)
+        self.last_report[:0] = self._table_notes
         touched += more
         out, more = self._write_prism_formats(out)
         touched += more
         self._record_prism_bases(out)
         out, more = self._write_native_graphs(out)
         touched += more
-        with open(target, "wb") as f:
-            f.write(out)
+        write_atomic(target, out)  # whole or not at all: the file that was there survives a failed write
         self.source, self.path = out, target
         self.archive = ZipArchive.from_bytes(out)
         self.undo.setClean()
@@ -180,8 +238,7 @@ class Document(QObject):
             raise XW.PzfxUnsupported("a .pzfx file holds edits to its data tables only; "
                                      + ", ".join(blockers) + " need Save As .prism")
         out, touched = XW.save_pzfx(self.source, self.project)
-        with open(target, "wb") as f:
-            f.write(out)
+        write_atomic(target, out)  # whole or not at all: the file that was there survives a failed write
         self.source, self.path = out, target
         self.last_report = []
         self.undo.setClean()
@@ -232,7 +289,7 @@ class Document(QObject):
             PW.forget(self.new_tables[k])
             touched.append("data/")
         for t in add:
-            uid = PW.insert_new_table(arc, t)
+            uid = PW.insert_new_table(arc, t, getattr(self, "_table_notes", None))  # told what the bundle cannot hold
             self.tables_written[id(t)] = uid
             touched.append(f"data/sheets/{uid}/")
         return arc.to_bytes(), touched + ["document.json"]
@@ -820,6 +877,12 @@ class Document(QObject):
                 col = ds.subcolumns[sub]
                 if row >= len(col):
                     col.extend([""] * (row + 1 - len(col)))
+                if not (text.strip() and col[row].strip()):  # emptied, or filled anew: the value that was
+                    names = ds.cell_attributes.get((sub, row))  # excluded is gone, and its exclusion with it
+                    if names and "EXCLUDED" in names:
+                        names.discard("EXCLUDED")
+                        if not names:
+                            del ds.cell_attributes[(sub, row)]
                 col[row] = text
                 if text and row >= table.n_rows:
                     table.n_rows = row + 1
@@ -898,8 +961,56 @@ class Document(QObject):
                 k += 1
                 title = f"Data Set-{_letter(k)}"
         ds = DataSet(title, [[""] * table.n_rows for _ in range(n)], format=table.data_format)
-        self.change(table, f"Insert data set {title}", lambda: table.datasets.insert(at, ds))
+        self._change_datasets(table, f"Insert data set {title}", lambda: table.datasets.insert(at, ds))
         return ds
+
+    def _change_datasets(self, table: DataTable, label: str, fn) -> bool:
+        """A change to which data sets the table has (fn). What names data
+        sets by position follows them: the parameters of the table's analyses
+        (a control column, chosen pairs, variables of a model) and the
+        per-data-set formatting of Refract's graphs. One undo step."""
+        old = list(table.datasets)
+        analysed = {id(a): self.source_of(a) for a in self.project.analyses}
+        self.undo.beginMacro(label)
+        try:
+            done = self.change(table, label, fn)
+            if done:
+                self._follow_datasets(table, old, analysed)
+        finally:
+            self.undo.endMacro()
+        return done
+
+    def _follow_datasets(self, table: DataTable, old: list[DataSet], analysed: dict) -> None:
+        new = list(table.datasets)
+
+        def place(items: list[DataSet], o: DataSet) -> int | None:
+            return next((j for j, d in enumerate(items) if d is o), None)
+
+        by_table = {i: place(new, o) for i, o in enumerate(old)}
+        for a in self.project.analyses:
+            before = analysed.get(id(a))
+            if before is None or before[0] is not table or not isinstance(a.parameters.get("content"), dict):
+                continue
+            content = a.parameters["content"]
+            cls = a.analysis_class
+            if before[1] is None or cls in INP.WHOLE_TABLE | INP.VARIABLES or "variableDesign" in content \
+                    or (cls == "CORRELATION" and table.x is None):
+                m, now = by_table, new  # the parameters name data sets by their index in the table
+            else:  # by their index among the analysed data sets
+                after = self.source_of(a)
+                now = [new[i] for i in ((after[1] if after is not None else None) or range(len(new)))]
+                m = {k: place(now, old[i]) for k, i in enumerate(before[1])}
+            if all(v == k for k, v in m.items()):
+                continue
+            changed = _remap_refs(content, m, [d.title or "" for d in now])
+            if changed != content:
+                self.undo.push(_SetParameters(self, a, changed))
+        for ng in self.project.native_graphs:
+            if ng.table is not table or not isinstance(ng.format, dict):
+                continue
+            fmt = _remap_format(ng.format, by_table)
+            if fmt != ng.format:
+                self.undo.push(_NativeOptions(self, ng, {"format": ng.format}, {"format": fmt}))
 
     def delete_datasets(self, table: DataTable, sets: list[DataSet]) -> bool:
         """Remove data sets (at least one stays)."""
@@ -912,7 +1023,7 @@ class Document(QObject):
         def fn():
             table.datasets[:] = keep
 
-        return self.change(table, f"Delete {len(table.datasets) - len(keep)} data set(s)", fn)
+        return self._change_datasets(table, f"Delete {len(table.datasets) - len(keep)} data set(s)", fn)
 
     def rename_dataset(self, table: DataTable, ds: DataSet, title: str) -> bool:
         return self.change(table, f"Rename data set {title}", lambda: setattr(ds, "title", title))
@@ -945,6 +1056,77 @@ def _same(a, b) -> bool:
     return (a[0] == b[0] and a[1] == b[1] and [id(d) for d in a[2]] == [id(d) for d in b[2]]
             and len(a[3]) == len(b[3])
             and all(x[0] is y[0] and x[1:] == y[1:] for x, y in zip(a[3], b[3], strict=True)))
+
+
+def _is_ref(o) -> bool:
+    """A data set named by position in analysis parameters: {"col": {"idx": n, ...}}."""
+    c = o.get("col") if isinstance(o, dict) else None
+    return isinstance(c, dict) and isinstance(c.get("idx"), int) and not isinstance(c["idx"], bool)
+
+
+def _remap_refs(content: dict, m: dict[int, int | None], titles: list[str]) -> dict:
+    """Analysis parameters with every data-set reference moved to the data
+    set's new position (m: old index -> new index, None: deleted). A
+    reference to a deleted data set falls back to the first one, as a new
+    dialog would choose; a chosen pair with a deleted data set is dropped
+    (none left: the first two, the dialog's default)."""
+    gone = object()
+
+    def walk(o, key=None):
+        if isinstance(o, dict):
+            out = {k: walk(v, k) for k, v in o.items()}
+            if _is_ref(o) and o["col"]["idx"] in m:
+                j = m[o["col"]["idx"]]
+                out["col"] = {**o["col"], "idx": gone if j is None else j}
+            return out
+        if isinstance(o, list):
+            items = [walk(v) for v in o]
+            if key == "selectedPairIDList":
+                items = [p for p in items if not (isinstance(p, list) and any(_dead(x) for x in p))]
+                if not items and o and len(titles) > 1:
+                    items = [[{"col": {"idx": 0}}, {"col": {"idx": 1}}]]
+            return items
+        return o
+
+    def _dead(x) -> bool:
+        return isinstance(x, dict) and isinstance(x.get("col"), dict) and x["col"].get("idx") is gone
+
+    def settle(o):
+        if isinstance(o, dict):
+            if _dead(o):
+                c = {**o["col"], "idx": 0}
+                if "title" in c:
+                    c["title"] = titles[0] if titles else ""
+                o = {**o, "col": c}
+            return {k: settle(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [settle(v) for v in o]
+        return o
+
+    return settle(walk(content))
+
+
+def _remap_format(fmt: dict, m: dict[int, int | None]) -> dict:
+    """A Refract graph's format with what is kept per data set (its colours
+    and symbols under "sets", its legend text under "texts") moved to the
+    data set's new position; a deleted data set's entries go."""
+    out = dict(fmt)
+    if isinstance(fmt.get("sets"), dict):
+        sets = {}
+        for k, v in fmt["sets"].items():
+            j = m.get(int(k), int(k)) if str(k).lstrip("-").isdigit() else k
+            if j is not None:
+                sets[str(j)] = v
+        out["sets"] = sets
+    if isinstance(fmt.get("texts"), dict):
+        texts = {}
+        for k, v in fmt["texts"].items():
+            kind, _, n = str(k).partition(".")
+            j = m.get(int(n), int(n)) if kind == "legend" and n.isdigit() else k
+            if j is not None:
+                texts[f"legend.{j}" if kind == "legend" and n.isdigit() else k] = v
+        out["texts"] = texts
+    return out
 
 
 def _drop(items: list, obj) -> None:

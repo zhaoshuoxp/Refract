@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -316,6 +317,45 @@ class FormatAxesDialog(QDialog):
         if "angle" in w:
             out["angle"] = w["angle"].currentData()
         return out
+
+    def problems(self) -> list[str]:
+        """What is wrong with the range values typed (nothing: an empty list):
+        text that is no number, a tick that is not positive, a minimum not
+        below the maximum, a tick so small that the axis could not be drawn."""
+        out = []
+        for key, axis in (("x", "X axis"), ("y", "Y axis")):
+            w = self.fields[key]
+            if "log" not in w:
+                continue
+            for name, label in (("min", "minimum"), ("max", "maximum"), ("tick", "major tick")):
+                t = w[name].text().strip().replace(",", ".")
+                try:
+                    ok = not t or float(t) == float(t) and abs(float(t)) != float("inf")
+                except ValueError:
+                    ok = False
+                if not ok:
+                    out.append(f"{axis}: the {label} \u201c{w[name].text().strip()}\u201d is not a number.")
+            if out:
+                continue
+            v = self._values(key)
+            sc = self.lay.x if key == "x" else self.lay.y
+            if v["tick"] is not None and v["tick"] <= 0:
+                out.append(f"{axis}: the major tick must be greater than 0.")
+            if v["min"] is not None and v["max"] is not None and v["min"] >= v["max"]:
+                out.append(f"{axis}: the minimum must be less than the maximum.")
+            elif v["tick"] is not None and v["tick"] > 0 and not v["log"]:
+                lo, hi = (sc.lo if v["min"] is None else v["min"]), (sc.hi if v["max"] is None else v["max"])
+                if abs(hi - lo) / v["tick"] > qt.MAX_TICK_INTERVALS:
+                    out.append(f"{axis}: a major tick of {v['tick']:g} would make more than "
+                               f"{qt.MAX_TICK_INTERVALS} ticks.")
+        return out
+
+    def accept(self) -> None:
+        wrong = self.problems()
+        if wrong:  # the dialog stays open: nothing that cannot be drawn is applied
+            QMessageBox.warning(self, "Format Axes", "\n".join(wrong))
+            return
+        super().accept()
 
     def result_format(self) -> dict:
         fmt = copy.deepcopy(self.fmt)

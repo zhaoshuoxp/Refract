@@ -34,7 +34,8 @@ VERIFIED = {("col_scatter", "median"), ("col_scatter_bar", "mean_sd"), ("col_sca
 
 def comparisons(results: dict) -> list[tuple[dict, dict, float]]:
     """Every pairwise comparison in a results tree: (first id, second id,
-    adjusted P value; the individual one when there is no adjusted one)."""
+    adjusted P value; the q value of an FDR analysis; the individual P value
+    when there is neither)."""
     out: list[tuple[dict, dict, float]] = []
 
     def walk(d):
@@ -49,7 +50,11 @@ def comparisons(results: dict) -> list[tuple[dict, dict, float]]:
                     if not (isinstance(f, dict) and isinstance(f.get("id"), dict)):
                         continue
                     v = f.get("value") or {}
-                    pv = v.get("pValueAdjusted") or v.get("pValueIndividual") or v.get("pValue")
+                    # an FDR analysis has no adjusted P value: its q value decides the stars, not the
+                    # uncorrected P value (Prism's own choice for graphs is not verified)
+                    pv = v.get("pValueAdjusted") or v.get("qValue") or v.get("pValueIndividual") or v.get("pValue")
+                    if isinstance(pv, int | float) and not isinstance(pv, bool):
+                        pv = {"value": pv}
                     if isinstance(pv, dict) and isinstance(pv.get("value"), int | float):
                         out.append((e["id"], f["id"], float(pv["value"])))
             return
@@ -93,12 +98,15 @@ def _positions(g: Graph, t: DataTable, sets: list[int] | None, first: dict, seco
         if r1 is None or r1 != r2:
             return None  # across rows: not drawn
         s1, s2 = g.series[c1], g.series[c2]
-        if r1 >= len(s1.xs) or r1 >= len(s2.xs):
-            return None
+        if r1 >= len(s1.xs) or r1 >= len(s2.xs) or abs(s1.xs[r1] - s2.xs[r1]) < 1e-9:
+            return None  # the two at one place (stacked bars): no bracket to draw
         return s1.xs[r1], s2.xs[r1]
     if g.family == "column" and r1 is None and r2 is None:
         return float(c1), float(c2)
     return None
+
+
+NO_BRACKETS = frozenset({"grp_rep_lines", "grp_rep_lines_h"})
 
 
 class NoGraphType(NotImplementedError):
@@ -116,8 +124,9 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
     if gt is None:
         raise NoGraphType("choose how to graph this table")
     plot = GT.plot_option(gt, ng.error)
+    entered_column = t.kind == "column" and t.data_format not in ("y_replicates", "y_single")
     if (gt.key, plot) in VERIFIED and t.kind == gt.family and ng.options.get("scale") != "fraction" \
-            and not ng.options.get("error"):
+            and not ng.options.get("error") and not entered_column:  # entered means and errors: graph_types
         if t.kind == "parts_of_whole":  # Prism's default pie (the Prism copy is drawn from the same seed)
             g = build.pie_defaults(build.pie_graph(t, ng.title), t)
             if gt.key == "donut" and g.series:
@@ -143,11 +152,12 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
             s = report.Style()
             pairs = []
             for first, second, p in comparisons(r):
-                pos = _positions(g, t, sets, first, second)
+                # one series per replicate, not per data set: no place for a data set's bracket
+                pos = None if gt.key in NO_BRACKETS else _positions(g, t, sets, first, second)
                 label = report.stars(p, s)
                 if pos is not None and (ng.show_ns or label != "ns"):
                     pairs.append((pos[0], pos[1], label))
-            build.add_significance(g, pairs)
+            build.add_significance(g, pairs, build.BRACKET_LABEL_H if g.horizontal else build.BRACKET_LABEL)
     return g
 
 

@@ -36,9 +36,27 @@ def _half_width(sd: float, n: int, error: str) -> float:
     return sd
 
 
+def _entered_half_width(f: str, m: float, e: float | None, n: float | None, error: str) -> float | None:
+    """Error-bar half width of a cell entered as a mean with its error (and N)
+    for the error kind asked. With N entered, SD, SEM and the 95 % CI of the
+    mean are derived from one another; without N the entered error cannot be
+    converted and is drawn as entered. "none" (and kinds that need the values:
+    ranges, quartiles): no error bar."""
+    if e is None or error not in ("sd", "sem", "ci"):
+        return None
+    if f.startswith("y_cv"):
+        e = abs(m) * e / 100  # the SD
+    if n is None or n < 1:
+        return e
+    sd = e * math.sqrt(n) if f.startswith("y_se") else e
+    if error == "ci":
+        return _half_width(sd, n, "ci") if n >= 2 else None
+    return _half_width(sd, n, error)
+
+
 def cell(t: DataTable, ds: int, row: int, error: str = "sd"):
     """(centre, error low end, error high end, values) of one cell, from the
-    table's data format. error: "sd", "sem" or "none" (replicate formats)."""
+    table's data format. error: "sd", "sem", "ci" or "none"."""
     f = t.data_format
     sub = [_num(t.values(ds, s)[row]) if row < len(t.values(ds, s)) else None for s in range(t.subcolumns_per_dataset)]
     if f in ("y_replicates", "y_single"):
@@ -55,10 +73,10 @@ def cell(t: DataTable, ds: int, row: int, error: str = "sd"):
     if m is None:
         return None, None, None, []
     if f in ("y_sd", "y_se", "y_cv", "y_sd_n", "y_se_n", "y_cv_n"):
-        e = sub[1]
-        if e is not None and f.startswith("y_cv"):
-            e = abs(m) * e / 100
+        e = _entered_half_width(f, m, sub[1], sub[2] if f.endswith("_n") else None, error)
         return (m, m - e, m + e, [m]) if e is not None else (m, None, None, [m])
+    if error not in ("sd", "sem", "ci"):  # entered limits: drawn as entered, or not at all
+        return m, None, None, [m]
     if f == "y_plus_minus":
         return m, (m - sub[2]) if sub[2] is not None else None, (m + sub[1]) if sub[1] is not None else None, [m]
     if f == "y_high_low":
@@ -241,6 +259,7 @@ def survival_graph(t: DataTable, title: str | None = None) -> Graph:
 
 BRACKET_STEP = 0.09  # fraction of the data span between stacked brackets
 BRACKET_LABEL = 0.075  # room above a bracket for its label (fraction of the span)
+BRACKET_LABEL_H = 0.16  # on a graph on its side the label lies beside the bracket: room for its width ("****")
 
 
 def _top_near(g: Graph, x1: float, x2: float) -> float | None:
@@ -256,10 +275,11 @@ def _top_near(g: Graph, x1: float, x2: float) -> float | None:
     return max(vals) if vals else None
 
 
-def add_significance(g: Graph, pairs: list[tuple[float, float, str]]) -> Graph:
+def add_significance(g: Graph, pairs: list[tuple[float, float, str]], label_room: float = BRACKET_LABEL) -> Graph:
     """Brackets with labels (stars) between pairs of positions, over the data:
     narrow pairs first, each above everything it spans and above the brackets
-    it overlaps."""
+    it overlaps. label_room: the room kept past a bracket for its label, as a
+    fraction of the data span."""
     ext = g.extent()
     if ext is None or not pairs:
         return g
@@ -282,10 +302,10 @@ def add_significance(g: Graph, pairs: list[tuple[float, float, str]]) -> Graph:
                 base = max(base, b["top"])
         if log:
             y = 10 ** (math.log10(base) + BRACKET_STEP * span * 0.8)
-            top = 10 ** (math.log10(y) + BRACKET_LABEL * span)
+            top = 10 ** (math.log10(y) + label_room * span)
         else:
             y = base + BRACKET_STEP * span * 0.8
-            top = y + BRACKET_LABEL * span
+            top = y + label_room * span
         b = {"x1": lo, "x2": hi, "y": y, "top": top, "label": label}
         placed.append(b)
     g.significance = placed

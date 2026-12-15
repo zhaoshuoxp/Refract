@@ -44,7 +44,9 @@ class InfoView(QSplitter):
         grid.horizontalHeader().setStretchLastSection(True)
         for r, (name, value) in enumerate(info.constants):
             for k, v in enumerate((name, value)):
-                it = QTableWidgetItem(str(v))
+                if isinstance(v, dict) and "string" in v:  # rich text as Prism stores it: its text
+                    v = v["string"]
+                it = QTableWidgetItem("" if v is None else str(v))
                 it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
                 grid.setItem(r, k, it)
         notes = QPlainTextEdit(info.notes)
@@ -1159,6 +1161,10 @@ class GraphView(QWidget):
             self.graph, self.canvas = None, None
             self.size_label.setText("")
             self.scroll.setWidget(Message(f"This graph cannot be drawn yet:\n{e}"))
+        except Exception as e:  # noqa: BLE001 - shown in place of the graph: the window stays usable
+            self.graph, self.canvas = None, None
+            self.size_label.setText("")
+            self.scroll.setWidget(Message(f"This graph could not be drawn:\n{type(e).__name__}: {e}"))
 
     def _share_scheme(self) -> None:
         """Tell the colour menus which scheme this graph uses (its own colours when none was chosen)."""

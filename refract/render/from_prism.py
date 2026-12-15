@@ -992,7 +992,7 @@ def _plot_centres(g: Graph, t: DataTable, plots: list[dict]) -> None:
         groups = GT.groups(t)
         cols = [[vals] for _, vals in groups]
     else:
-        _rows, _sets, vals = GT.cells(t)
+        _rows, _sets, vals = GT.cells(t, keep_empty=True)  # row by row, as the series' positions
         cols = [[vals[r][j] for r in range(len(vals))] for j in range(len(_sets))]
     for j, (s, ps) in enumerate(zip(g.series, plots, strict=False)):
         if ps.get("plot") in (None, *BUILT_PLOTS) or j >= len(cols) or s.kind not in ("bar", "scatter", "points"):
@@ -1009,7 +1009,7 @@ def _grouped_boxes(g: Graph, t: DataTable, plots: list[dict]) -> None:
 
     if not any(ps["style"] in (BOX_STYLE, VIOLIN) for ps in plots):
         return
-    _rows, _sets, vals = GT.cells(t)
+    _rows, _sets, vals = GT.cells(t, keep_empty=True)  # row by row, as the series' positions
     m = max(len(g.series), 1)
     for j, (s, ps) in enumerate(zip(g.series, plots, strict=False)):
         if ps["style"] not in (BOX_STYLE, VIOLIN) or j >= len(_sets):

@@ -105,6 +105,10 @@ class Scale:
         k1 = math.floor(self.hi / t + 1e-9)
         return [k * t for k in range(k0, k1 + 1)]
 
+    def tick_of(self, v: float) -> float:
+        """The major tick that formats the label at v (a broken axis: its segment's)."""
+        return self.tick
+
 
 AXIS_BREAK_GAP = 9.2  # points between the segments of a broken axis (Prism's export of the asterisks sample)
 
@@ -142,6 +146,12 @@ class SegmentedScale(Scale):
             out += sc.ticks(None if step is None else step * sc.tick / self.tick)
         return sorted(set(out))
 
+    def tick_of(self, v: float) -> float:
+        for sc in self.parts:
+            if sc.lo - 1e-9 * abs(sc.tick) <= v <= sc.hi + 1e-9 * abs(sc.tick):
+                return sc.tick
+        return self.tick
+
 
 def y_scale(g, lo: float, hi: float, tick: float, p0: float, p1: float) -> Scale:
     """The Y axis's scale: segmented when the axis is broken (refract.render.
@@ -160,7 +170,11 @@ def fmt_tick(v: float, tick: float, log: bool = False) -> str:
     if log:
         k = round(math.log10(v))
         return f"{10.0 ** k:.{max(0, -k)}f}" if k < 7 else f"1e{k}"
-    d = max(0, -math.floor(math.log10(tick) + 1e-9)) if tick < 1 else 0
+    d = max(0, -math.floor(math.log10(tick) + 1e-9)) if 0 < tick < 1 else 0
+    for _ in range(3):  # a tick other than 1, 2 or 5 x 10^k (0.25, 2.5): the decimals that show it exactly
+        if not tick > 0 or abs(round(tick, d) - tick) <= 1e-9 * tick:
+            break
+        d += 1
     s = f"{v:.{d}f}"
     return s.lstrip("-") if s.strip("-0.") == "" else s
 
@@ -217,6 +231,33 @@ def _y_style(g: Graph) -> str:
     return "bar"
 
 
+MAX_TICK_INTERVALS = 500  # more major ticks than this are never asked for on purpose
+
+
+def _sane_range(ax: Axis, lo: float, hi: float, t: float) -> tuple[float, float, float]:
+    """A linear axis's (lo, hi, tick) from its manual values over the
+    automatic ones, kept drawable whatever was typed: a manual end on the
+    wrong side of the automatic other end moves that end along (the automatic
+    span kept), two manual ends in the wrong order give way to the automatic
+    range, and a tick that is not positive or would make more than
+    MAX_TICK_INTERVALS intervals gives way to the automatic one."""
+    span = hi - lo if hi > lo else 1.0
+    mn, mx = ax.min, ax.max
+    if mn is not None and mx is not None and not mx > mn:
+        mn = mx = None
+    if mn is not None and mx is None and not hi > mn:
+        hi = mn + span
+    if mx is not None and mn is None and not mx > lo:
+        lo = mx - span
+    lo, hi = (mn if mn is not None else lo), (mx if mx is not None else hi)
+    if not hi > lo:
+        hi = lo + span
+    tick = ax.tick if ax.tick is not None and ax.tick > 0 else t
+    if not tick > 0 or (hi - lo) / tick > MAX_TICK_INTERVALS:
+        tick = t if t > 0 and (hi - lo) / t <= MAX_TICK_INTERVALS else (hi - lo) / 10
+    return lo, hi, tick
+
+
 def resolve_axes(g: Graph) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     """((xlo, xhi, xtick), (ylo, yhi, ytick)): manual values where set,
     Prism's automatic range otherwise. Category axes: slots at 0..n-1."""
@@ -229,8 +270,7 @@ def resolve_axes(g: Graph) -> tuple[tuple[float, float, float], tuple[float, flo
             mn = ax.min if ax.min is not None and ax.min > 0 else lo
             mx = ax.max if ax.max is not None and ax.max > mn else hi
             return mn, mx, 10.0
-        return (ax.min if ax.min is not None else lo, ax.max if ax.max is not None else hi,
-                ax.tick if ax.tick is not None else t)
+        return _sane_range(ax, lo, hi, t)
 
     if g.family == "survival":
         return pick(g.x_axis, survival_x_range(ext[1])), pick(g.y_axis, SURVIVAL_Y_PERCENT)
@@ -413,8 +453,9 @@ def layout(g: Graph, st: Style = DEFAULT) -> Layout:
     xlen, first, pitch = _x_geometry(g, st)
     boxes: list[tuple[float, float, float, float]] = [(0.0, 0.0, xlen, ylen)]
     # Y tick labels, and how far the top label's line box rises above the axis end
-    yticks = y_scale(g, ylo, yhi, yt, 0, 1).ticks()
-    ylab_w = max((text_width(lab, fmt_tick(v, yt, g.y_axis.log)) for v in yticks), default=0.0)
+    ysc = y_scale(g, ylo, yhi, yt, 0, 1)
+    yticks = ysc.ticks()
+    ylab_w = max((text_width(lab, fmt_tick(v, ysc.tick_of(v), g.y_axis.log)) for v in yticks), default=0.0)
     lab_left = -(st.tick_length + st.y_label_gap + ylab_w)
     above = 0.0
     if yticks:
@@ -1062,7 +1103,7 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
         yy = lay.y(v)
         p.setPen(pen)
         p.drawLine(QPointF(left - st.tick_length, yy), QPointF(left + hw, yy))
-        txt = fmt_tick(v, lay.y.tick, lay.y.log)
+        txt = fmt_tick(v, lay.y.tick_of(v), lay.y.log)
         p.setPen(_qcolor(g.y_axis.label_style.color))
         draw_text(p, left - st.tick_length - st.y_label_gap - text_width(m, txt), yy + m.capHeight() / 2, txt)
     xf = _sfont(g, g.x_axis.label_style, st.tick_label_size, True)
@@ -2395,6 +2436,47 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
         p.setPen(_qcolor(s.legend_color or g.legend_style.color))
         p.setFont(lf)
         draw_text(p, tx, cy + _metrics(lf).capHeight() / 2, s.title, TRACK_TEXT)
+    _draw_significance_h(p, g, lay, st)
+
+
+def _sig_label_h(g: Graph, lay: Layout, st: Style, j: int) -> tuple:
+    """Where a horizontal graph's significance label is drawn: (left, baseline, font metrics, style) -
+    beside its bracket (past the values), centred on it."""
+    b = g.significance[j]
+    sts = b.get("style") or g.sig_style or g.legend_style
+    m = _metrics(_sfont(g, sts, st.legend_size, False))
+    dx, dy = _off(g, f"sig.{j}")
+    bx, by = _off(g, f"bracket.{j}")
+    return (lay.x(b["y"]) + BRACKET_GAP + dx + bx, (lay.y(b["x1"]) + lay.y(b["x2"])) / 2 + m.capHeight() / 2 + dy + by,
+            m, sts)
+
+
+def _draw_significance_h(p, g: Graph, lay: Layout, st: Style) -> None:
+    """Significance brackets on a graph on its side: along the categories at
+    their value, the legs towards the data, the label beside the bracket."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QPainterPath, QPen
+
+    for j, b in enumerate(g.significance):
+        if b.get("hidden"):
+            continue
+        bx, by = _off(g, f"bracket.{j}")
+        y1, y2, x = lay.y(b["x1"]) + by, lay.y(b["x2"]) + by, lay.x(b["y"]) + bx
+        path = QPainterPath(QPointF(x - BRACKET_LEG, y1))
+        path.lineTo(x, y1)
+        path.lineTo(x, y2)
+        path.lineTo(x - BRACKET_LEG, y2)
+        pen = QPen(_qcolor(b["color"] if b.get("color") is not None else (0, 0, 0, 255)),
+                   float(b["width"]) if b.get("width") else BRACKET_PEN)
+        pen.setCapStyle(Qt.FlatCap)
+        pen.setJoinStyle(Qt.MiterJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        left, base, _m, sts = _sig_label_h(g, lay, st, j)
+        p.setFont(_sfont(g, sts, st.legend_size, False))
+        p.setPen(_qcolor(sts.color))
+        draw_text(p, left, base, b["label"])
 
 
 # ------------------------------------------------------------- waffle charts
@@ -2512,6 +2594,12 @@ def text_items(g: Graph, lay: Layout, st: Style = DEFAULT) -> list[TextItem]:
             out.append(TextItem(f"legend.{i}", (tx, base - m.ascent(), tx + text_width(m, s.title, TRACK_TEXT),
                                                 base + m.descent()), s.title, True, g.legend_style, st.legend_size,
                                 False, (tx, base)))
+        for j, b in enumerate(g.significance):
+            if b.get("hidden"):
+                continue
+            x, base, sm, sts = _sig_label_h(g, lay, st, j)
+            out.append(TextItem(f"sig.{j}", (x, base - sm.ascent(), x + text_width(sm, b["label"]), base + sm.descent()),
+                                b["label"], True, sts, st.legend_size, False, (x, base)))
         return out
     if g.heatmap is not None or g.waffle is not None:
         if g.title:
@@ -2551,7 +2639,7 @@ def text_items(g: Graph, lay: Layout, st: Style = DEFAULT) -> list[TextItem]:
                             g.y_axis.title, True, g.y_axis.title_style, st.axis_title_size, True,
                             (x, lay.y_title_cy + w / 2), -90.0, "" if g.y_axis.title else "Y title"))
     lm = _metrics(_sfont(g, g.y_axis.label_style, st.tick_label_size, True))
-    yw = max((text_width(lm, fmt_tick(v, lay.y.tick, lay.y.log)) for v in lay.y.ticks()), default=0.0)
+    yw = max((text_width(lm, fmt_tick(v, lay.y.tick_of(v), lay.y.log)) for v in lay.y.ticks()), default=0.0)
     out.append(TextItem("y.labels", (left - st.tick_length - st.y_label_gap - yw, top - lm.ascent() / 2,
                                      left - st.tick_length, bottom + lm.ascent() / 2), "", False))
     xm = _metrics(_sfont(g, g.x_axis.label_style, st.tick_label_size, True))

@@ -310,8 +310,24 @@ def _quantile(s: list[float], q: float) -> float:
     return s[lo - 1] + (s[lo] - s[lo - 1]) * (pos - lo)
 
 
+class Entered(list):
+    """A cell entered as a mean with its error (Mean/SD/N and the like): the
+    mean as its one value, and the table cell it came from, so that summary()
+    draws the entered error for the plot option (build.cell)."""
+
+    def __init__(self, t: DataTable, ds: int, row: int, mean: float):
+        super().__init__([mean])
+        self.cell = (t, ds, row)
+
+
+ENTERED_ERRORS = {"mean_sd": "sd", "mean_sem": "sem", "mean_ci": "ci"}
+
+
 def summary(vals: list[float], plot: str | None) -> tuple[float | None, float | None, float | None]:
     """(centre, error low end, error high end) of values for a plot option."""
+    if isinstance(vals, Entered):
+        c, lo, hi, _ = build.cell(*vals.cell, ENTERED_ERRORS.get(plot or "mean_sd", "none"))
+        return (None if plot == "none" else c), lo, hi
     v = sorted(_vals(vals))
     if not v:
         return None, None, None
@@ -387,17 +403,22 @@ def groups(t: DataTable) -> list[tuple[str, list[float]]]:
     """One group per column: a column / nested / parts-of-whole table's data
     sets, an XY or grouped table's data sets with their values pooled."""
     out = []
+    entered = t.data_format not in ("y_replicates", "y_single") and t.subcolumns_per_dataset > 1
     for j, ds in enumerate(t.datasets):
         vals: list[float] = []
         for s in range(t.subcolumns_per_dataset if t.data_format in ("y_replicates", "y_single") else 1):
             vals += _vals(t.values(j, s))
+        if entered and len(vals) == 1:  # one entered mean: its entered error is the group's
+            r = next(i for i, v in enumerate(t.values(j, 0)) if v is not None and math.isfinite(v))
+            vals = Entered(t, j, r, vals[0])
         out.append((ds.title or f"Data set {j + 1}", vals))
     return out
 
 
-def cells(t: DataTable) -> tuple[list[str], list[str], list[list[list[float]]]]:
+def cells(t: DataTable, keep_empty: bool = False) -> tuple[list[str], list[str], list[list[list[float]]]]:
     """(row labels, data set titles, values[row][set]) of a grouped-like table:
-    an XY table's X values as the rows."""
+    an XY table's X values as the rows. Rows without any value are left out
+    unless keep_empty (the rows then stay those of build.from_table)."""
     if t.kind == "xy":
         xs = t.x_values()
         rows = [f"{x:g}" if x is not None else "" for x in xs]
@@ -415,9 +436,9 @@ def cells(t: DataTable) -> tuple[list[str], list[str], list[list[list[float]]]]:
                 row.append(_vals([t.values(j, s)[r] if r < len(t.values(j, s)) else None for s in range(sub)]))
             else:
                 c = build.cell(t, j, r)[0]
-                row.append([] if c is None else [c])
+                row.append([] if c is None else Entered(t, j, r, c))
         vals.append(row)
-    keep = [r for r in range(n) if any(vals[r])]
+    keep = [r for r in range(n) if keep_empty or any(vals[r])]
     return [rows[r] for r in keep], [ds.title or "" for ds in t.datasets], [vals[r] for r in keep]
 
 
@@ -786,8 +807,10 @@ def _parts(t: DataTable, gt: GraphType, title: str) -> Graph:
     if gt.key == "waffle":
         rows = t.row_titles.subcolumns[0] if t.row_titles else []
         vals = t.values(0, 0) if t.datasets else []
-        parts = [((rows[r] if r < len(rows) else "") or f"Part {r + 1}", v, BAR_FILLS[r % len(BAR_FILLS)])
-                 for r, v in enumerate(vals) if v is not None and v > 0]
+        drawn = [(r, v) for r, v in enumerate(vals) if v is not None and v > 0]
+        # the pie's fills in turn over the parts drawn: neighbours never share a colour
+        parts = [((rows[r] if r < len(rows) else "") or f"Part {r + 1}", v, build.PIE_FILLS[k % len(build.PIE_FILLS)])
+                 for k, (r, v) in enumerate(drawn)]
         return Graph(title=title, family="column", legend=False, waffle={"parts": parts, "rows": 10, "cols": 10})
     if gt.key in ("pie", "donut", "pow_stacked"):  # Prism's stacked bar is its pie drawn as a bar (E-types)
         g = build.pie_defaults(build.pie_graph(t, title), t)
@@ -1073,7 +1096,7 @@ def _make(t: DataTable, gt: GraphType, plot: str | None, title: str, options: di
                 if t.data_format in ("y_replicates", "y_single"):
                     c, a, z = summary(vals, plot)
                 else:
-                    c, a, z = build.cell(t, j, r, "sd" if (plot or "mean_sd") != "mean" else "none")[:3]
+                    c, a, z = build.cell(t, j, r, ENTERED_ERRORS.get(plot or "mean_sd", "none"))[:3]
                 xs.append(float(x))
                 ys.append(c)
                 lo.append(a)
