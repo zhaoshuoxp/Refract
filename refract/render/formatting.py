@@ -349,6 +349,9 @@ def _shape(f: dict) -> dict:
            "color": rgba(f["color"]) if f.get("color") else (0, 0, 0, 255), "dash": bool(f.get("dash"))}
     for k in ("x1", "y1", "x2", "y2"):
         out[k] = _num(f.get(k)) or 0.0
+    for k in ("leg1", "leg2"):  # a bracket's legs, when dragged by their tips
+        if _num(f.get(k)) is not None:
+            out[k] = _num(f[k])
     if f.get("fill"):
         out["fill"] = rgba(f["fill"])
     if str(f.get("label") or ""):  # lines with text
@@ -367,7 +370,15 @@ def add_shape(fmt: dict | None, kind: str, x1: float, y1: float, x2: float, y2: 
     shapes = out.setdefault("shapes", [])
     shapes.append({"kind": kind, "x1": round(x1, 2), "y1": round(y1, 2), "x2": round(x2, 2), "y2": round(y2, 2),
                    "color": "#000000", "width": 1.0})
-    return out, f"shape.{len(shapes) - 1}"
+    return out, f"shape.{sum(1 for sh in shapes if isinstance(sh, dict) and sh.get('kind') in SHAPES) - 1}"
+
+
+def _shape_slot(shapes: list, key: str) -> int | None:
+    """The place in fmt["shapes"] of drawn object `key`: "shape.<n>" counts the objects as drawn
+    (graph.shapes), which skips the empty places that removed objects leave behind."""
+    n = int(key.partition(".")[2])
+    live = [i for i, sh in enumerate(shapes) if isinstance(sh, dict) and sh.get("kind") in SHAPES]
+    return live[n] if 0 <= n < len(live) else None
 
 
 def with_shape(fmt: dict | None, key: str, values: dict[str, Any]) -> dict:
@@ -375,9 +386,9 @@ def with_shape(fmt: dict | None, key: str, values: dict[str, Any]) -> dict:
     (k, dx, dy) moves one end (1 or 2: a corner of a box), other keys are
     SHAPE keys (None removes one)."""
     out = copy.deepcopy(fmt or {})
-    n = int(key.partition(".")[2])
     shapes = out.get("shapes") or []
-    if n >= len(shapes) or not shapes[n]:
+    n = _shape_slot(shapes, key)
+    if n is None:
         return out
     sh = shapes[n]
     values = dict(values)
@@ -405,11 +416,11 @@ def with_shape(fmt: dict | None, key: str, values: dict[str, Any]) -> dict:
 
 
 def remove_shape(fmt: dict | None, key: str) -> dict:
-    """fmt without drawn object `key` (the others keep their ids)."""
+    """fmt without drawn object `key` (its place is left empty)."""
     out = copy.deepcopy(fmt or {})
-    n = int(key.partition(".")[2])
     shapes = out.get("shapes") or []
-    if n < len(shapes):
+    n = _shape_slot(shapes, key)
+    if n is not None:
         shapes[n] = {}
     if not any(shapes):
         out.pop("shapes", None)

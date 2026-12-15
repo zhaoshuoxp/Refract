@@ -158,6 +158,11 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
                 if pos is not None and (ng.show_ns or label != "ns"):
                     pairs.append((pos[0], pos[1], label))
             build.add_significance(g, pairs, build.BRACKET_LABEL_H if g.horizontal else build.BRACKET_LABEL)
+            # the brackets exist only now: their own edits (moved, stretched, legs, colour, hidden,
+            # label text) could not be applied with the rest of the format above
+            own = {k: v for k, v in ((ng.format or {}).get("texts") or {}).items() if k.startswith(("sig.", "bracket."))}
+            if own and g.significance:
+                formatting.apply(g, {"texts": own})
     return g
 
 

@@ -1121,6 +1121,16 @@ class GraphView(QWidget):
         fmt["page"] = [round(float(x) + dx, 2), round(float(y) + dy, 2)]
         return self.set_format(fmt)
 
+    def _show(self, widget) -> None:
+        """Put widget in the scroll area. The old one is only scheduled for deletion: a redraw can
+        start inside its own event handler (Return in the in-place text editor), and deleting it
+        there crashed the app."""
+        old = self.scroll.takeWidget()
+        self.scroll.setWidget(widget)
+        if old is not None and old is not widget:
+            old.hide()
+            old.deleteLater()
+
     def refresh(self) -> None:
         keep = self.canvas.selected if self.canvas is not None else None
         keep, self._select_next = getattr(self, "_select_next", None) or keep, None
@@ -1154,17 +1164,17 @@ class GraphView(QWidget):
             lay, page = self.canvas.lay, self.canvas.page
             self.size_label.setText(f"Graph {lay.width / 72:.2f} × {lay.height / 72:.2f} in on a "
                                     f"{page[0] / 72:g} × {page[1] / 72:g} in page")
-            self.scroll.setWidget(self.canvas)
+            self._show(self.canvas)
             if hasattr(self, "panel"):
                 self.panel.show_for(self.canvas.selected)
         except NotImplementedError as e:
             self.graph, self.canvas = None, None
             self.size_label.setText("")
-            self.scroll.setWidget(Message(f"This graph cannot be drawn yet:\n{e}"))
+            self._show(Message(f"This graph cannot be drawn yet:\n{e}"))
         except Exception as e:  # noqa: BLE001 - shown in place of the graph: the window stays usable
             self.graph, self.canvas = None, None
             self.size_label.setText("")
-            self.scroll.setWidget(Message(f"This graph could not be drawn:\n{type(e).__name__}: {e}"))
+            self._show(Message(f"This graph could not be drawn:\n{type(e).__name__}: {e}"))
 
     def _share_scheme(self) -> None:
         """Tell the colour menus which scheme this graph uses (its own colours when none was chosen)."""
@@ -1279,6 +1289,9 @@ class GraphView(QWidget):
             if key.startswith("bracket."):
                 fmt = formatting.with_text(fmt, "sig." + key.split(".")[1], {"text": ""})
             return self.set_format(fmt)
+        shown = self.canvas.item(key) if self.canvas is not None else None
+        if key == "legend" or (shown is not None and not shown.text and not key.startswith("note.")):
+            return False  # nothing would disappear: no undo step, the document stays unmodified
         return self.set_format(formatting.remove_text(self.current_format(), key))
 
     def add_text(self, text: str = "Text") -> str | None:
@@ -1407,7 +1420,7 @@ class NativeGraphView(GraphView):
             b.clicked.connect(self.choose_type)
             v.addWidget(b, 0, Qt.AlignHCenter)
             v.addStretch(2)
-            self.scroll.setWidget(box)
+            self._show(box)
             return
         super().refresh()
 

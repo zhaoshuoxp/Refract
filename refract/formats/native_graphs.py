@@ -5,6 +5,7 @@ Graphs name their table by its sheet uid."""
 from __future__ import annotations
 
 import json
+import math
 
 from ..model.document import LayoutItem, NativeGraph, NativeLayout, Project
 from .zipio import ZipArchive
@@ -89,13 +90,39 @@ def read_layouts(arc: ZipArchive, project: Project) -> list[NativeLayout]:
         project.warnings.append(f"{LAYOUTS}: not readable, Refract's layouts were skipped")
         return []
     out = []
-    for lay in j.get("layouts", []):
-        items = [LayoutItem(str(i["graph"]), float(i["x"]), float(i["y"]), float(i["w"]), float(i["h"]))
-                 for i in lay.get("items", []) if isinstance(i, dict) and "graph" in i]
-        nl = NativeLayout(lay.get("title", "Layout"), float(lay.get("width", 612)), float(lay.get("height", 792)), items)
+    bad = 0
+
+    def size(v, default: float) -> float:  # a page side: finite, from 1 to 200 inches
+        nonlocal bad
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            f = math.nan
+        if not (72.0 <= f <= 14400.0):
+            bad += 1
+            return default
+        return f
+
+    for lay in (j.get("layouts", []) if isinstance(j, dict) and isinstance(j.get("layouts", []), list) else []):
+        if not isinstance(lay, dict):
+            bad += 1
+            continue
+        items = []
+        for i in lay.get("items", []) if isinstance(lay.get("items", []), list) else []:
+            try:
+                box = [float(i[k]) for k in ("x", "y", "w", "h")]
+                if not all(math.isfinite(v) for v in box) or box[2] <= 0 or box[3] <= 0:
+                    raise ValueError
+                items.append(LayoutItem(str(i["graph"]), *box))
+            except (KeyError, TypeError, ValueError):
+                bad += 1
+        nl = NativeLayout(lay["title"] if isinstance(lay.get("title"), str) else "Layout", size(lay.get("width", 612), 612.0),
+                          size(lay.get("height", 792), 792.0), items)
         if isinstance(lay.get("uid"), str):
             nl.uid = lay["uid"]
         out.append(nl)
+    if bad or not isinstance(j, dict):
+        project.warnings.append(f"{LAYOUTS}: {bad or 'some'} damaged entries of Refract's layouts were skipped or reset")
     return out
 
 

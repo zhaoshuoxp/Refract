@@ -721,14 +721,23 @@ class Document(QObject):
         from ..render import prism_layout as PL
 
         lay = self.project.layouts[index]
-        by_fen = {g.fen: g for g in self.project.graphs if g.fen is not None and g.uid}
         items = []
-        for obj in PL.placed(lay.blob or b""):
-            g = by_fen.get(obj.fen)
-            if g is None:
-                continue
-            x0, y0, x1, y1 = obj.frame
-            items.append(LayoutItem(f"prism:{g.uid}", x0, y0, x1 - x0, y1 - y0))
+        try:
+            # the boxes the preview draws (scaled from the size Prism stored with each graph, at the
+            # frame's top-left; checked against Prism's own PDFs): a layout item is fitted into its box,
+            # so the box must have the drawn graph's own proportions
+            for it in PL.page(self.project, index, self.archive).items:
+                g = self.project.graphs[it.key] if isinstance(it.key, int) else None
+                if g is not None and g.uid:
+                    x0, y0, x1, y1 = it.box
+                    items.append(LayoutItem(f"prism:{g.uid}", x0, y0, x1 - x0, y1 - y0))
+        except NotImplementedError:  # not stored as PCFF: Prism's frames as they are
+            by_fen = {g.fen: g for g in self.project.graphs if g.fen is not None and g.uid}
+            for obj in PL.placed(lay.blob or b""):
+                g = by_fen.get(obj.fen)
+                if g is not None:
+                    x0, y0, x1, y1 = obj.frame
+                    items.append(LayoutItem(f"prism:{g.uid}", max(0.0, x0), max(0.0, y0), x1 - x0, y1 - y0))
         width = max([612.0] + [it.x + it.w + 36 for it in items])
         height = max([792.0] + [it.y + it.h + 36 for it in items])
         return self.add_layout(f"{lay.title} (Refract)", width=width, height=height, items=items)

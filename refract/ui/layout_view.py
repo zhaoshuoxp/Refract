@@ -155,8 +155,9 @@ class PageCanvas(QWidget):
         dx, dy = x - px, y - py
         if mode == "handle":
             self._live = (bx, by, max(36.0, bw + dx), max(36.0, bh + dy))
-        else:
-            self._live = (bx + dx, by + dy, bw, bh)
+        else:  # at least 36 pt of the graph stays on the page, where it can be clicked again
+            pw, ph = (self.page.width, self.page.height) if self.page is not None else (1e9, 1e9)
+            self._live = (min(max(bx + dx, 36.0 - bw), pw - 36.0), min(max(by + dy, 36.0 - bh), ph - 36.0), bw, bh)
         self.update()
 
     def mouseReleaseEvent(self, e) -> None:
@@ -289,6 +290,8 @@ class NativeLayoutView(_Base):
         self.page_size.blockSignals(True)
         k = next((i for i, (_n, s) in enumerate(PAGES.items()) if abs(s[0] - nl.width) < 1 and abs(s[1] - nl.height) < 1),
                  -1)
+        while self.page_size.count() > len(PAGES):  # the previous custom size, if any
+            self.page_size.removeItem(self.page_size.count() - 1)
         if k < 0:
             self.page_size.addItem(f"Custom, {nl.width / 72:.1f} × {nl.height / 72:.1f} in", (nl.width, nl.height))
             k = self.page_size.count() - 1
