@@ -28,13 +28,22 @@ def _fit(groups):
                     si.append((g, s))
     y, gi = np.array(ys), np.array(gi)
     n, k = len(y), len(groups)
-    x = np.hstack([np.ones((n, 1)), _effect(gi, k)])
+    if k < 2 or len(set(gi.tolist())) < k:
+        raise ValueError("nested analysis: needs at least two groups, each with values")
     keys = sorted(set(si))
+    if len(keys) <= k:
+        raise ValueError("nested analysis: each group needs at least two subcolumns with values "
+                         "(with one, the subcolumns' variance cannot be separated)")
+    x = np.hstack([np.ones((n, 1)), _effect(gi, k)])
     z = np.zeros((n, len(keys)))
     for i, s in enumerate(si):
         z[i, keys.index(s)] = 1.0
-    full = Reml(y, x, [z]).fit()
-    null = Reml(y, x, []).fit()
+    try:
+        full = Reml(y, x, [z]).fit()
+        null = Reml(y, x, []).fit()
+    except np.linalg.LinAlgError:
+        raise ValueError("nested analysis: the values do not vary within the subcolumns, so the "
+                         "variance components cannot be estimated") from None
     return y, x, full, null, len(keys), k
 
 

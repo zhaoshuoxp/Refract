@@ -33,6 +33,8 @@ def _fmt(v: float) -> str:
 
 def deming(params: dict, x: list, columns: list, titles: list[str]) -> dict:
     model = params.get("model", {})
+    if model.get("sdType", "EQUAL_SD") != "EQUAL_SD" and not (float(model.get("xSD", 1.0)) > 0 and float(model.get("ySD", 1.0)) > 0):
+        raise ValueError("Deming regression: the SDs of X and Y must be positive")
     lam = 1.0 if model.get("sdType", "EQUAL_SD") == "EQUAL_SD" else \
         (float(model.get("ySD", 1.0)) / float(model.get("xSD", 1.0))) ** 2
     level = 95.0
@@ -53,6 +55,10 @@ def deming(params: dict, x: list, columns: list, titles: list[str]) -> dict:
                     pts.append((float(a), float(np.mean(vals))))
         xs, ys = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
         n = len(xs)
+        if n == 0:  # an empty data set is not analysed (as in the other analyses)
+            continue
+        if n < 3 or np.ptp(xs) == 0 or np.ptp(ys) == 0:
+            raise ValueError(f"Deming regression of {titles[j]}: needs at least three points whose X and Y both vary")
         # Prism counts the table's rows up to this data set's last value
         last = max((i for sub in subs for i, v in enumerate(sub) if v is not None), default=-1)
         rows = sum(1 for v in (x or [])[:last + 1] if v is not None)

@@ -129,6 +129,8 @@ def roc_area(scores, y):
 def roc_area_groups(pos, neg):
     pos, neg = np.asarray(pos, float), np.asarray(neg, float)
     n1, n0 = len(pos), len(neg)
+    if not (n1 and n0):
+        raise ValueError("ROC curve: both the control and the patient values need at least one value")
     gt01 = (pos[None, :] > neg[:, None]).mean(axis=1)
     eq01 = (pos[None, :] == neg[:, None]).mean(axis=1)
     gt10 = (pos[:, None] > neg[None, :]).mean(axis=1)

@@ -19,6 +19,23 @@ from .equation import Model, expression
 
 
 # ------------------------------------------------------------------ helpers
+def inv_jtj(j: np.ndarray) -> np.ndarray:
+    """(J'J)^-1 with the columns of J scaled to unit length first: parameters of very different
+    size (Kd in mol/L next to Bmax in counts) would otherwise make pinv's relative cutoff drop
+    the small singular values and report SEs of ~0."""
+    d = np.linalg.norm(j, axis=0)
+    d = np.where(d > 0, d, 1.0)
+    js = j / d
+    return np.linalg.pinv(js.T @ js) / np.outer(d, d)
+
+
+def x_limits(params: dict) -> tuple:
+    """The fitted X range of the analysis (data.range minX / maxX when enabled)."""
+    rng = params.get("data", {}).get("range", {})
+    return (rng.get("minX", {}).get("value") if rng.get("minX", {}).get("enabled") else None,
+            rng.get("maxX", {}).get("value") if rng.get("maxX", {}).get("enabled") else None)
+
+
 def _points(x, subs, rng=None, individual=True, ids=None):
     """ids: a list that receives (row, subcolumn) of every point (individual)."""
     xs, ys, skipped = [], [], 0
@@ -335,9 +352,7 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
     names = list(eq["parameters"])
     model = Model(eq["definition"], names)
     data = params.get("data", {})
-    rng = data.get("range", {})
-    lim = (rng.get("minX", {}).get("value") if rng.get("minX", {}).get("enabled") else None,
-           rng.get("maxX", {}).get("value") if rng.get("maxX", {}).get("enabled") else None)
+    lim = x_limits(params)
     ids: list = []
     xs, ys, skipped = _points(x, subs, lim, data.get("handleReplicatesAs", "INDIVIDUAL") == "INDIVIDUAL", ids)
     conf = params.get("confidence", {})
@@ -366,7 +381,7 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
     n, k = len(ys), len(fit.free)
     df = n - k
     j = fit.jacobian(q)
-    cov_u = np.linalg.pinv(j.T @ j)
+    cov_u = inv_jtj(j)
     sst0 = float(((ys - ys.mean()) ** 2).sum())
     if not fit.fixed and ss <= 1e-24 * max(sst0, 1e-300):  # the curve goes through every point
         return _perfect(fit, q, eq, names, cov_u, n, skipped, df)
@@ -442,8 +457,11 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
             covariance[a][names[i]] = "undefined"
     sst = float(((ys - ys.mean()) ** 2).sum())
     kp = k + 1
-    gof = {"df": float(df), "r2": 1 - ss / sst, "adjR2": 1 - (1 - (1 - ss / sst)) * (n - 1) / df, "ss": ss,
-           "syx": math.sqrt(ss / df), "rmse": math.sqrt(ss / (n - 1)),  # Prism: SS / (n - 1)
+    r2 = 1 - ss / sst if sst > 0 else "undefined"  # Y does not vary: no R squared
+    gof = {"df": float(df), "r2": r2,
+           "adjR2": 1 - ss / sst * (n - 1) / df if sst > 0 and df > 0 else "undefined", "ss": ss,
+           "syx": math.sqrt(ss / df) if df > 0 else "undefined",
+           "rmse": math.sqrt(ss / (n - 1)) if n > 1 else "undefined",  # Prism: SS / (n - 1)
            # too few points for AICc's correction (n <= K + 1): "undefined", as Prism's other undefined values
            "aicc": n * math.log(ss / n) + 2 * kp + 2 * kp * (kp + 1) / (n - kp - 1) if n - kp - 1 > 0 and ss > 0
            else "undefined"}
@@ -504,7 +522,7 @@ def curve_table(params: dict, x, columns: list, titles: list[str], fits: list[di
             jd = jac(xs)
             df = len(ys) - len(free)
             ss = float(((ys - np.asarray(model(xs, p), float)) ** 2).sum())
-            cov = np.linalg.pinv(jd.T @ jd) * ss / df
+            cov = inv_jtj(jd) * ss / df
             jg = jac(grid)
             se = np.sqrt(np.einsum("ij,jk,ik->i", jg, cov, jg))
             band = stats.t.ppf(1 - (1 - bands / 100) / 2, df) * se

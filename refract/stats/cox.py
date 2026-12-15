@@ -19,7 +19,7 @@ def _p(value: float, alpha: float = 0.05) -> dict:
     return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
 
 
-def partial_loglik(beta, t, d, x, grad: bool = False):
+def partial_loglik(beta, t, d, x, grad: bool = False, breslow: bool = False):
     """Efron partial log-likelihood (and gradient, Hessian)."""
     eta = x @ beta
     w = np.exp(eta)
@@ -38,7 +38,7 @@ def partial_loglik(beta, t, d, x, grad: bool = False):
         ll += float(eta[ev].sum())
         g += x[ev].sum(axis=0)
         for k in range(m):
-            f = k / m
+            f = 0.0 if breslow else k / m  # Efron's share of the tied events (Breslow: none)
             s0 = s0r - f * s0e
             s1 = s1r - f * s1e
             s2 = s2r - f * s2e
@@ -49,28 +49,28 @@ def partial_loglik(beta, t, d, x, grad: bool = False):
     return (ll, g, h) if grad else ll
 
 
-def fit(t, d, x, fixed: dict | None = None, start=None):
+def fit(t, d, x, fixed: dict | None = None, start=None, breslow: bool = False):
     p = x.shape[1]
     b = np.zeros(p) if start is None else np.array(start, float)
     free = [i for i in range(p) if not fixed or i not in fixed]
     if fixed:
         for i, v in fixed.items():
             b[i] = v
-    ll, g, h = partial_loglik(b, t, d, x, True)
+    ll, g, h = partial_loglik(b, t, d, x, True, breslow)
     for _ in range(100):
         if not free:
             break
         step = np.linalg.solve(-h[np.ix_(free, free)], g[free])
         nb = b.copy()
         nb[free] += step
-        nll = partial_loglik(nb, t, d, x)
+        nll = partial_loglik(nb, t, d, x, breslow=breslow)
         while nll < ll - 1e-12 and np.abs(step).max() > 1e-15:
             step /= 2
             nb = b.copy()
             nb[free] += step
-            nll = partial_loglik(nb, t, d, x)
+            nll = partial_loglik(nb, t, d, x, breslow=breslow)
         b = nb
-        ll, g, h = partial_loglik(b, t, d, x, True)
+        ll, g, h = partial_loglik(b, t, d, x, True, breslow)
         if np.abs(step).max() < 1e-12 * (1 + np.abs(b).max()):
             break
     return b, ll, h
@@ -141,10 +141,26 @@ def cox_from_params(params: dict, columns, titles) -> dict:
     d = np.array([1 if _level(columns[di][r]) == _level(one) else 0 for r in keep])
     x = np.array([[c[r] for c in xcols] for r in keep], float)
     p = x.shape[1]
-    b, ll, h = fit(t, d, x)
-    cov = np.linalg.inv(-h)
+    ties = m.get("tiesMethod", "EFRON")
+    if ties not in ("EFRON", "BRESLOW"):
+        raise NotImplementedError(f"Cox regression with ties handled by {ties}")
+    br = ties == "BRESLOW"
+    if not p:
+        raise ValueError("Cox regression needs at least one covariate")
+    if not d.sum():
+        raise ValueError("Cox regression needs at least one event")
+    try:
+        b, ll, h = fit(t, d, x, breslow=br)
+        cov = np.linalg.inv(-h)
+    except np.linalg.LinAlgError:
+        raise ValueError("Cox regression cannot be fitted: a covariate is constant, duplicates another, "
+                         "or has no events at one of its levels") from None
+    spread = x.std(axis=0)
+    if np.any(np.abs(b) * np.where(spread > 0, spread, 1.0) > 25):  # a hazard ratio beyond e^25 per SD
+        raise ValueError("Cox regression has no finite estimate: a covariate (or one of its levels) separates the "
+                         "subjects with events from the others, so its coefficient runs off to infinity")
     se = np.sqrt(np.diag(cov))
-    ll0 = partial_loglik(np.zeros(p), t, d, x)
+    ll0 = partial_loglik(np.zeros(p), t, d, x, breslow=br)
     z = stats.norm.ppf(1 - (1 - level / 100) / 2)
     keys = [f"β{j + 1}" for j in range(p)]
     if conf.get("ciMethod", "PROFILE_LIKELIHOOD") == "PROFILE_LIKELIHOOD":
@@ -152,7 +168,7 @@ def cox_from_params(params: dict, columns, titles) -> dict:
         cis = []
         for j in range(p):
             def gfun(v, j=j):
-                return fit(t, d, x, {j: v}, start=b)[1] - (ll - crit / 2)
+                return fit(t, d, x, {j: v}, start=b, breslow=br)[1] - (ll - crit / 2)
 
             ends = []
             for sgn in (-1, 1):
@@ -174,7 +190,7 @@ def cox_from_params(params: dict, columns, titles) -> dict:
     tests = []
     for j in range(p):
         if profile:
-            stat = 2 * (ll - fit(t, d, x, {j: 0.0}, start=b)[1])
+            stat = 2 * (ll - fit(t, d, x, {j: 0.0}, start=b, breslow=br)[1])
             tests.append({"status": "VALID", "statistic": float(stat), "pValue": _p(stats.chi2.sf(stat, 1), alpha)})
         else:
             zz = b[j] / se[j]
@@ -201,7 +217,7 @@ def cox_from_params(params: dict, columns, titles) -> dict:
             res = x[:, j] - others @ coef
             r2[k] = float(1 - (res @ res) / (x[:, j] @ x[:, j]))
         model["multcollinearity"] = {"vif": {k: 1 / (1 - v) for k, v in r2.items()}, "r2": r2}
-    out_model: dict = {"equation": "", "model": model, "tiesMethod": "EFRON"}
+    out_model: dict = {"equation": "", "model": model, "tiesMethod": ties}
     if diag.get("hazardRatio", True):
         out_model["hazardRatios"] = {k: {"variableName": names[j], "estimate": math.exp(b[j]),
                                          "se": "undefined" if se_out[j] == "undefined" else float(math.exp(b[j]) * se[j]),
@@ -228,7 +244,7 @@ def cox_from_params(params: dict, columns, titles) -> dict:
         w = float(b @ np.linalg.solve(cov, b))
         ht["waldTest"] = {"status": "VALID", "statistic": w, "pValue": _p(stats.chi2.sf(w, p), alpha)}
     if diag.get("scoreTest"):
-        _, g0, h0 = partial_loglik(np.zeros(p), t, d, x, True)
+        _, g0, h0 = partial_loglik(np.zeros(p), t, d, x, True, br)
         sc = float(g0 @ np.linalg.solve(-h0, g0))
         ht["scoreTest"] = {"status": "VALID", "statistic": sc, "pValue": _p(stats.chi2.sf(sc, p), alpha)}
     if ht:

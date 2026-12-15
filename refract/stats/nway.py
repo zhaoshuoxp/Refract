@@ -50,19 +50,32 @@ def multifactor(y, factors: list[list], names: list[str], terms: list[list[int]]
     factor indices (the empty list = intercept). Rows with a missing value
     are dropped."""
     keep = [i for i, v in enumerate(y) if v is not None and math.isfinite(v)
-            and all(f[i] not in (None, "") for f in factors)]
+            and all(i < len(f) and f[i] not in (None, "") for f in factors)]
+    if not factors:
+        raise ValueError("multifactor ANOVA needs at least one factor")
+    if len(keep) < 2:
+        raise ValueError("multifactor ANOVA: fewer than two rows have a response and every factor")
     yv = np.array([float(y[i]) for i in keep])
     codes, levels = [], []
     for fi, f in enumerate(factors):
         order = level_orders[fi] if level_orders else list(dict.fromkeys(f[i] for i in keep))
+        if len({f[i] for i in keep}) < 2:
+            raise ValueError(f"multifactor ANOVA: the factor {names[fi]} has only one level in the analysed rows")
         codes.append(np.array([order.index(f[i]) for i in keep]))
         levels.append(len(order))
     blocks = [_term_matrix(t, codes, levels) for t in terms]
     full = np.hstack(blocks)
     sse_full, beta = _sse(full, yv)
     n = len(yv)
-    df_res = n - np.linalg.matrix_rank(full)
+    rank_full = np.linalg.matrix_rank(full)
+    df_res = n - rank_full
+    if df_res <= 0:
+        raise ValueError("no residual degrees of freedom: every cell has one value (or the model fits exactly)")
     ms_res = sse_full / df_res
+    if not float(((yv - yv.mean()) ** 2).sum()) > 0:
+        raise ValueError("multifactor ANOVA: the response does not vary")
+    if not sse_full > 1e-24 * float(((yv - yv.mean()) ** 2).sum()):
+        raise ValueError("multifactor ANOVA: the model fits every value exactly, so there is no error to test against")
     sst = float(((yv - yv.mean()) ** 2).sum())
     fixed = []
     for ti, t in enumerate(terms):
@@ -70,7 +83,11 @@ def multifactor(y, factors: list[list], names: list[str], terms: list[list[int]]
             continue
         reduced = np.hstack([b for j, b in enumerate(blocks) if j != ti])
         ss = _sse(reduced, yv)[0] - sse_full
-        df = blocks[ti].shape[1]
+        # the columns the term adds beyond the others (fewer than its block when a cell is empty)
+        df = rank_full - np.linalg.matrix_rank(reduced)
+        if df <= 0:
+            raise ValueError(f"the term {' : '.join(names[i] for i in t)} cannot be estimated: "
+                             "a combination of factor levels has no values")
         ms = ss / df
         f = ms / ms_res
         pe2 = ss / (ss + sse_full)
@@ -131,7 +148,9 @@ def post_tests(params: dict, fit: dict, columns, titles, resp_ref: dict, factor_
         se = math.sqrt(cov[i, i] + cov[j, j] - 2 * cov[i, j])
         t = abs(d) / se
         raw.append((i, j, d, se, t, fit["df_res"], float(2 * stats.t.sf(t, fit["df_res"]))))
-    lam = [math.sqrt(0.5)] * len(prs) if method == "DUNNET" else None
+    # Dunnett: the comparisons share the control; with uncorrelated LS means their correlation is
+    # lam_i * lam_j, lam_i = sqrt(var_c / (var_i + var_c)) (sqrt(n_i / (n_i + n_c)) for one factor)
+    lam = [math.sqrt(cov[c, c] / (cov[j, j] + cov[c, c])) for _, j in prs] if method == "DUNNET" else None
     tests, name, _ = MC.adjust_family(raw, method, mcp.get("type", "STATISTICAL"), alpha, len(order), np.array(est), prs, lam)
 
     def ident(lv):

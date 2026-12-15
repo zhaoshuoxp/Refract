@@ -546,7 +546,15 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
     if analysis_class == "TWO_WAY_ANOVA":
         return two_way(params, columns, titles, row_titles)
     if analysis_class == "SURVIVAL":  # columns: event codes per group; x_values: times
-        return SV.survival(params, x_values or [], columns, titles)
+        # a data set without any subject is left out altogether, the others keep their indices (Prism:
+        # with three data sets and the middle one empty it compares the other two, ratios included)
+        xs = x_values or []
+        kept = [i for i, c in enumerate(columns) if any(v is not None and r < len(xs) and xs[r] is not None
+                                                        for r, v in enumerate(c))]
+        if columns and 0 < len(kept) < len(columns) and not params.get("_mv"):
+            out = SV.survival(params, xs, [columns[i] for i in kept], [titles[i] for i in kept])
+            return _renumber(out, "col", kept)
+        return SV.survival(params, xs, columns, titles)
     if analysis_class == "FREQUENCY_DISTRIBUTION":
         # results.json content; the histogram table and automatic bin values are
         # in refract.stats.frequency.frequency(...)["table"] / ["auto"]

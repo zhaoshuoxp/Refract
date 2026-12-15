@@ -60,6 +60,11 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
             for r, v in enumerate(sub):
                 if v is not None and isinstance(v, (int, float)) and math.isfinite(v):
                     obs.append((r, 0 if j < 2 else 1, j % 2, float(v)))
+    per_cell: dict = {}
+    for o in obs:
+        per_cell[o[:3]] = per_cell.get(o[:3], 0) + 1
+    if per_cell and max(per_cell.values()) <= 1:  # blank replicate columns: still one value per cell
+        return {"status": {"error": "INVALID_DATA_TABLE_FORMAT_NO_REPLICATES", "warning": []}}
     rows_used = sorted({o[0] for o in obs})
     remap = {r: i for i, r in enumerate(rows_used)}
     kr = len(rows_used)
@@ -77,7 +82,10 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
     full = np.column_stack([np.ones(len(y)), *blocks.values()])
     sse = _sse(full, y)
     n = len(y)
-    df_res = n - np.linalg.matrix_rank(full)
+    rank_full = np.linalg.matrix_rank(full)
+    df_res = n - rank_full
+    if np.ptp(y) == 0:  # every value the same: no variation to test
+        sse = 0.0
     names = (params.get("factorNames") or {})
     label = {"r": names.get("rowFactor", "Row factor"), "a": names.get("colABCDFactor", "(AB vs CD)"),
              "b": names.get("colACBDFactor", "(AC vs BD)")}
@@ -85,8 +93,11 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
     table, ss_all = {}, []
     for key, fs in TERMS:
         reduced = np.column_stack([np.ones(len(y)), *(b for k, b in blocks.items() if k != key)])
-        ss = _sse(reduced, y) - sse
-        df = float(blocks[key].shape[1])
+        ss = max(_sse(reduced, y) - sse, 0.0) if np.ptp(y) > 0 else 0.0
+        # the columns the term adds beyond the others: fewer than its block when a cell is empty
+        df = float(rank_full - np.linalg.matrix_rank(reduced))
+        if df <= 0:  # a combination of row and data set has no values (Prism reports this status)
+            return {"status": {"error": "INVALID_DATA_MISSING_TREATMENT_COMBINATION", "warning": []}}
         entry = {"name": " x ".join(label[f] for f in fs), "ss": ss, "df": df, "ms": ss / df}
         if df_res > 0 and ms_res > 0:
             f = (ss / df) / ms_res

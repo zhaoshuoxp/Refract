@@ -19,6 +19,8 @@ per analysis, how many numeric fields of Prism's results Refract reproduces.
 from __future__ import annotations
 
 import argparse
+import copy
+import math
 import os
 import random
 import re
@@ -38,7 +40,11 @@ from refract.stats import inputs as INP
 
 # Not reproduced, by design (see refract/stats/two_sample.py): the exact Mann-Whitney P of samples
 # with ties when the larger sample is so large that the calculation takes Prism itself minutes.
-KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000")}
+KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
+         # X in mol/L: Prism calls Bmax UNSTABLE (SE undefined); Refract reports its finite SE (Kd agrees)
+         ("d", "nl_molar"),
+         # parallel analysis simulates random data sets: Prism's random numbers are not Refract's
+         ("d", "pca_pa_0"), ("d", "pca_pa_1"), ("d", "pca_pa_2")}
 
 
 def set_a() -> list[Case]:
@@ -182,7 +188,85 @@ def set_c() -> list[Case]:
     return cases
 
 
-SETS = {"a": set_a, "b": set_b, "c": set_c}
+def set_d() -> list[Case]:
+    """Second audit (2026-12-15): what Prism does with an empty data set in survival, an empty cell
+    in three-way ANOVA, blank replicate columns, X in mol/L in a nonlinear fit, Breslow ties in Cox
+    regression, Dunnett after a multifactor ANOVA of groups of unequal size, and which simulated
+    eigenvalue parallel analysis compares with."""
+    from refract.model.document import DataSet as MDS
+    from refract.model.document import DataTable
+
+    cases: list[Case] = []
+    rnd = random.Random(53)
+
+    def mv(cols: list[list], titles: list[str]) -> tuple[TableSpec, DataTable]:
+        n = max(len(c) for c in cols)
+        spec = TableSpec("MV", "multivariable", "y_single", [DataSet(t, [c]) for t, c in zip(titles, cols, strict=True)])
+        text = [["" if v is None else (v if isinstance(v, str) else repr(float(v))) for v in c] + [""] * (n - len(c))
+                for c in cols]
+        model = DataTable("MV", "multivariable", "y_single", [MDS(t, [c], uid=f"u{i}") for i, (t, c) in
+                                                               enumerate(zip(titles, text, strict=True))], n, sheet_uid="s0")
+        return spec, model
+
+    # survival: the middle data set has no subjects
+    x = [float(v) for v in (3, 5, 6, 8, 9, 12, 4, 7, 10, 11, 14, 15)]
+    g1 = [1, 1, 0, 1, 1, 0] + [None] * 6
+    g3 = [None] * 6 + [1, 0, 1, 1, 0, 1]
+    sv = catalog.build(catalog.by_key("survival"), {})
+    cases.append(Case("surv_empty_mid", [TableSpec("S", "survival", "y_single",
+                                                   [DataSet("G1", [g1]), DataSet("G2", [[None] * 12]), DataSet("G3", [g3])],
+                                                   x_title="Days", x_values=x)], [("SURVIVAL", sv, 0, "sv")]))
+    # three-way: cell (row 2, data set D) empty; and a second replicate column left blank
+    tw3 = catalog.build(catalog.by_key("three_way"), {})
+    vals = [[[round(rnd.gauss(10 + r + 2 * j, 1), 3) for r in range(3)] for _ in range(2)] for j in range(4)]
+    empty = [[list(sub) for sub in ds] for ds in vals]
+    empty[3][0][1] = empty[3][1][1] = None
+    blank = [[list(ds[0]), [None] * 3] for ds in vals]
+    for name, data in (("tw3_empty_cell", empty), ("tw3_blank_rep", blank)):
+        sets = [DataSet(chr(65 + j), data[j]) for j in range(4)]
+        cases.append(Case(name, [TableSpec("G", "grouped", "y_replicates", sets, row_titles=["R1", "R2", "R3"], replicates=2)],
+                          [("THREE_WAY_ANOVA", tw3, 0, "tw3")]))
+    # one-site binding with X in mol/L (Kd ~ 5e-8 next to Bmax ~ 100)
+    xs = [v * 1e-9 for v in (1, 3, 10, 30, 100, 300, 1000)]
+    ys = [round(100 * v / (5e-8 + v) + rnd.gauss(0, 3), 3) for v in xs]
+    nl = catalog.build(catalog.by_key("nonlinear"), {"equation": "binding"})
+    cases.append(Case("nl_molar", [TableSpec("XY", "xy", "y_single", [DataSet("Y", [ys])], x_title="X", x_values=xs)],
+                      [("NONLINEAR_REGRESSION", nl, 0, "nl")]))
+    # Cox regression with tied times, Breslow
+    n = 40
+    cov = [round(rnd.gauss(0, 1), 3) for _ in range(n)]
+    times = [float(math.ceil(rnd.expovariate(math.exp(0.5 * c)) * 2) / 2) for c in cov]
+    events = ["Died" if rnd.random() < 0.75 else "Censored" for _ in range(n)]
+    spec, model = mv([times, events, cov], ["Time", "Event", "X"])
+    cx = catalog.build(catalog.by_key("cox"), {"time": 0, "event": 1}, model)
+    cxb = copy.deepcopy(cx)
+    cxb["model"]["tiesMethod"] = "BRESLOW"
+    cases.append(Case("cox_ties", [spec], [("MULTIPLE_COX_REGRESSION", cx, 0, "efron"),
+                                           ("MULTIPLE_COX_REGRESSION", cxb, 0, "breslow")]))
+    # multifactor ANOVA, one factor, groups of 3/12/5/20, Dunnett against the first
+    ys, fs = [], []
+    for i, size in enumerate((3, 12, 5, 20)):
+        for _ in range(size):
+            ys.append(round(rnd.gauss(0.8 * i, 1), 4))
+            fs.append(f"g{i}")
+    spec, model = mv([ys, fs], ["Y", "F"])
+    nw = catalog.build(catalog.by_key("nway"), {"y": 0}, model)
+    nw["postTests"] = {"type": "PAIRWISE_TESTS", "pairwiseTests": {"design": "CONTROL_VS_ALL", "ctrlVsAll": {
+        "controlID": {"var": {"factorList": [{"var": {"idx": 1}, "value": "g0"}]}},
+        "multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "DUNNET", "options": {"significanceLevel": 0.05}}}}}}
+    cases.append(Case("nway_dunnett_uneq", [spec], [("MULTI_FACTOR_ANOVA", nw, 0, "nway")]))
+    # PCA, parallel analysis, on three random tables
+    for t in range(3):
+        cols = [[round(rnd.gauss(0, 1), 4) for _ in range(25)] for _ in range(5)]
+        for r in range(25):  # some correlation between the first two variables
+            cols[1][r] = round(cols[1][r] + 0.6 * cols[0][r], 4)
+        spec, model = mv(cols, [f"V{j + 1}" for j in range(5)])
+        cases.append(Case(f"pca_pa_{t}", [spec], [("PCA", catalog.build(catalog.by_key("pca"), {"method": "PARALLEL_ANALYSIS"},
+                                                                         model), 0, "pca")]))
+    return cases
+
+
+SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d}
 
 
 def differences(path: str) -> list[tuple[str, int, list]]:
@@ -191,7 +275,11 @@ def differences(path: str) -> list[tuple[str, int, list]]:
     out = []
     for a in proj.analyses:
         stored = a.results.get("content", a.results)
-        ours = INP.recompute(proj, a)
+        try:
+            ours = INP.recompute(proj, a)
+        except Exception as e:  # noqa: BLE001 - reported as a difference
+            out.append((a.title, 0, [type("D", (), {"path": "(Refract)", "stored": "a result", "ours": f"{type(e).__name__}: {e}"})()]))
+            continue
         diffs = [d for d in INP.compare(stored, ours) if "descriptiveStatistics" not in d.path]
         out.append((a.title, len(diffs), [d for d in diffs if not d.agrees and d.stored is not None]))
     return out

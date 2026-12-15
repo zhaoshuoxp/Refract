@@ -19,7 +19,7 @@ import copy
 import math
 
 import numpy as np
-from scipy import stats
+from scipy import special, stats
 
 from . import nonlinear as NL
 from .equation import Model, expression
@@ -47,6 +47,9 @@ class _GlobalModel:
 def fit_global(params: dict, x, datasets, titles=None, data_format: str = "y_replicates") -> dict:
     """Least-squares fit of all data sets at once, the SHARE parameters common.
     Returns the global model value (see module docstring)."""
+    meth = params.get("method", {})
+    if meth.get("fittingMethod", "LS") != "LS" or meth.get("outliers", {}).get("method", "DO_NOT_HANDLE") != "DO_NOT_HANDLE":
+        raise NotImplementedError("global fits (shared parameters) with robust fitting or ROUT")
     eq = params["model"]["equation"]
     names = list(eq["parameters"])
     cons = params["model"].get("constraints") or {}
@@ -57,7 +60,10 @@ def fit_global(params: dict, x, datasets, titles=None, data_format: str = "y_rep
     for subs in datasets:
         if data_format not in ("y_single", "y_replicates"):
             subs = subs[:1]
-        pts.append(NL._points(x, subs, None, individual))
+        pts.append(NL._points(x, subs, NL.x_limits(params), individual))
+    for d, (xs_d, _ys, _) in enumerate(pts):
+        if not len(xs_d):
+            raise ValueError(f"data set {(titles or [])[d] if titles and d < len(titles) else d + 1} has no points to fit")
     k_ds = len(datasets)
     layout = [(n, None) for n in names if n in shared] + [(n, d) for d in range(k_ds) for n in names if n not in shared]
     init = [NL._initial(params, eq, names, d, xs, ys) for d, (xs, ys, _) in enumerate(pts)]
@@ -66,7 +72,7 @@ def fit_global(params: dict, x, datasets, titles=None, data_format: str = "y_rep
     econs = {}
     for (n, _d), key in zip(layout, keys, strict=True):
         c = cons.get(n)
-        if isinstance(c, dict) and c.get("type") in ("CONST", "GREATER", "LESS"):
+        if isinstance(c, dict) and c.get("type") in ("CONST", "GREATER", "LESS", "GREATER_OR_EQUAL", "LESS_OR_EQUAL"):
             econs[key] = c
     gm = _GlobalModel(model, names, layout, [p[0] for p in pts])
     xs_all = np.concatenate([p[0] for p in pts])
@@ -97,12 +103,15 @@ def fit_global(params: dict, x, datasets, titles=None, data_format: str = "y_rep
     j = fit.jacobian(q)
     # a parameter whose sensitivity has vanished (e.g. a Hill slope run off to a
     # step) is UNSTABLE: no SE / CI, and left out of the covariance (Prism)
+    # (also small relative to the parameter's size, so a change of units does not make it "unstable")
     norms = np.linalg.norm(j, axis=0)
-    unstable = {kk for kk in range(k) if norms[kk] <= 1e-9 * max(norms.max(), 1e-300)}
+    sens = norms * np.abs(q)
+    unstable = {kk for kk in range(k) if norms[kk] <= 1e-9 * max(norms.max(), 1e-300)
+                and sens[kk] <= 1e-9 * max(sens.max(), 1e-300)}
     keep = [kk for kk in range(k) if kk not in unstable]
     cov = np.full((k, k), np.nan)
     sub = j[:, keep]
-    cov[np.ix_(keep, keep)] = np.linalg.pinv(sub.T @ sub) * ss / df
+    cov[np.ix_(keep, keep)] = NL.inv_jtj(sub) * ss / df
     se = np.sqrt(np.abs(np.diag(cov)))
     conf = params.get("confidence", {})
     level = conf.get("confidenceLevel", 95.0)
@@ -188,17 +197,20 @@ def fit_global(params: dict, x, datasets, titles=None, data_format: str = "y_rep
             covariance[a][b] = cell
     r = fit.resid(q)
     sst = float(((ys_all - ys_all.mean()) ** 2).sum())
-    r2 = {"global": 1 - ss / sst}
+    r2 = {"global": 1 - ss / sst if sst > 0 else "undefined"}
     ssd = {"global": ss}
     off = 0
     for d, (_xs, ys, _) in enumerate(pts):
         rd = r[off:off + len(ys)]
         off += len(ys)
         ssd[str(d)] = float(rd @ rd)
-        r2[str(d)] = 1 - ssd[str(d)] / float(((ys - ys.mean()) ** 2).sum())
-    kp = k + 1
-    gof = {"df": float(df), "r2": r2, "adjR2": 1 - (1 - r2["global"]) * (n - 1) / df, "ss": ssd, "syx": math.sqrt(ss / df),
-           "rmse": math.sqrt(ss / (n - 1)), "aicc": n * math.log(ss / n) + 2 * kp + 2 * kp * (kp + 1) / (n - kp - 1)}
+        sst_d = float(((ys - ys.mean()) ** 2).sum())
+        r2[str(d)] = 1 - ssd[str(d)] / sst_d if sst_d > 0 else "undefined"
+    aicc = _aicc(ss, n, k)
+    gof = {"df": float(df), "r2": r2,
+           "adjR2": 1 - ss / sst * (n - 1) / df if sst > 0 and df > 0 else "undefined", "ss": ssd,
+           "syx": math.sqrt(ss / df) if df > 0 else "undefined",
+           "rmse": math.sqrt(ss / (n - 1)) if n > 1 else "undefined", "aicc": "undefined" if aicc is None else aicc}
     return {"status": "COMPLETED", "modelDescription": eq.get("name", ""), "parameters": pars, "covariance": covariance,
             "goodnessOfFit": gof, "_n": n, "_k": k}
 
@@ -211,7 +223,10 @@ def _p(value, alpha):
 
 
 def _aicc(ss, n, k):
+    """AICc, or None when it is not defined (a perfect fit, or n <= K + 1)."""
     kp = k + 1
+    if not (ss > 0 and n - kp - 1 > 0):
+        return None
     return n * math.log(ss / n) + 2 * kp + 2 * kp * (kp + 1) / (n - kp - 1)
 
 
@@ -219,14 +234,19 @@ def _compare(method: str, alpha: float, m1: tuple, m2: tuple) -> dict:
     """m = (key, name, ss, df, n, k). Simple model: the one with more df."""
     s, c = (m2, m1) if m2[3] > m1[3] else (m1, m2)
     if method == "AIC_TEST":
-        delta = _aicc(s[2], s[4], s[5]) - _aicc(c[2], c[4], c[5])
-        p_s = 1 / (1 + math.exp(delta / 2))
+        a_s, a_c = _aicc(s[2], s[4], s[5]), _aicc(c[2], c[4], c[5])
+        if a_s is None or a_c is None:
+            raise ValueError("AICc is not defined for these fits (a perfect fit, or too few points for the "
+                             "number of parameters), so the models cannot be compared by AICc")
+        delta = a_s - a_c
+        p_s = float(special.expit(-delta / 2))  # 1 / (1 + exp(delta / 2)), without overflow
         pref = s if p_s >= 0.5 else c
+        ratio = math.exp(abs(delta) / 2) if abs(delta) < 1400 else "undefined"
         return {"aicTest": {"status": "CALCULATED", "isRun": True, "preferredModelName": pref[1], "preferredModelKey": pref[0],
                             "simpleModel": {"status": "REGULAR", "name": s[1], "key": s[0], "probability": p_s},
                             "complexModel": {"status": "REGULAR", "name": c[1], "key": c[0], "probability": 1 - p_s},
                             "summary": {"aicDifference": delta,
-                                        "probabilitiesRatio": max(p_s, 1 - p_s) / min(p_s, 1 - p_s)}}}
+                                        "probabilitiesRatio": ratio}}}
     simple = {"status": "REGULAR", "name": s[1], "key": s[0], "ss": s[2], "df": float(s[3])}
     complex_ = {"status": "REGULAR", "name": c[1], "key": c[0], "ss": c[2], "df": float(c[3])}
     if s[3] == c[3]:  # equal df: no test (verified)
@@ -235,6 +255,9 @@ def _compare(method: str, alpha: float, m1: tuple, m2: tuple) -> dict:
                           "summary": {"f": "undefined", "dfNumerator": 0.0, "dfDenominator": float(c[3]),
                                       "pValue": _p("undefined", alpha)}}}
     dfn = s[3] - c[3]
+    if not (c[3] > 0 and c[2] > 0):
+        raise ValueError("the more complex model fits every point exactly (or has no degrees of freedom left), "
+                         "so the extra-sum-of-squares F test is not defined")
     f = ((s[2] - c[2]) / dfn) / (c[2] / c[3])
     p = float(stats.f.sf(f, dfn, c[3]))
     pref = c if p < alpha else s

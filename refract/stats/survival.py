@@ -118,19 +118,22 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
     alpha = 1 - level / 100  # Prism ties the P-value level to the CI level
     subj = [_subjects(x, g, ev, ce) for g in groups]
     out: dict = {"status": {"error": "VALID", "warning": []}}
-    k = len(groups)
+    # the curves are compared over the data sets that have subjects (an empty data set is
+    # not a group, as in the ANOVAs); with no event at all there is nothing to compare
+    live = [s for s in subj if len(s[0])]
+    k = len(live) if len(live) >= 2 and np.trace(_logrank_parts(live)[1]) > 0 else 0
     cc = {}
     if k >= 2 and calc.get("logrankTest", True):
-        oe, v, o, ex = _logrank_parts(subj)
+        oe, v, o, ex = _logrank_parts(live)
         chi, df = _chi2(oe, v)
         cc["logrankMantelCoxTest"] = {"status": "VALID", "chiSquared": chi, "df": float(df), "pValue": _p(stats.chi2.sf(chi, df), alpha)}
     if k >= 2 and (calc.get("twoGroupsGehanBreslowWilcoxonTest", True) if k == 2 else calc.get("gehanBreslowWilcoxonTest", False)):
-        oe_w, v_w, _, _ = _logrank_parts(subj, "gehan")
+        oe_w, v_w, _, _ = _logrank_parts(live, "gehan")
         chi, df = _chi2(oe_w, v_w)
         cc["gehanBreslowWilcoxonTest"] = {"status": "VALID", "chiSquared": chi, "df": float(df), "pValue": _p(stats.chi2.sf(chi, df), alpha)}
     if k >= 3 and calc.get("logrankTestForTrend", True):
         sc = np.arange(1, k + 1, dtype=float)
-        oe, v, _, _ = _logrank_parts(subj)
+        oe, v, _, _ = _logrank_parts(live)
         num = float(sc @ oe)
         chi = num * num / float(sc @ v @ sc)
         cc["logrankTestForTrend"] = {"status": "VALID", "chiSquared": chi, "df": 1.0, "pValue": _p(stats.chi2.sf(chi, 1), alpha)}
@@ -138,7 +141,7 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
         out["curveComparison"] = cc
     kms = [kaplan_meier(t, e, level) for t, e in subj]
     meds = [median_survival(km, z) for km in kms]
-    if k == 2:
+    if k == 2 and len(groups) == 2:
         oe, v, o, ex = _logrank_parts(subj)
         zr = 1.96  # Prism's ratio intervals are always 95% with z = 1.96 (labelled with ciLevel)
         events = [int(e.sum()) for _, e in subj]
@@ -157,6 +160,8 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
             r["mantelHaenszelHazardRatio"] = math.exp(lmh)
             r["mantelHaenszelHazardRatioConfidenceInterval"] = {"lower": math.exp(lmh - zr / math.sqrt(va)),
                                                                 "upper": math.exp(lmh + zr / math.sqrt(va)), "level": level}
+            if not (ex[a] > 0 and ex[b] > 0 and o[a] > 0 and o[b] > 0):
+                return r
             hr = (o[a] / ex[a]) / (o[b] / ex[b])
             se = math.sqrt(1 / ex[a] + 1 / ex[b])
             r["logrankHazardRatio"] = hr
@@ -189,7 +194,7 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
         summ[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}}, "value": v}
     out["dataSummary"] = summ
     pt = params.get("postTests") or {}
-    if pt.get("type") == "PAIRWISE_TESTS" and k >= 3 and params.get("_mv"):  # Prism: Multiple-variables tables only
+    if pt.get("type") == "PAIRWISE_TESTS" and k >= 3 and k == len(groups) and params.get("_mv"):  # Prism: Multiple-variables tables only
         out["multipleComparisons"] = _pairwise(pt.get("pairwiseTests") or {}, subj, meds, titles)
     return out
 

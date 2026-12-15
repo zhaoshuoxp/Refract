@@ -113,10 +113,12 @@ def _side(z: np.ndarray, labels: list[str], define: dict, calc: dict, report: di
     if metric is None or method is None:
         raise NotImplementedError(f"distance {dist.get('type')} / linkage {calc.get('linkage')}")
     d = pdist(z, metric, p=float(dist.get("value") or 2.0)) if metric == "minkowski" else pdist(z, metric)
-    if method in ("ward", "centroid", "median"):
-        link = H.linkage(z, method, metric="euclidean")
-    else:
-        link = H.linkage(d, method)
+    if not np.all(np.isfinite(d)):
+        raise ValueError(f"the {dist.get('type', 'EUCLIDIAN').lower()} distance is not defined for some of the "
+                         "items (a constant item with Pearson, an all-zero item with cosine, or too few values)")
+    # every linkage on the chosen distance (Lance-Williams updates); Ward, centroid and median
+    # on the Euclidean distance are the same as linking the data themselves
+    link = H.linkage(d, method)
     merges = _tree(link, n)
     members = _members(merges, n)
 
@@ -140,8 +142,18 @@ def _side(z: np.ndarray, labels: list[str], define: dict, calc: dict, report: di
         out["clusters"] = [{"points": [{"id": i, "idx": i, "label": labels[i]} for i in sorted(members[r])]}
                            for r in roots]
     if "ELBOW_PLOT" in plots:
-        out["clusteringDetails"] = [{"clusterCount": k, "wcss": _wcss(z, [members[r] for r in _cut(merges, n, k)])}
-                                    for k in range(1, n)]
+        # a cut into k clusters is the state after the first n - k merges, and each merge of A and B adds
+        # |A||B| / (|A| + |B|) * |mean A - mean B|^2 to the WCSS: one pass instead of a cut per k
+        size = {i: 1 for i in range(n)}
+        mean = {i: z[i] for i in range(n)}
+        inc = []
+        for j, (a, b, _) in enumerate(merges):
+            na, nb = size[a], size[b]
+            dm = mean[a] - mean[b]
+            inc.append(na * nb / (na + nb) * float(dm @ dm))
+            size[n + j], mean[n + j] = na + nb, (na * mean[a] + nb * mean[b]) / (na + nb)
+        cum = np.concatenate([[0.0], np.cumsum(inc)])
+        out["clusteringDetails"] = [{"clusterCount": k, "wcss": float(cum[n - k])} for k in range(1, n)]
         tables[f"Elbow plot ({suffix})"] = {"columns": ["X", "WCSS"], "row_titles": None,
                                             "rows": [[float(c["clusterCount"]), c["wcss"]]
                                                      for c in out["clusteringDetails"]]}
@@ -206,6 +218,8 @@ def hierarchical(params: dict, columns, titles: list[str]) -> dict:
     summary = {"variablesCount": len(idx), "rowsTotal": n_total, "rowsSkipped": n_total - len(rows),
                "rowsAnalyzed": len(rows)}
     if data.get("inputType") == "ROWS_COLUMNS":
+        if len(names) < 2:
+            raise ValueError("clustering the variables as well needs at least two variables")
         out["columns"] = _side(z.T.copy(), names, define.get("columns"), calc, report, plots, "columns", raw.T,
                                labels, "", tables)
         summary.update(columnsSkipped=0, columnsAnalyzed=len(idx))
@@ -298,7 +312,7 @@ def _metrics(z: np.ndarray, d: np.ndarray, labs: dict[int, np.ndarray], wcss: di
             continue
         cent = np.array([z[lab == j].mean(0) for j in range(k)])
         w, b = wcss[k], total - wcss[k]
-        m["calinskiHarabasz"] = (b / (k - 1)) / (w / (n - k))
+        m["calinskiHarabasz"] = (b / (k - 1)) / (w / (n - k)) if w > 0 else math.inf
         s = np.array([math.sqrt((((z[lab == j] - cent[j]) ** 2).sum(1)).mean()) for j in range(k)])
         cd = squareform(pdist(cent))
         m["daviesBouldin"] = float(np.mean([max((s[i] + s[j]) / cd[i, j] for j in range(k) if j != i)
@@ -309,7 +323,7 @@ def _metrics(z: np.ndarray, d: np.ndarray, labs: dict[int, np.ndarray], wcss: di
         srt = np.sort(dv)
         m["cIndex"] = float((dw.sum() - srt[:nw].sum()) / (srt[-nw:].sum() - srt[:nw].sum())) if nw else 0.0
         bg = np.array([sum((lab == j).sum() * (cent[j, v] - z[:, v].mean()) ** 2 for j in range(k)) for v in range(p)])
-        m["ratkowsky"] = float(math.sqrt(np.mean(bg / tv) / k))
+        m["ratkowsky"] = float(math.sqrt(np.mean(bg[tv > 0] / tv[tv > 0]) / k))  # constant variables left out
         m["ballHall"] = w / k
         sb = np.sort(db)
         minus = float(np.searchsorted(sb, dw, "left").sum())  # a between pair closer than a within pair
@@ -321,7 +335,7 @@ def _metrics(z: np.ndarray, d: np.ndarray, labs: dict[int, np.ndarray], wcss: di
         sep = min(d[np.ix_(lab == i, lab == j)].min() for i in range(k) for j in range(k) if i != j)
         m["dunn"] = sep / diam if diam else 0.0
         m["ptbiserial"] = float((db.mean() - dw.mean()) * math.sqrt(nw * nb / nt ** 2) / dv.std(ddof=1)) if nw else 0.0
-        if k + 1 in wcss:
+        if k + 1 in wcss and wcss[k + 1] > 0:
             m["hartigan"] = (w / wcss[k + 1] - 1) * (n - k - 1)
         m["mcclain"] = float(dw.mean() / db.mean()) if nw else 0.0
         if k + 1 in labs:
@@ -415,17 +429,24 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
     z = _transform(raw, calc.get("transform", "STANDARDIZE"), 0)
     n = len(z)
     cc = calc.get("clusterCount") or {}
-    lo, hi = max(1, int(cc.get("min", 1))), min(n - 1, int(cc.get("max", 8)))
+    distinct = len(np.unique(z, axis=0))  # more clusters than distinct points would leave some empty
+    if distinct < 2:
+        return {"status": {"error": "NOT_ENOUGH_DATA", "warning": []}}
+    lo, hi = max(1, int(cc.get("min", 1))), min(n - 1, distinct, int(cc.get("max", 8)))
+    if lo > hi:
+        raise ValueError(f"K-means: no cluster count between {cc.get('min', 1)} and {cc.get('max', 8)} can be used "
+                         f"with {distinct} distinct rows")
     seed = int((calc.get("randomSeed") or {}).get("value", 1))
     max_iter = int(calc.get("maxIterCount", 10))
     labs, iters, wcss = {}, {}, {}
-    for k in range(lo, hi + 2 if hi + 1 < n else hi + 1):  # one more level for the difference indices
+    top = hi + 1 if hi + 1 <= min(n - 1, distinct) else hi  # one more level for the difference indices
+    for k in range(lo, top + 1):
         labs[k], iters[k] = kmeans(z, k, seed + k, max_iter=max_iter)
         wcss[k] = _wcss(z, [np.flatnonzero(labs[k] == j).tolist() for j in range(k)])
     d = squareform(pdist(z))
     metrics = _metrics(z, d, labs, wcss) if calc.get("clusterMetrics", True) else {}
     total = float(((z - z.mean(0)) ** 2).sum())
-    gaps = _gap(z, range(lo, hi + 2 if hi + 1 < n else hi + 1), wcss, seed)
+    gaps = _gap(z, range(lo, top + 1), wcss, seed)
     names = [titles[i] for i in idx]
     models = {}
     for k in range(lo, hi + 1):
@@ -443,6 +464,10 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
                 continue
             ssb = float(sum((lab == j).sum() * (cent[j, v] - z[:, v].mean()) ** 2 for j in range(k)))
             ssw = float(sum(((z[lab == j, v] - cent[j, v]) ** 2).sum() for j in range(k)))
+            if ssw <= 0 and ssb <= 0:  # the variable is constant: nothing to test
+                anova[f"var{i}"] = {"id": ref, "value": {"ss": 0.0, "df": float(k - 1), "ms": 0.0,
+                                                         "fTest": {"status": "UNKNOWN"}}}
+                continue
             f = (ssb / (k - 1)) / (ssw / (n - k)) if ssw > 0 else math.inf
             from scipy import stats as ss
 
