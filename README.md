@@ -98,7 +98,7 @@ Download from the [Releases](../../releases) page:
 | System | Architecture | Package |
 |---|---|---|
 | macOS 14.4 or later | Apple silicon (M1 and later) | `Refract-<version>-macos-arm64.dmg` |
-| macOS MACOS_INTEL_MIN or later | Intel | `Refract-<version>-macos-x86_64.dmg` |
+| macOS 14.4 or later | Intel | `Refract-<version>-macos-x86_64.dmg` |
 | Windows 10 1809 or later | x64 | `Refract-<version>-windows-x64-setup.exe` |
 | Debian, Ubuntu, UOS, Kylin, Deepin, Mint... | x64 / arm64 | `refract_<version>_amd64.deb` / `refract_<version>_arm64.deb` |
 | Any Linux distribution | x64 / arm64 | `Refract-<version>-linux-x86_64.AppImage` / `Refract-<version>-linux-aarch64.AppImage` |
@@ -144,7 +144,7 @@ How the file format works, and what was verified and how, is in [docs/format/fin
 
 - **macOS:** `tools/packaging/build_macos.sh` makes `dist/Refract-<version>-macos-<arch>.dmg` (ad-hoc signed; set `REFRACT_SIGN_ID` to sign and `REFRACT_NOTARY_PROFILE` to notarize). With Xcode installed it also builds the light and dark app icon.
 - **Windows:** `tools\packaging\build_windows.ps1` makes `dist\Refract-<version>-windows-x64-setup.exe`, with Inno Setup 6 (unsigned; set `REFRACT_SIGNTOOL_ARGS` to sign).
-- **Linux:** `tools/packaging/build_linux.sh` makes `dist/refract_<version>_<arch>.deb` and, with [appimagetool](https://github.com/AppImage/appimagetool) (`REFRACT_APPIMAGETOOL`), the AppImage. The packages need the glibc of the build system or newer; releases are built in the manylinux_2_28 containers by `tools/packaging/linux_container_build.sh`.
+- **Linux:** `tools/packaging/build_linux.sh` makes `dist/refract_<version>_<arch>.deb` and, with [appimagetool](https://github.com/AppImage/appimagetool) (`REFRACT_APPIMAGETOOL`), the AppImage. The packages need the glibc of the build system or newer; releases are built by `tools/packaging/linux_container_build.sh` in a manylinux_2_28 container (x64, glibc 2.28) and on Ubuntu 20.04 (arm64, glibc 2.31).
 - The GitHub Actions workflow `.github/workflows/package.yml` builds the packages and runs their self-tests; on Windows and Linux it first runs the test suite, on Windows it saves screenshots of the app (`tools/packaging/ui_snapshots.py`) for comparing the look with macOS, and the Linux packages are installed and tested on Debian 10 and 12, Ubuntu 20.04 and 24.04, Fedora 41 and Arch (`tools/packaging/linux_check.sh`).
 
 ## License

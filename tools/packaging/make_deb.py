@@ -106,8 +106,8 @@ def _root_owned(t: tarfile.TarInfo) -> tarfile.TarInfo:
     t.uname = t.gname = "root"
     if t.isdir():
         t.mode = 0o755
-    elif t.isfile():
-        t.mode = 0o755 if t.mode & 0o111 else 0o644
+    elif t.isfile():  # executable: as built, and the app itself (no exec bit when built on Windows)
+        t.mode = 0o755 if t.mode & 0o111 or t.name == f"./opt/{PACKAGE}/Refract" else 0o644
     return t
 
 

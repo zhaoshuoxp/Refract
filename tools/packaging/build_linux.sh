@@ -11,7 +11,7 @@
 # created with uv when missing (or set REFRACT_PYTHON to a Python 3.12 that has them;
 # it must have a shared libpython, as uv's Pythons do). The packages need the glibc
 # of the build system or newer, and of the Qt wheels: the release is built in the
-# manylinux_2_28 containers (glibc 2.28) with Qt 6.8 LTS, whose wheels need glibc
+# manylinux_2_28 container (x86_64) and on Ubuntu 20.04 (aarch64) with Qt 6.8 LTS, whose wheels need glibc
 # 2.28 (x86_64) and 2.31 (aarch64); later PySide6 wheels need 2.34 / 2.39.
 #   REFRACT_PYSIDE6      PySide6-Essentials version for a new .venv-build (default: latest)
 #   REFRACT_BUILD_DIR    where the app is built (default build/linux)

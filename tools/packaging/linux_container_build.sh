@@ -5,9 +5,9 @@
 #   docker run --rm -v "$PWD:/src" -w /src -e REFRACT_PYSIDE6=6.8.3 \
 #     quay.io/pypa/manylinux_2_28_x86_64 tools/packaging/linux_container_build.sh
 #   docker run --rm -v "$PWD:/src" -w /src -e REFRACT_PYSIDE6=6.8.0.2 \
-#     debian:11 tools/packaging/linux_container_build.sh            (on arm64)
+#     ubuntu:20.04 tools/packaging/linux_container_build.sh         (on arm64)
 #
-# x86_64: manylinux_2_28 (AlmaLinux 8, glibc 2.28); arm64: Debian 11 (glibc 2.31),
+# x86_64: manylinux_2_28 (AlmaLinux 8, glibc 2.28); arm64: Ubuntu 20.04 (glibc 2.31),
 # as the arm64 Qt 6.8 wheels need 2.31.
 # Installs the system libraries Qt needs (so PyInstaller finds and bundles the
 # ones a desktop may lack), Python 3.12 with uv (a shared libpython, which
