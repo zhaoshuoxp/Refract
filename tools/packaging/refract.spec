@@ -31,9 +31,24 @@ EXCLUDES = ["tkinter", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", 
             "PySide6.QtHelp", "PySide6.QtXml", "PySide6.QtConcurrent", "PySide6.QtPrintSupport",
             "pytest", "IPython", "matplotlib", "PIL", "pypdfium2"]
 
+# Linux: Qt's X11 plugin opens libxcb-cursor at run time (dlopen, Qt 6.5 and later),
+# so PyInstaller does not see it; bundle it (and, through its analysis, what it
+# needs) where the build system has it: minimal systems lack it, and without
+# it the X11 platform does not start.
+binaries = []
+if sys.platform.startswith("linux"):
+    import subprocess
+
+    ldconfig = subprocess.run(["/sbin/ldconfig", "-p"], capture_output=True, text=True, check=False).stdout
+    found = [ln.split("=>")[-1].strip() for ln in ldconfig.splitlines() if ln.strip().startswith("libxcb-cursor.so.0 ")]
+    if not found:
+        raise SystemExit("libxcb-cursor.so.0 not found: install libxcb-cursor0 / xcb-util-cursor before building")
+    binaries.append((found[0], "."))
+
 a = Analysis(
     [os.path.join(HERE, "refract_app.py")],
     pathex=[ROOT],
+    binaries=binaries,
     datas=datas,
     hiddenimports=["refract.formats.pcff.skeleton_data"],
     excludes=EXCLUDES,
