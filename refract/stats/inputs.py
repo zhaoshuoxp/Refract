@@ -37,6 +37,9 @@ SUPPORTED = COLUMNS | REPLICATES | WHOLE_TABLE | XY_MEANS | NESTED | VARIABLES |
 # column tables of entered mean, SD or SEM, and N: the parametric tests depend on these alone
 SUMMARY_FORMATS = {"y_sd_n", "y_se_n"}
 SUMMARY_OK = {"T_TESTS_AND_NONPARAMETRIC", "ONE_WAY_ANOVA"}
+# ... and only these designs: paired, repeated-measures and rank tests need the values themselves
+SUMMARY_DESIGNS = {"T_TESTS_AND_NONPARAMETRIC": ("UNPAIRED_T_TEST", "WELCH_T_TEST"),
+                   "ONE_WAY_ANOVA": ("ORDINARY_ANOVA", "BROWN_FORSYTHE_ANOVA")}
 
 
 @dataclass
@@ -170,10 +173,14 @@ def table_dict(t: DataTable, sets: list[int] | None = None) -> dict:
     if t.row_titles is not None:
         cells = t.row_titles.subcolumns[0] if t.row_titles.subcolumns else []
         titles = [(cells[r] if r < len(cells) else "") or "" for r in range(rows)]
+    # entered mean with SD, SEM, %CV, N or limits: the means alone are values (the other subcolumns
+    # are not replicates)
+    means_only = t.data_format not in REPLICATE_FORMATS and t.subcolumns_per_dataset > 1
     return {"title": t.title, "x": None if x is None else (list(x) + [None] * rows)[:rows], "rows": titles,
             "sets": [{"title": _title(t, i),
                       "subs": ([_variable(t, i, rows)] if t.kind == "multivariable" else  # numbers, or a text variable
-                               [(t.values(i, k) + [None] * rows)[:rows] for k in range(len(t.datasets[i].subcolumns))])}
+                               [(t.values(i, k) + [None] * rows)[:rows]
+                                for k in range(1 if means_only else len(t.datasets[i].subcolumns))])}
                      for i in sets]}
 
 
@@ -303,8 +310,30 @@ def _mv_ids(out, meta: dict):
     return fix(out)
 
 
-def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None = None) -> dict[str, Any]:
-    """Compute an analysis of table t: the `content` of a results.json."""
+def _real_discoveries(out, content: dict) -> None:
+    """A one-way ANOVA's FDR comparisons: Prism stores each q value's level divided by 100 and its
+    isDiscovery against that (the engine reproduces the stored results), yet counts the discoveries
+    at the real level Q. What is shown follows the count: level Q, and a discovery when q <= Q."""
+    mcp = (((content.get("postTests") or {}).get("pairwiseTests") or {}).get("multipleComparisons") or {})
+    if mcp.get("type") != "FDR":
+        return
+    q_level = ((mcp.get("fdr") or {}).get("options") or {}).get("discoveryLevel", 0.05)
+
+    def walk(o):
+        if isinstance(o, dict):
+            qv = o.get("qValue")
+            if isinstance(qv, dict) and isinstance(qv.get("value"), (int, float)) and "isDiscovery" in qv:
+                qv["level"], qv["isDiscovery"] = q_level, bool(qv["value"] <= q_level)
+            for v in o.values():
+                walk(v)
+
+    walk(out)
+
+
+def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None = None,
+        as_stored: bool = False) -> dict[str, Any]:
+    """Compute an analysis of table t: the `content` of a results.json. as_stored: exactly as Prism
+    stores it, for comparing with a file's own results (see _real_discoveries)."""
     shaped = mv_design(analysis_class, content, t)
     if shaped is not None:
         inner = _mv_refs({k: v for k, v in content.items() if k != "variableDesign"}, shaped.mv_design)
@@ -336,12 +365,20 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
 
         return table_results(TR.ANALYSES[analysis_class](content, table_dict(t, sets)))
     i = gather(analysis_class, t, sets)
+    if i.summary:
+        allowed = SUMMARY_DESIGNS[analysis_class]
+        if content.get("experimentalDesign", allowed[0]) not in allowed:
+            raise ValueError("this test needs the individual values, and the table holds each group's mean, "
+                             "SD or SEM, and N only (an unpaired t test or an ordinary one-way ANOVA can be "
+                             "computed from those)")
     if analysis_class == "FREQUENCY_DISTRIBUTION" and t.kind == "xy" and t.subcolumns_per_dataset > 1 and \
             t.data_format in REPLICATE_FORMATS:  # XY: Prism's automatic bin width from every replicate (E-kinds)
         idx = list(range(len(t.datasets))) if sets is None else list(sets)
         content = {**content, "_replicates": [[v for k in range(t.subcolumns_per_dataset) for v in t.values(j, k)]
                                               for j in idx]}
     out = engine.compute(analysis_class, content, i.columns, i.titles, i.row_titles, i.x_values)
+    if analysis_class == "ONE_WAY_ANOVA" and not as_stored:
+        _real_discoveries(out, content)
     if i.summary:
         return engine.from_summary(analysis_class, out, i.columns, i.titles, content)
     if analysis_class == "T_TESTS_AND_NONPARAMETRIC" and (t.kind in ("xy", "grouped") or (
@@ -365,7 +402,7 @@ def recompute(project: Project, a: Analysis) -> dict[str, Any]:
     if src is None:
         raise ValueError("the analysed data table was not found")
     content = a.parameters.get("content", a.parameters)
-    return run(a.analysis_class, content, *src)
+    return run(a.analysis_class, content, *src, as_stored=True)
 
 
 # ------------------------------------------------------------- comparison

@@ -129,8 +129,9 @@ def mann_whitney(a, b, sign: int) -> dict:
     equal = len(np.unique(g1)) == 1 or len(np.unique(g2)) == 1
     # the exact P is a count over C(n1+n2, n1) assignments: snap it to that
     # fraction so equal P values are bit-identical (Prism ranks by exact value)
-    total = math.comb(n1 + n2, n1)
-    p = float(Fraction(m["pValue"]["value"]).limit_denominator(total))
+    p = m["pValue"]["value"]
+    if isinstance(m["pValueExact"]["value"], float):  # not the approximate P of large samples
+        p = float(Fraction(p).limit_denominator(math.comb(n1 + n2, n1)))
     return {"key": "mannWhitneyTestModel", "test": "mannWhitneyTest", "status": "EQUAL_VALUES" if equal else "VALID",
             "p": p, "fields": {"U": m["U"], **ranks}}
 
@@ -145,7 +146,9 @@ def wilcoxon(a, b, sign: int) -> dict:
                 "fields": {"signedRanksSum": U, "positiveRanksSum": U, "negativeRanksSum": U, "n": len(d),
                            "tieCount": 0}}  # Prism reports 0 here
     m = T2.wilcoxon(list(x), list(y), swap=sign < 0)["wilcoxonTestModel"]["wilcoxonTest"]
-    p = float(Fraction(m["pValue"]["value"]).limit_denominator(2 ** int((d != 0).sum())))  # exact: count / 2^n
+    p = m["pValue"]["value"]
+    if isinstance(m["pValueExact"]["value"], float):  # exact: count / 2^n
+        p = float(Fraction(p).limit_denominator(2 ** int((d != 0).sum())))
     return {"key": "wilcoxonTestModel", "test": "wilcoxonTest", "status": "VALID", "p": p,
             "fields": {k: m[k] for k in ("signedRanksSum", "positiveRanksSum", "negativeRanksSum", "n", "tieCount")}}
 

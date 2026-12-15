@@ -12,6 +12,7 @@ import numpy as np
 from scipy import stats
 
 from .descriptive import describe
+from .two_sample import WILCOXON_EXACT_MAX, snap
 
 
 def _p(value: float, alpha: float) -> dict:
@@ -44,13 +45,20 @@ def t_test(x, mu: float, alpha: float = 0.05, level: float = 95.0) -> dict:
         "descriptiveStatistics": desc}
 
 
-def _signed_rank_exact(ranks2: np.ndarray, observed2: int) -> float:
+def _signed_rank_exact(ranks2: np.ndarray, observed2: int) -> float | None:
+    """Exact two-tailed P of the positive-rank sum (doubled mid-ranks), built
+    as probabilities so 2^n never overflows; None when there are too many
+    values for it (two_sample.EXACT_MAX_WORK)."""
+    from .two_sample import EXACT_MAX_WORK
+
     total = int(ranks2.sum())
+    if (total + 1) * len(ranks2) > EXACT_MAX_WORK:
+        return None
     dist = np.zeros(total + 1)
     dist[0] = 1.0
-    for r in ranks2.astype(int):
-        nd = dist.copy()
-        nd[r:] += dist[: total + 1 - r]
+    for r in ranks2.astype(np.int64).tolist():
+        nd = dist * 0.5
+        nd[r:] += dist[: total + 1 - r] * 0.5
         dist = nd
     dist /= dist.sum()
     e = total / 2
@@ -64,7 +72,7 @@ def wilcoxon_signed_rank(x, mu: float, alpha: float = 0.05, pratt: bool = True) 
     drop the zero ranks; otherwise Wilcoxon's method (drop zeros first)."""
     x = _clean(x)
     n = len(x)
-    d = x - mu
+    d = snap(x - mu)  # equal differences tie (see two_sample.snap)
     zeros = int((d == 0).sum())
     desc_all = describe(list(x))
     desc = {k: desc_all[k] for k in ("n", "minimum", "firstQuartile", "median", "thirdQuartile", "maximum") if k in desc_all}
@@ -81,7 +89,9 @@ def wilcoxon_signed_rank(x, mu: float, alpha: float = 0.05, pratt: bool = True) 
     pos = float(rk[sk > 0].sum())
     neg = -float(rk[sk < 0].sum())
     r2 = np.rint(2 * rk).astype(int)
-    exact = _signed_rank_exact(r2, round(2 * pos)) if len(rk) else 1.0
+    exact = 1.0 if not len(rk) else None
+    if len(rk) and (n if pratt else len(rk)) <= WILCOXON_EXACT_MAX:  # the values ranked (see two_sample)
+        exact = _signed_rank_exact(r2, round(2 * pos))
     m = len(rk)
     var = (rk ** 2).sum() / 4  # variance of W+ given the (mid)ranks
     # normal approximation with continuity correction (as Prism)
@@ -101,7 +111,9 @@ def wilcoxon_signed_rank(x, mu: float, alpha: float = 0.05, pratt: bool = True) 
         "status": "VALID",
         "wilcoxonTest": {"status": "VALID", "zeroesStatus": "WITH_ZEROES" if zeros else "NO_ZEROES",
                          "signedRanksSum": pos + neg, "positiveRanksSum": pos, "negativeRanksSum": neg, "n": n,
-                         "tieCount": zeros, "pValue": _p(exact, alpha), "pValueExact": _p(exact, alpha),
+                         "tieCount": zeros, "pValue": _p(approx if exact is None else exact, alpha),
+                         "pValueExact": _p(exact, alpha) if exact is not None else
+                         {"value": "undefined", "level": alpha, "isSignificant": False, "state": "P_VALUE_EQUAL"},
                          "pValueApproximate": _p(approx, alpha)},
         "discrepancy": {"discrepancy": med - mu, "confidenceIntervalDiscrepancy": {
             "lower": lo - mu, "upper": hi - mu, "level": 100 * cover}}},

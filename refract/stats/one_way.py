@@ -195,10 +195,15 @@ def friedman_exact_p(x: np.ndarray) -> float:
     exchangeable, so rank-sum vectors are kept sorted (orbit totals)."""
     r2 = np.rint(2 * np.apply_along_axis(stats.rankdata, 1, x)).astype(np.int64)
     observed = int((r2.sum(axis=0) ** 2).sum())
-    k = x.shape[1]
-    dist: dict[tuple, int] = {tuple([0] * k): 1}
-    total = 1
-    for row in r2.tolist():
+    rows = r2.tolist()
+    # the first row: every arrangement gives the same sorted vector, so its arrangements are
+    # only counted (k! tuples need not be listed, which matters for one row of many columns)
+    first = math.factorial(len(rows[0]))
+    for c in np.unique(rows[0], return_counts=True)[1].tolist():
+        first //= math.factorial(c)
+    dist: dict[tuple, int] = {tuple(sorted(rows[0])): first}
+    total = first
+    for row in rows[1:]:
         arrs = set(itertools.permutations(row))
         total *= len(arrs)
         nxt: dict[tuple, int] = {}

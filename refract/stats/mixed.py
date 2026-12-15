@@ -221,7 +221,10 @@ def two_way_mixed(cells, design: str, alpha: float = 0.05, assume_sphericity: bo
                 subj.append({"REPEATED_MEASURES_BY_ROWS": (c, s), "REPEATED_MEASURES_BY_COLS": (r, s)}.get(design, (s,)))
     y, ri, ci = np.array(ys), np.array(ri), np.array(ci)
     n_obs = len(y)
-    missing = nr * nc * reps - n_obs
+    # values missing from the subjects that have any: a subject without a value (a group with fewer
+    # subjects than another) is absent, not missing
+    per_subject = {"REPEATED_MEASURES_BY_ROWS": nr, "REPEATED_MEASURES_BY_COLS": nc}.get(design, nr * nc)
+    missing = len(set(subj)) * per_subject - n_obs
     one = np.ones((n_obs, 1))
     xr, xc = _effect(ri, nr), _effect(ci, nc)
     x = np.hstack([one, xr, xc, np.einsum("ni,nj->nij", xr, xc).reshape(n_obs, -1)])

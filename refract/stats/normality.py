@@ -80,6 +80,9 @@ def _model(x: np.ndarray, which: dict, alpha: float, run: bool) -> dict:
             if len(x) < nmin:
                 out[name] = {"status": "TOO_FEW_POINTS"}
                 continue
+            if np.ptp(x) == 0:  # no spread: no test statistic
+                out[name] = {"status": "EQUAL_VALUES"}
+                continue
             t = fn(x, alpha)
             out[name] = t
             passed = passed and t["pValue"]["value"] >= alpha
@@ -95,13 +98,20 @@ def relative_likelihood(x: np.ndarray) -> dict:
     s2 = x.var(ddof=1)
     ln = np.log(x)
     sl2 = ln.var(ddof=1)
-    l_norm = float(math.exp(-n / 2 * math.log(2 * math.pi * s2) - n / 2))
-    l_log = float(math.exp(-n / 2 * math.log(2 * math.pi * sl2) - n / 2 - ln.sum()))
-    tot = l_norm + l_log
-    return {"status": "VALID", "likelihoodRatio": l_norm / l_log, "likelihoodRatioInverse": l_log / l_norm,
-            "likelihoodNormal": l_norm, "likelihoodLognormal": l_log, "probabilityNormal": l_norm / tot,
-            "probabilityLognormal": l_log / tot,
-            "preferredDistribution": "PREFERRED_DISTRIBUTION_NORMAL" if l_norm >= l_log else "PREFERRED_DISTRIBUTION_LOGNORMAL"}
+    if n < 2 or s2 <= 0 or sl2 <= 0:
+        return {"status": "EQUAL_VALUES" if n >= 2 else "TOO_FEW_POINTS"}
+    # in logarithms: the likelihoods themselves leave the range of a float with a few hundred values
+    a = -n / 2 * math.log(2 * math.pi * s2) - n / 2
+    b = -n / 2 * math.log(2 * math.pi * sl2) - n / 2 - float(ln.sum())
+
+    def ex(v: float):
+        return math.exp(v) if v < 709 else "+inf"
+
+    return {"status": "VALID", "likelihoodRatio": ex(a - b), "likelihoodRatioInverse": ex(b - a),
+            "likelihoodNormal": ex(a), "likelihoodLognormal": ex(b),
+            "probabilityNormal": 1 / (1 + math.exp(b - a)) if b - a < 709 else 0.0,
+            "probabilityLognormal": 1 / (1 + math.exp(a - b)) if a - b < 709 else 0.0,
+            "preferredDistribution": "PREFERRED_DISTRIBUTION_NORMAL" if a >= b else "PREFERRED_DISTRIBUTION_LOGNORMAL"}
 
 
 def normality(params: dict, columns: list, titles: list[str]) -> dict:

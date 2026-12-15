@@ -27,13 +27,29 @@ def _pairs(x, y):
 def pearson(x, y, level: float = 95.0, alpha: float = 0.05) -> dict:
     a, b = _pairs(x, y)
     n = len(a)
-    r = float(np.corrcoef(a, b)[0, 1])
-    t = r * math.sqrt((n - 2) / (1 - r * r))
-    p = 2 * stats.t.sf(abs(t), n - 2)
-    z = math.atanh(r)
-    zc = stats.norm.ppf(1 - (1 - level / 100) / 2) / math.sqrt(n - 3)
-    return {"status": "VALID", "n": float(n), "r": r, "r2": r * r,
-            "rCI": {"lower": math.tanh(z - zc), "upper": math.tanh(z + zc), "level": level}, "pValue": _p(p, alpha)}
+    _enough(n, a, b)
+    r = max(-1.0, min(1.0, float(np.corrcoef(a, b)[0, 1])))
+    if abs(r) < 1:
+        p = 2 * stats.t.sf(abs(r * math.sqrt((n - 2) / (1 - r * r))), n - 2)
+    else:  # every point on one line
+        p = 0.0
+    if n > 3 and abs(r) < 1:
+        z = math.atanh(r)
+        zc = stats.norm.ppf(1 - (1 - level / 100) / 2) / math.sqrt(n - 3)
+        ci = {"lower": math.tanh(z - zc), "upper": math.tanh(z + zc), "level": level}
+    elif n > 3:
+        ci = {"lower": r, "upper": r, "level": level}
+    else:  # Fisher's z has no variance with three points
+        ci = {"lower": "undefined", "upper": "undefined", "level": level}
+    return {"status": "VALID", "n": float(n), "r": r, "r2": r * r, "rCI": ci, "pValue": _p(p, alpha)}
+
+
+def _enough(n: int, a: np.ndarray, b: np.ndarray) -> None:
+    """A correlation needs three pairs and values that vary in both columns."""
+    if n < 3:
+        raise ValueError("correlation needs at least three XY pairs")
+    if np.ptp(a) == 0 or np.ptp(b) == 0:
+        raise ValueError("correlation is undefined: every value of one data set is the same")
 
 
 def _snap(v: np.ndarray) -> np.ndarray:
@@ -47,16 +63,21 @@ def spearman(x, y, level: float = 95.0, alpha: float = 0.05) -> dict:
     n = len(a)
     # Prism ranks values equal to ~12 significant digits as ties (averaged
     # replicates such as 7.3 vs 7.300000000000001; verified)
+    _enough(n, a, b)
     ra, rb = stats.rankdata(_snap(a)), stats.rankdata(_snap(b))
-    r = float(np.corrcoef(ra, rb)[0, 1])
+    r = max(-1.0, min(1.0, float(np.corrcoef(ra, rb)[0, 1])))
     t = r * math.sqrt((n - 2) / (1 - r * r)) if abs(r) < 1 else math.inf
     approx = float(2 * stats.t.sf(abs(t), n - 2))
     z = math.atanh(r) if abs(r) < 1 else math.copysign(math.inf, r)
     # Fieller, Hartley & Pearson (1957): Var(atanh r_s) = 1.06 / (n - 3), as Prism
-    zc = stats.norm.ppf(1 - (1 - level / 100) / 2) * math.sqrt(1.06 / (n - 3))
     # no interval for small n (Prism: undefined at n <= 10, defined from n = 11; verified)
-    ci = ({"lower": math.tanh(z - zc), "upper": math.tanh(z + zc), "level": level} if n >= SPEARMAN_CI_MIN_N else
-          {"lower": "undefined", "upper": "undefined", "level": level})
+    if abs(r) == 1 and n > 3:  # a perfect order: the interval is the point (verified at n = 4)
+        ci = {"lower": r, "upper": r, "level": level}
+    elif n >= SPEARMAN_CI_MIN_N:
+        zc = stats.norm.ppf(1 - (1 - level / 100) / 2) * math.sqrt(1.06 / (n - 3))
+        ci = {"lower": math.tanh(z - zc), "upper": math.tanh(z + zc), "level": level}
+    else:
+        ci = {"lower": "undefined", "upper": "undefined", "level": level}
     out = {"status": "VALID", "n": float(n), "r": r, "rCI": ci}
     exact = None
     if n <= 17:  # exact permutation P (two-sided), as the batch-1 pairing test
@@ -94,8 +115,16 @@ def correlation(params: dict, x, ys: list, titles: list[str]) -> dict:
     alpha = 1 - level / 100
     fn = pearson if design == "PARAMETRIC" else spearman
     key = "pearsonTestModel" if design == "PARAMETRIC" else "spearmanTestModel"
-    inner = {f"col{i}": {"id": {"col": {"title": titles[i], "idx": i}}, "value": fn(x, y, level, alpha)} for i, y in enumerate(ys)}
-    return {"status": {"error": "VALID", "warning": []},
+    inner, warning = {}, []
+    for i, y in enumerate(ys):
+        n = len(_pairs(x, y)[0])
+        if n < 3:  # this data set only, with a warning for the analysis (verified with two pairs)
+            value = {"status": "TOO_FEW_POINTS", "n": float(n)}
+            warning = ["INVALID_INDIVIDUAL_CORRELATIONS"]
+        else:
+            value = fn(x, y, level, alpha)
+        inner[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}}, "value": value}
+    return {"status": {"error": "VALID", "warning": warning},
             key: {"x": {"id": {"col": {"idx": -1}}, "value": inner}}}
 
 
@@ -211,6 +240,9 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
         xa, ya, skipped = _points(x, subs, avg)
         pts.append((xa, ya))
         n = len(xa)
+        if n < (1 if fixed else 2) or float(((xa - (x0 if fixed else xa.mean())) ** 2).sum()) == 0:
+            raise ValueError(f"linear regression of {titles[i]!r} needs points at two different X values"
+                             if not fixed else f"linear regression of {titles[i]!r} needs a point away from the fixed X")
         xb, yb = xa.mean(), ya.mean()
         if fixed:  # line through (x0, y0): one free parameter
             sxx = float(((xa - x0) ** 2).sum())
@@ -226,6 +258,11 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
             m, c0 = xb, 1 / n
         res = ya - (icpt + slope * xa)
         ss = float(res @ res)
+        if df < 1 or ss <= 1e-24 * max(float((ya ** 2).sum()), 1e-300):
+            # no scatter about the line (or as many parameters as points): the line, without SE, interval or test
+            models[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}},
+                                 "value": _perfect_line(slope, icpt, df, fixed, n, skipped, avg, len(subs), level)}
+            continue
         syx = math.sqrt(ss / df)
         se_s = syx / math.sqrt(sxx)
         se_i = syx * math.sqrt(c0 + m * m / sxx)
@@ -264,6 +301,22 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
     if calc.get("modelComparisonTest") and len(pts) > 1 and not fixed:
         out["modelComparisonTests"] = compare_lines(pts)
     return out
+
+
+def _perfect_line(slope, icpt, df, fixed, n, skipped, avg, n_subs, level) -> dict:
+    """The result for points that lie exactly on the line: estimates only
+    (as a nonlinear fit's PERFECT_FIT)."""
+    u = "undefined"
+    none = {"lower": u, "upper": u, "level": level}
+    parameters = {"Slope": {"estimate": slope, "se": u, "ci": dict(none), "significanceTest": {"status": "INVALID"}},
+                  "Y-intercept": {"estimate": icpt, "se": u, "ci": dict(none)},
+                  "X-intercept": {"estimate": -icpt / slope if slope else u, "se": u, "ci": dict(none)}}
+    return {"model": {"status": "PERFECT_FIT",
+                      "equation": f"Y = {slope:.4g}*X {'-' if icpt < 0 else '+'} {abs(icpt):.4g}",
+                      "parameters": parameters,
+                      "goodnessOfFit": {"df": float(df), "lfv": 0.0, "r2": u if fixed else 1.0, "syx": 0.0 if df >= 1 else u}},
+            "dataSummary": {"xValues": float(n + skipped), "yReplicates": 1.0 if avg else float(n_subs),
+                            "pointsAnalyzed": float(n), "pointsSkipped": float(skipped)}}
 
 
 def _ci_text(ci: dict) -> str:
@@ -313,7 +366,12 @@ def correlation_matrix(params: dict, ys: list, titles: list[str]) -> dict:
                 if spear:
                     v["pValueExact"], v["pValueApproximate"] = dict(p0), dict(p0)
             else:
-                v = fn(ys[i], ys[j], level, alpha)
+                try:
+                    v = fn(ys[i], ys[j], level, alpha)
+                except ValueError:  # too few pairs, or a constant variable: this pair only
+                    u = {"value": "undefined", "level": alpha, "isSignificant": False, "state": "P_VALUE_EQUAL"}
+                    v = {"status": "INVALID", "n": float(len(_pairs(ys[i], ys[j])[0])), "r": "undefined",
+                         "rCI": {"lower": "undefined", "upper": "undefined", "level": level}, "pValue": u}
                 if one_tail:
                     for key in ("pValue", "pValueExact", "pValueApproximate"):
                         if isinstance(v.get(key, {}).get("value"), float):
@@ -331,8 +389,11 @@ def correlation_matrix(params: dict, ys: list, titles: list[str]) -> dict:
         return {"columns": list(names), "row_titles": list(names),
                 "rows": [[cell(i, j) for j in range(k)] for i in range(k)]}
 
-    tables = {"Spearman r" if spear else "Pearson r": matrix(lambda i, j: res[i][j]["r"]),
-              "P values": matrix(lambda i, j: None if i == j else res[i][j]["pValue"]["value"])}
+    def num(v):
+        return v if isinstance(v, (int, float)) else None
+
+    tables = {"Spearman r" if spear else "Pearson r": matrix(lambda i, j: num(res[i][j]["r"])),
+              "P values": matrix(lambda i, j: None if i == j else num(res[i][j]["pValue"]["value"]))}
     if spear:
         tables["P value type"] = matrix(lambda i, j: "" if i == j else (
             "Exact" if isinstance(res[i][j].get("pValueExact", {}).get("value"), float) else "Approximate"))

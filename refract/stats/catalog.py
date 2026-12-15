@@ -579,7 +579,7 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         mc["type"] = v["correction"]
         if v["correction"] == "FDR":
             mc.setdefault("fdr", {})["test"] = "BENJAMINI_KRIEGER_YEKUTIELI"
-            mc["fdr"].setdefault("options", {})["discoveryLevel"] = 0.01
+            mc["fdr"].setdefault("options", {})["discoveryLevel"] = 1.0  # Q, stored in percent (Prism's default 1 %)
         elif v["correction"] == "STATISTICAL":
             mc.setdefault("statistical", {})["test"] = "HOLM_SIDAK"
     elif k in ("correlation", "corr_matrix", "mv_corr"):

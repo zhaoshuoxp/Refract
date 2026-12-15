@@ -8,7 +8,9 @@ tools/anova_parity.py).
 
 from __future__ import annotations
 
+import copy
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -107,7 +109,73 @@ def _letters(columns, tests: dict, titles: list[str]) -> dict:
             "samples": {f"col{i}": {"id": _col_id(i, titles), "value": s} for i, s in enumerate(letters)}}
 
 
+def _plain_least_squares(opts, what: str, key: str = "fittingMethod", known=("LS", "ROBUST")) -> None:
+    """Refuse the fitting options that are not computed (weighting, Poisson regression): fitting
+    them as ordinary least squares would give numbers that look right and are not."""
+    opts = opts or {}
+    kind = opts.get(key, "LS")
+    if kind not in known:
+        raise NotImplementedError(f"{what} with the {kind} fitting method")
+    weighting = (opts.get("weighting") or {}).get("type", "NO_WEIGHTING")
+    if weighting != "NO_WEIGHTING":
+        raise NotImplementedError(f"{what} with weighting ({weighting})")
+
+
+def _is_value(v) -> bool:
+    return v is not None and bool(np.isfinite(v))
+
+
+def _renumber(o, key: str, kept: list[int]):
+    """A result computed on the kept levels of a factor, with its ids ({key: {"idx": ...}}) and
+    its "<key><n>" keys numbered as in the whole table again."""
+    if isinstance(o, list):
+        return [_renumber(v, key, kept) for v in o]
+    if not isinstance(o, dict):
+        return o
+    out = {}
+    for k, v in o.items():
+        m = re.fullmatch(key + r"(\d+)", k)
+        if m and int(m.group(1)) < len(kept):
+            k = f"{key}{kept[int(m.group(1))]}"
+        if k == key and isinstance(v, dict) and isinstance(v.get("idx"), int) and 0 <= v["idx"] < len(kept):
+            v = {**v, "idx": kept[v["idx"]]}
+        out[k] = _renumber(v, key, kept)
+    return out
+
+
+def _kept_ref(ref, key: str, kept: list[int], what: str) -> None:
+    """Point a stored {key: {"idx": ...}} reference at the level's place among the kept ones."""
+    r = ref.get(key) if isinstance(ref, dict) else None
+    if isinstance(r, dict) and isinstance(r.get("idx"), int) and r["idx"] >= 0:
+        if r["idx"] not in kept:
+            raise ValueError(f"the {what} chosen as the control has no values")
+        r["idx"] = kept.index(r["idx"])
+
+
 def one_way(params: dict[str, Any], columns: list[list[float | None]], titles: list[str]) -> dict[str, Any]:
+    """One-way ANOVA and its relatives. A data set without any value is not a group: it is left
+    out, and the results keep the other data sets' own indices."""
+    kept = [i for i, c in enumerate(columns) if any(_is_value(v) for v in c)]
+    if len(kept) == len(columns):
+        return _one_way(params, columns, titles)
+    params = copy.deepcopy(params)
+    pd_ = ((params.get("postTests") or {}).get("pairwiseTests") or {}).get("pairwiseDesign") or {}
+    if pd_.get("type", "ALL_VS_ALL") == "CONTROL_VS_ALL":
+        _kept_ref(pd_.get("controlID"), "col", kept, "data set")
+    else:  # not used: any kept data set
+        (pd_.get("controlID") or {}).get("col", {}).pop("idx", None)
+    pairs = []
+    for pr in pd_.get("selectedPairIDList") or []:
+        ids = [(q.get("col") or {}).get("idx") for q in pr] if isinstance(pr, list) and len(pr) == 2 else []
+        if len(ids) == 2 and all(i in kept for i in ids):
+            pairs.append([{**q, "col": {**q["col"], "idx": kept.index(q["col"]["idx"])}} for q in pr])
+    if "selectedPairIDList" in pd_:
+        pd_["selectedPairIDList"] = pairs
+    out = _one_way(params, [columns[i] for i in kept], [titles[i] for i in kept])
+    return _renumber(out, "col", kept)
+
+
+def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: list[str]) -> dict[str, Any]:
     design = params.get("experimentalDesign", "ORDINARY_ANOVA")
     if design not in _ONE_WAY:
         raise NotImplementedError(f"one-way design {design}")
@@ -201,7 +269,61 @@ _TWO_WAY = {"ORDINARY_ANOVA": None, "REPEATED_MEASURES_BY_ROWS": TW.rm_by_rows,
 
 def two_way(params: dict[str, Any], columns: list[list[list[float | None]]], titles: list[str],
             row_titles: list[str] | None = None) -> dict[str, Any]:
-    """columns[c][s][r]: data set c, replicate subcolumn s, row r (Prism's grouped table)."""
+    """columns[c][s][r]: data set c, replicate subcolumn s, row r (Prism's grouped table). A row or
+    a data set without any value is not a level of its factor: it is left out, and the results
+    keep the other rows' and data sets' own indices."""
+    nr = max((len(sc) for col in columns for sc in col), default=0)
+    rows = [r for r in range(nr) if any(r < len(sc) and _is_value(sc[r]) for col in columns for sc in col)]
+    cols = [c for c, col in enumerate(columns) if any(_is_value(v) for sc in col for v in sc)]
+    if len(rows) == nr and len(cols) == len(columns):
+        return _two_way(params, columns, titles, row_titles)
+    params = copy.deepcopy(params)
+    pw = (params.get("postTests") or {}).get("pairwiseTests") or {}
+    pd_ = pw.get("pairwiseDesign") or {}
+    cid = pd_.get("controlID")
+    if pd_.get("type", "ALL_VS_ALL") == "CONTROL_VS_ALL" and isinstance(cid, dict):
+        md = pw.get("meansDesignType", "NO_TESTS")
+        simple = TW.SIMPLE.get(md)
+        if md in ("COMPARE_COLUMNS", "COMPARE_CELLS") or (simple and not simple[0]):
+            _kept_ref(cid, "col", cols, "data set")
+        if md in ("COMPARE_ROWS", "COMPARE_CELLS") or (simple and simple[0]):
+            _kept_ref(cid, "row", rows, "row")
+    for key in ("col", "row"):  # a reference the comparisons do not use: any kept level
+        r = (cid or {}).get(key) if isinstance(cid, dict) else None
+        if isinstance(r, dict) and isinstance(r.get("idx"), int) and r["idx"] >= len(cols if key == "col" else rows):
+            r["idx"] = 0
+    row_titles = row_titles or [f"Row {r + 1}" for r in range(nr)]
+    out = _two_way(params, [[[sc[r] if r < len(sc) else None for r in rows] for sc in columns[c]] for c in cols],
+                   [titles[c] for c in cols], [row_titles[r] for r in rows])
+    return _renumber(_renumber(out, "row", rows), "col", cols)
+
+
+def _present_subjects(cells: list, design: str) -> list:
+    """cells[row][col][subcolumn] without the subjects that have no value at all. A group with
+    fewer subjects than another is not a group with missing values: Prism fits the repeated-measures
+    ANOVA to such a table, and the mixed model only when a subject lacks some of its values
+    (verified: unequal groups give repeatedMeasuresGlmAnovaModel without a warning)."""
+    def value(v) -> bool:
+        return v is not None and bool(np.isfinite(v))
+
+    nr, nc = len(cells), len(cells[0])
+    reps = max(len(cell) for row in cells for cell in row)
+
+    def at(r, c, s):
+        return cells[r][c][s] if s < len(cells[r][c]) else None
+
+    if design == "REPEATED_MEASURES_BY_ROWS":  # a subject: one subcolumn of a data set, down the rows
+        keep = [[s for s in range(reps) if any(value(at(r, c, s)) for r in range(nr))] for c in range(nc)]
+        return [[[at(r, c, s) for s in keep[c]] for c in range(nc)] for r in range(nr)]
+    if design == "REPEATED_MEASURES_BY_COLS":  # one subcolumn of a row, across the data sets
+        keep = [[s for s in range(reps) if any(value(at(r, c, s)) for c in range(nc))] for r in range(nr)]
+        return [[[at(r, c, s) for s in keep[r]] for c in range(nc)] for r in range(nr)]
+    both = [s for s in range(reps) if any(value(at(r, c, s)) for r in range(nr) for c in range(nc))]
+    return [[[at(r, c, s) for s in both] for c in range(nc)] for r in range(nr)]
+
+
+def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], titles: list[str],
+             row_titles: list[str] | None = None) -> dict[str, Any]:
     design = params.get("experimentalDesign", "ORDINARY_ANOVA")
     if design not in _TWO_WAY:
         raise NotImplementedError(f"two-way design {design}")
@@ -212,6 +334,8 @@ def two_way(params: dict[str, Any], columns: list[list[list[float | None]]], tit
     sph = rm.get("assumeSphericity", False)
     mixed_warn: Any = None
     mixed_fit = None
+    if design != "ORDINARY_ANOVA":
+        cells = _present_subjects(cells, design)
     if design == "ORDINARY_ANOVA":
         model = TW.ordinary(cells, interaction=params.get("options", {}).get("includeInteractionTerm", True),
                             row_titles=row_titles, col_titles=titles)
@@ -457,10 +581,12 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
         from . import interpolation as IP
 
         fmt = "y_replicates" if any(len(c) > 1 for c in columns) else "y_single"
+        _plain_least_squares(params.get("method"), "interpolation")
         return IP.interpolate(params, x_values or [], columns, titles, fmt)
     if analysis_class == "NONLINEAR_REGRESSION":  # columns: [subcolumn][row] per data set
         eq = params["model"]["equation"]
         fmt = "y_replicates" if any(len(c) > 1 for c in columns) else "y_single"
+        _plain_least_squares(params.get("method"), "nonlinear regression")
         if (params.get("modelComparison") or {}).get("type", "NO_COMPARISON") != "NO_COMPARISON" or \
                 NLG._shared(params["model"].get("constraints")):
             return NLG.analysis(params, x_values or [], columns, titles, fmt)
@@ -498,6 +624,7 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
     if analysis_class == "MULTI_FACTOR_ANOVA":  # columns: the multiple-variables table, one list per variable
         return NWY.from_params(params, columns, titles)
     if analysis_class == "MULTIPLE_LINEAR_REGRESSION":  # columns: the multiple-variables table
+        _plain_least_squares(params.get("model"), "multiple regression", key="regressionType", known=("LS",))
         return MR.multiple_linear(params, columns, titles)
     if analysis_class == "MULTIPLE_LOGISTIC_REGRESSION":
         return MR.multiple_logistic(params, columns, titles)

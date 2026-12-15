@@ -14,34 +14,104 @@ import math
 import numpy as np
 from scipy import stats
 
+# Prism computes the exact Mann-Whitney P when the smaller sample has at most
+# 100 values, and the approximate one otherwise (GraphPad Statistics Guide,
+# "How the Mann-Whitney test works"; verified: exact for 100 and 400 values
+# and for 100 and 1000, approximate for 101 and 101).
+MW_EXACT_MAX_SMALLER = 100
+# Prism computes the exact Wilcoxon P when at most 200 differences are ranked,
+# and the approximate one beyond (verified: exact at 200 pairs and at 205 pairs
+# of which 6 are equal, approximate at 201; the one-sample test, which ranks
+# the zeros too, is approximate at 204 values of which 5 equal the hypothesis).
+WILCOXON_EXACT_MAX = 200
+# The exact distributions below are dynamic programmes over the possible rank
+# sums. Beyond this much work (array cells, and cells x values) the exact
+# Mann-Whitney P of samples with ties is not computed and the approximate P is
+# reported (Prism computes it, slowly; without ties it is always computed here).
+EXACT_MAX_CELLS = 3.2e7
+EXACT_MAX_WORK = 1e10
 
-def _exact_rank_sum_p(ranks: np.ndarray, n1: int, observed: float) -> float:
+
+def snap(v: np.ndarray) -> np.ndarray:
+    """Values to 12 significant digits: what was computed from entered decimal numbers, without
+    the last-bit noise of binary arithmetic (0.3 - 0.1 and 0.5 - 0.3 are the same difference)."""
+    return np.array([float(f"{t:.12g}") for t in np.asarray(v, float)])
+
+
+def _undefined(alpha: float) -> dict:
+    return {"value": "undefined", "level": alpha, "isSignificant": False, "state": "P_VALUE_EQUAL"}
+
+
+def _untied_rank_sum_lower(m: int, n: int, u: int) -> float:
+    """P(U <= u) of the Mann-Whitney U of a sample of m among m + n values without ties, from the
+    generating function of its distribution, prod_{i=1..m} (1 - q^(n+i)) / (1 - q^i) (Harding's
+    algorithm), kept as probabilities and only as far as u. A coefficient depends on the lower ones
+    alone, so the lower tail is exact to rounding however large the samples are."""
+    f = np.zeros(u + 1)
+    f[0] = 1.0
+    for i in range(1, m + 1):
+        s = n + i
+        if s <= u:
+            f[s:] -= f[:-s].copy()
+        pad = (-len(f)) % i
+        f = np.cumsum(np.concatenate([f, np.zeros(pad)]).reshape(-1, i), axis=0).ravel()[: u + 1]
+        f *= i / s  # C(n + i, i) arrangements so far: the coefficients stay probabilities
+    return float(min(1.0, f.sum()))
+
+
+def _exact_rank_sum_p(ranks: np.ndarray, n1: int, observed: float) -> float | None:
     """Exact two-tailed P for the rank sum of a group of n1 among all values,
-    conditional on the (possibly tied, mid-)ranks: dynamic programming over
-    subsets, on doubled ranks so mid-ranks stay integral. Matches Prism's
-    exact Mann-Whitney P with and without ties."""
-    r2 = np.rint(np.asarray(ranks) * 2).astype(int)
-    total = int(r2.sum())
+    conditional on the (possibly tied, mid-)ranks. Matches Prism's exact
+    Mann-Whitney P with and without ties; Prism computes it when the smaller
+    sample has at most 100 values (MW_EXACT_MAX_SMALLER; verified: exact for
+    100 and 400 values, approximate for 101 and 101). Without ties: the
+    distribution of U in closed form, for any size of the larger sample. With
+    ties: dynamic programming over subsets, on doubled ranks so mid-ranks stay
+    integral; None when the samples are too large for that (EXACT_MAX_WORK)."""
+    r2 = np.rint(np.asarray(ranks) * 2).astype(np.int64)
+    n = len(r2)
+    w = round(observed * 2)
+    if n1 > n - n1:  # count over the smaller group: its rank sum is the rest, and the two tails swap
+        n1, w = n - n1, int(r2.sum()) - w
+    if n1 > MW_EXACT_MAX_SMALLER:
+        return None
+    if n1 and len(np.unique(r2)) == n:  # no ties: ranks 1..n
+        u = w // 2 - n1 * (n1 + 1) // 2
+        return float(min(1.0, 2 * _untied_rank_sum_lower(n1, n - n1, min(u, n1 * (n - n1) - u))))
+    base = int(r2.min()) if n else 0  # sums counted from the smallest rank: a shorter array
+    v = np.sort(r2 - base)
+    w -= n1 * base
+    total = int(v[n - n1:].sum()) if n1 else 0  # the largest sum n1 values can reach
+    cells = (n1 + 1) * (total + 1)
+    if cells > EXACT_MAX_CELLS or cells * n > EXACT_MAX_WORK:
+        return None
     dp = np.zeros((n1 + 1, total + 1))
     dp[0, 0] = 1.0
-    for v in r2:
-        dp[1:, v:] = dp[1:, v:] + dp[:-1, : total + 1 - v]
+    for x in v.tolist():
+        dp[1:, x:] = dp[1:, x:] + dp[:-1, : total + 1 - x]
     dist = dp[n1] / dp[n1].sum()
-    w = round(observed * 2)
-    lo, hi = dist[: w + 1].sum(), dist[w:].sum()
-    return float(min(1.0, 2 * min(lo, hi)))
+    # two-tailed as Prism: every rank sum at least as far from its expected value as the one observed
+    # (with ties the distribution is not symmetric, so this is not twice the smaller tail; verified
+    # with 100 and 400 values and one tie)
+    mean = n1 * float(v.sum()) / n
+    k = np.arange(total + 1)
+    return float(min(1.0, dist[np.abs(k - mean) >= abs(w - mean) * (1 - 1e-12)].sum()))
 
 
-def _exact_signed_rank_p(abs_ranks: np.ndarray, observed_pos: float) -> float:
+def _exact_signed_rank_p(abs_ranks: np.ndarray, observed_pos: float) -> float | None:
     """Exact two-tailed P for the Wilcoxon positive-rank sum over all 2^n sign
-    assignments, conditional on tied mid-ranks (doubled to integers)."""
-    r2 = np.rint(np.asarray(abs_ranks) * 2).astype(int)
+    assignments, conditional on tied mid-ranks (doubled to integers). The
+    distribution is built as probabilities (each sign halves), so 2^n never
+    overflows. None when there are too many pairs (EXACT_MAX_WORK)."""
+    r2 = np.rint(np.asarray(abs_ranks) * 2).astype(np.int64)
     total = int(r2.sum())
+    if (total + 1) * len(r2) > EXACT_MAX_WORK:
+        return None
     dist = np.zeros(total + 1)
     dist[0] = 1.0
-    for v in r2:
-        nxt = dist.copy()
-        nxt[v:] += dist[: total + 1 - v]
+    for v in r2.tolist():
+        nxt = dist * 0.5
+        nxt[v:] += dist[: total + 1 - v] * 0.5
         dist = nxt
     dist /= dist.sum()
     w = round(observed_pos * 2)
@@ -49,40 +119,49 @@ def _exact_signed_rank_p(abs_ranks: np.ndarray, observed_pos: float) -> float:
     return float(min(1.0, 2 * min(lo, hi)))
 
 
-_SPEARMAN_CACHE: dict[tuple, np.ndarray] = {}
+_SPEARMAN_CACHE: dict[tuple, tuple[np.ndarray, float]] = {}
 
 
-def _spearman_exact_distribution(rx: np.ndarray, ry: np.ndarray) -> tuple[np.ndarray, int]:
-    """Distribution of S = sum (rx_i - ry_pi(i))^2 over all n! pairings
-    (mid-ranks doubled so S*4 is integral). Dynamic programming over the set
-    of y-ranks already used. Exact for n <= 17 in about a second, matching
-    Prism to machine precision (oracle, n = 9..17)."""
-    x2 = np.rint(np.asarray(rx) * 2).astype(int)
-    y2 = np.rint(np.asarray(ry) * 2).astype(int)
-    key = (tuple(x2), tuple(sorted(y2)))
+def _spearman_exact_distribution(rx: np.ndarray, ry: np.ndarray) -> tuple[np.ndarray, float]:
+    """Distribution of S = sum (rx_i - ry_pi(i))^2 over all n! pairings, and
+    the factor that turns S into an index of it (mid-ranks are doubled so
+    S*4 is integral, then divided by the common divisor of the possible
+    terms: 4 without ties). Dynamic programming over the set of y-ranks
+    already used; the rows with the smallest possible terms go first, which
+    keeps the arrays of the many middle subsets short. Exact for n <= 17 in
+    about a second, matching Prism to machine precision (oracle, n = 9..17)."""
+    x2 = np.rint(np.asarray(rx) * 2).astype(np.int64)
+    y2 = np.rint(np.asarray(ry) * 2).astype(np.int64)
+    key = (tuple(x2.tolist()), tuple(sorted(y2.tolist())))
     if key in _SPEARMAN_CACHE:
-        return _SPEARMAN_CACHE[key], 4
+        return _SPEARMAN_CACHE[key]
     n = len(x2)
-    smax = int(sum(max((xi - yj) ** 2 for yj in y2) for xi in x2))
-    layer = {0: np.zeros(smax + 1)}
-    layer[0][0] = 1.0
+    cost = (x2[:, None] - y2[None, :]) ** 2
+    g = int(np.gcd.reduce(cost.ravel())) or 1
+    cost = cost // g
+    cost = cost[np.argsort(cost.max(axis=1), kind="stable")]
+    # one array per layer (a row per subset of used y-ranks), so a finished
+    # layer's memory goes back at once; counts are at most (rows done)!, which
+    # fits 32 bits through 12 rows: the widest layers take half the memory
+    masks, cur = [0], np.ones((1, 1), dtype=np.uint32)
     for i in range(n):
-        nxt: dict[int, np.ndarray] = {}
-        for mask, arr in layer.items():
+        row = cost[i].tolist()
+        width = cur.shape[1]
+        nxt = np.zeros((math.comb(n, i + 1), width + max(row)), dtype=np.uint32 if i + 1 <= 12 else np.float64)
+        index: dict[int, int] = {}
+        for k, mask in enumerate(masks):
+            arr = cur[k]
             for j in range(n):
                 if mask >> j & 1:
                     continue
-                c = int((x2[i] - y2[j]) ** 2)
-                m2 = mask | (1 << j)
-                tgt = nxt.get(m2)
-                if tgt is None:
-                    tgt = nxt[m2] = np.zeros(smax + 1)
-                tgt[c:] += arr[: smax + 1 - c]
-        layer = nxt
-    dist = next(iter(layer.values()))
+                t = index.setdefault(mask | (1 << j), len(index))
+                nxt[t, row[j]: row[j] + width] += arr
+        del arr  # the last view of the finished layer
+        masks, cur = list(index), nxt
+    dist = cur[0].astype(float)
     dist = dist / dist.sum()
-    _SPEARMAN_CACHE[key] = dist
-    return dist, 4
+    _SPEARMAN_CACHE[key] = (dist, 4 / g)
+    return dist, 4 / g
 
 
 def spearman_pairing(a: np.ndarray, b: np.ndarray, alpha: float) -> dict:
@@ -168,7 +247,11 @@ def _two_tailed_t(t: float, df: float) -> float:
 
 
 def _variance_f(a: np.ndarray, b: np.ndarray, alpha: float) -> dict:
+    if len(a) < 2 or len(b) < 2:
+        return {"status": "TOO_FEW_POINTS"}
     va, vb = a.var(ddof=1), b.var(ddof=1)
+    if va == 0 or vb == 0:  # no ratio of variances
+        return {"status": "INVALID"}
     if va >= vb:
         f, d1, d2 = va / vb, len(a) - 1, len(b) - 1
     else:
@@ -184,9 +267,16 @@ def _sign(swap: bool) -> int:
 def unpaired_t(a, b, swap=True, alpha=0.05, level=95.0, welch=False) -> dict:
     a, b = _clean(a), _clean(b)
     n1, n2 = len(a), len(b)
+    key = "welchTTest" if welch else "unpairedTTest"
+    # what cannot be tested is a status of the test, as in Prism (verified: one value against three
+    # is a valid unpaired test and TOO_FEW_POINTS for Welch; no variation in either group is SD_ZERO)
+    if min(n1, n2) < (2 if welch else 1) or n1 + n2 < 3:
+        return _no_test(key, "TOO_FEW_POINTS")
     m1, m2 = float(a.mean()), float(b.mean())
     diff = (m2 - m1) * _sign(swap)
-    v1, v2 = a.var(ddof=1), b.var(ddof=1)
+    v1, v2 = (float(g.var(ddof=1)) if len(g) > 1 else 0.0 for g in (a, b))  # one value adds no variance
+    if v1 == 0 and v2 == 0:
+        return _no_test(key, "SD_ZERO")
     if welch:
         se = math.sqrt(v1 / n1 + v2 / n2)
         df = (v1 / n1 + v2 / n2) ** 2 / ((v1 / n1) ** 2 / (n1 - 1) + (v2 / n2) ** 2 / (n2 - 1))
@@ -196,7 +286,6 @@ def unpaired_t(a, b, swap=True, alpha=0.05, level=95.0, welch=False) -> dict:
         se = math.sqrt(sp2 * (1 / n1 + 1 / n2))
     t = diff / se
     test = {"status": "VALID", "t": abs(t), "df": float(df), "pValue": _p(_two_tailed_t(t, df), alpha)}
-    key = "welchTTest" if welch else "unpairedTTest"
     return {key + "Model": {
         "status": "VALID", key: test,
         "differenceOfMeans": {"n1": n1, "mean1": m1, "n2": n2, "mean2": m2, "difference": diff,
@@ -205,48 +294,82 @@ def unpaired_t(a, b, swap=True, alpha=0.05, level=95.0, welch=False) -> dict:
         "varianceTest": _variance_f(a, b, alpha)}}
 
 
+def _no_test(key: str, status: str) -> dict:
+    """A test that cannot be computed from these values: Prism's result holds its status only."""
+    return {key + "Model": {"status": "VALID", key: {"status": status}}}
+
+
+def _paired_status(d: np.ndarray) -> str | None:
+    """Why paired differences cannot be tested (verified: equal differences are SD_ZERO)."""
+    if len(d) < 2:
+        return "TOO_FEW_POINTS"
+    if np.ptp(d) == 0:
+        return "SD_ZERO"
+    return None
+
+
+def _pearson(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """r of the pairing and its two-tailed P; (nan, nan) when a column is constant."""
+    if np.ptp(a) == 0 or np.ptp(b) == 0:
+        return math.nan, math.nan
+    r, pr = stats.pearsonr(a, b)
+    return float(r), float(pr)
+
+
+def _pairing(r: float, pr: float, alpha: float) -> dict:
+    if math.isnan(r):
+        return {"status": "INVALID"}
+    return {"status": "VALID", "r": r, "pValue": _p(pr / 2, alpha), "pValueOneTailed": _p(pr / 2, alpha)}
+
+
 def paired_t(a, b, swap=True, alpha=0.05, level=95.0) -> dict:
     a, b = _pairs(a, b)
     d = (b - a) * _sign(swap)
     n = len(d)
+    if _paired_status(d):
+        return _no_test("pairedTTest", _paired_status(d))
     mean, sd = float(d.mean()), float(d.std(ddof=1))
     se = sd / math.sqrt(n)
     df = n - 1
     t = mean / se
-    r, pr = stats.pearsonr(a, b)
+    r, pr = _pearson(a, b)
     return {"pairedTTestModel": {
         "status": "VALID",
         "pairedTTest": {"status": "VALID", "t": abs(t), "df": float(df), "pValue": _p(_two_tailed_t(t, df), alpha)},
         "meanOfDifferences": {"mean": mean, "stdDeviationOfDifferences": sd, "stdErrorOfDifferences": se,
                               "confidenceIntervalOfDifferences": _ci(mean, se, df, level), "rSquared": t * t / (t * t + df)},
-        "pearsonTest": {"status": "VALID", "r": float(r), "pValue": _p(float(pr) / 2, alpha),
-                        "pValueOneTailed": _p(float(pr) / 2, alpha)}}}
+        "pearsonTest": _pairing(r, pr, alpha)}}
 
 
 def ratio_paired_t(a, b, swap=True, alpha=0.05, level=95.0) -> dict:
     a, b = _pairs(a, b)
+    if len(a) and (a.min() <= 0 or b.min() <= 0):  # no logarithm of the ratios: Prism's status (verified)
+        return {"ratioPairedTTestModel": {"status": "INVALID_VALUES"}}
     lr = np.log10(b / a) * _sign(swap)
     n = len(lr)
+    if _paired_status(lr):
+        return _no_test("ratioPairedTTest", _paired_status(lr))
     mean, sd = float(lr.mean()), float(lr.std(ddof=1))
     se = sd / math.sqrt(n)
     df = n - 1
     t = mean / se
     ci = _ci(mean, se, df, level)
-    r, pr = stats.pearsonr(np.log10(a), np.log10(b))
+    r, pr = _pearson(np.log10(a), np.log10(b))
     return {"ratioPairedTTestModel": {
         "status": "VALID",
         "ratioPairedTTest": {"status": "VALID", "t": abs(t), "df": float(df), "pValue": _p(_two_tailed_t(t, df), alpha)},
         "ratioOfPairs": {"geometricMeanOfRatios": 10 ** mean, "stdDeviationOfLogRatios": sd, "stdErrorOfLogRatios": se,
                          "confidenceIntervalOfGeometricMean": {"lower": 10 ** ci["lower"], "upper": 10 ** ci["upper"], "level": level},
                          "rSquared": t * t / (t * t + df)},
-        "pearsonTest": {"status": "VALID", "r": float(r), "pValue": _p(float(pr) / 2, alpha),
-                        "pValueOneTailed": _p(float(pr) / 2, alpha)}}}
+        "pearsonTest": _pairing(r, pr, alpha)}}
 
 
 def mann_whitney(a, b, swap=True, alpha=0.05) -> dict:
     a, b = _clean(a), _clean(b)
     g1, g2 = (b, a) if swap else (a, b)
     n1, n2 = len(g1), len(g2)
+    if min(n1, n2) < 2:  # verified: one value against three is TOO_FEW_POINTS
+        return _no_test("mannWhitneyTest", "TOO_FEW_POINTS")
     ranks = stats.rankdata(np.concatenate([g1, g2]))
     r1, r2 = float(ranks[:n1].sum()), float(ranks[n1:].sum())
     u1 = r1 - n1 * (n1 + 1) / 2
@@ -257,25 +380,30 @@ def mann_whitney(a, b, swap=True, alpha=0.05) -> dict:
     big_n = n1 + n2
     sigma = math.sqrt(n1 * n2 / 12 * ((big_n + 1) - float((tc ** 3 - tc).sum()) / (big_n * (big_n - 1))))
     approx = _normal_cc_p(u1, n1 * n2 / 2, sigma)
-    p = exact
+    p = approx if exact is None else exact
     hl = float(np.median(np.subtract.outer(g1, g2)))
     return {"mannWhitneyTestModel": {
         "status": "VALID",
         "mannWhitneyTest": {"status": "VALID", "tiesStatus": "WITH_TIES" if ties else "NO_TIES", "U": float(min(u1, u2)),
                             "sumRanks1": r1, "sumRanks2": r2, "meanRanks1": r1 / n1, "meanRanks2": r2 / n2,
                             "differenceOfRankMeans": r1 / n1 - r2 / n2, "pValue": _p(float(p), alpha),
-                            "pValueExact": _p(float(exact), alpha), "pValueApproximate": _p(float(approx), alpha)},
+                            "pValueExact": _undefined(alpha) if exact is None else _p(float(exact), alpha),
+                            "pValueApproximate": _p(float(approx), alpha)},
         "differenceOfMedians": {"n1": n1, "median1": float(np.median(g1)), "n2": n2, "median2": float(np.median(g2)),
                                 "actualDifference": float(np.median(g1) - np.median(g2)), "hodgesLehmannDifference": hl}}}
 
 
 def wilcoxon(a, b, swap=True, alpha=0.05) -> dict:
     a, b = _pairs(a, b)
-    d = (b - a) * _sign(swap)
+    # differences as decimal numbers (12 digits): equal differences of entered values tie, though
+    # their binary subtractions differ in the last bit (verified: Prism's rank sums and P values)
+    d = snap((b - a) * _sign(swap))
+    if not len(d):
+        raise ValueError("the Wilcoxon test needs pairs of values")
     nz = d[d != 0]
     ranks = stats.rankdata(np.abs(nz))
     pos, neg = float(ranks[nz > 0].sum()), float(-ranks[nz < 0].sum())
-    exact = _exact_signed_rank_p(ranks, pos)
+    exact = _exact_signed_rank_p(ranks, pos) if len(nz) <= WILCOXON_EXACT_MAX else None
     m = len(nz)
     _, tc = np.unique(np.abs(nz), return_counts=True)
     sigma = math.sqrt(m * (m + 1) * (2 * m + 1) / 24 - float((tc ** 3 - tc).sum()) / 48)
@@ -285,8 +413,9 @@ def wilcoxon(a, b, swap=True, alpha=0.05) -> dict:
         "wilcoxonTest": {"status": "VALID", "zeroesStatus": "WITH_ZEROES" if len(nz) < len(d) else "NO_ZEROES",
                          "signedRanksSum": pos + neg, "positiveRanksSum": pos, "negativeRanksSum": neg, "n": len(d),
                          "tieCount": int(len(d) - len(nz)),  # Prism: number of zero differences
-                         "pValue": _p(float(exact), alpha),
-                         "pValueExact": _p(float(exact), alpha), "pValueApproximate": _p(float(approx), alpha)},
+                         "pValue": _p(float(approx if exact is None else exact), alpha),
+                         "pValueExact": _undefined(alpha) if exact is None else _p(float(exact), alpha),
+                         "pValueApproximate": _p(float(approx), alpha)},
         "medianOfDifferences": {"median": float(np.median(d))},
         "spearmanTest": spearman_pairing(a, b, alpha)}}
 
@@ -298,6 +427,8 @@ KS_EXACT_MAX_COMBINATIONS = 60000
 
 def kolmogorov_smirnov(a, b, alpha=0.05) -> dict:
     a, b = _clean(a), _clean(b)
+    if not len(a) or not len(b):
+        raise ValueError("the Kolmogorov-Smirnov test needs values in both groups")
     d = float(stats.ks_2samp(a, b).statistic)
     ne = len(a) * len(b) / (len(a) + len(b))
     approx = float(stats.kstwobign.sf(math.sqrt(ne) * d))  # Kolmogorov limit, no small-sample correction

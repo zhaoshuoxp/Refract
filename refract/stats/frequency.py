@@ -69,6 +69,8 @@ def frequency(params: dict, columns: list, titles: list[str]) -> dict:
                     sets[j].append(int(k) if j == i else None)
         binned = [len(c) for c in cols]
     else:
+        if not any(len(c) for c in cols):
+            raise ValueError("no values to tabulate")
         aw, af, al = auto_bins(cols)
         raw = params.get("_replicates")  # an XY / grouped table's replicates: the width from every value
         if raw:
@@ -78,8 +80,16 @@ def frequency(params: dict, columns: list, titles: list[str]) -> dict:
             al = math.floor(allv.max() / aw + 0.5) * aw + 0.0
         auto = {"binWidth": aw, "binCenterFirst": af, "binCenterLast": al}
         w = aw if bw.get("type", "AUTO_BINS") == "AUTO_BINS" else bw.get("value", aw)
+        if not (isinstance(w, (int, float)) and w > 0 and math.isfinite(w)):
+            raise ValueError("the bin width must be greater than zero")
+        if w != aw:  # a width of the user's own: the automatic centres are the smallest and largest
+            allv = np.concatenate([c for c in cols if len(c)])  # value rounded to a multiple of that width
+            af = math.floor(allv.min() / w + 0.5) * w + 0.0
+            al = math.floor(allv.max() / w + 0.5) * w + 0.0
         first = af if cf.get("isAuto", True) else cf.get("value", af)
         last = al if cl.get("isAuto", True) else cl.get("value", al)
+        if (last - first) / w > 1e6:
+            raise ValueError("too many bins: choose a wider bin width")
         nb = round((last - first) / w) + 1
         x = [first + i * w for i in range(nb)]
         sets, binned = [], []

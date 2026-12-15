@@ -321,9 +321,15 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
     level = 100 * (1 - alpha)
     z = stats.norm.ppf(1 - alpha / 2)
     m = np.array(table, float)
+    if m.ndim != 2 or min(m.shape) < 2:
+        raise ValueError("a contingency table needs at least two rows and two columns of counts")
+    if not np.isfinite(m).all() or (m < 0).any():
+        raise ValueError("a contingency table holds counts: every cell needs a value of zero or more")
     nr, nc = m.shape
     out: dict = {"status": {"error": "VALID", "warning": []}}
     method = calc.get("method", "FISHER_EXACT_TEST")
+    if method == "FISHER_EXACT_TEST" and (m != np.floor(m)).any():
+        raise ValueError("Fisher's exact test needs whole-number counts")
     if method == "FISHER_EXACT_TEST":
         if m.shape == (2, 2):
             # one-tailed: the smaller one-sided P (verified)
@@ -333,6 +339,10 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
             p = fisher_rxc(m)  # R x C: two-sided regardless of the tail option (verified)
         out["fisherExactTest"] = {"status": "VALID", "pValue": _p(p, alpha)}
     else:
+        if not m.sum(axis=1).all() or not m.sum(axis=0).all():  # no test: Prism's error status (verified)
+            which = "ROW" if not m.sum(axis=1).all() else "COLUMN"
+            return {"status": {"error": f"INVALID_INPUT_DATA_ZERO_{which}_IN_CHISQUARE_TEST", "warning": []},
+                    "dataSummary": {"rowCount": float(nr), "colCount": float(nc)}}
         chi, p, df, _ = stats.chi2_contingency(m, correction=False)
         t = {"status": "CHI_WARNING" if chi_square_warning(m) else "VALID", "chiSquared": float(chi), "df": float(df)}
         if m.shape == (2, 2):

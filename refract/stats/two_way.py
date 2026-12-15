@@ -77,9 +77,12 @@ def ordinary(cells, alpha: float = 0.05, interaction: bool = True, row_titles=No
     g, y, ri, ci = design(cells)
     nr, nc = len(g), len(g[0])
     counts = np.array([[len(g[r][c]) for c in range(nc)] for r in range(nr)])
-    if (counts == 0).any():
-        interaction = False  # Prism fits main effects only when a cell is empty
     n = len(y)
+    if (counts == 0).any() or n <= nr * nc:
+        interaction = False  # Prism fits main effects only when a cell is empty, or without replicates
+    if n <= nr + nc - 1 or nr < 2 or nc < 2:
+        raise ValueError("two-way ANOVA needs at least two rows and two data sets with values, "
+                         "and more values than rows and data sets together")
     t = anova_terms(y, ri, ci, nr, nc, interaction, ss_type)
     ss_t = float(((y - y.mean()) ** 2).sum())
     df_e = n - (nr * nc if interaction else nr + nc - 1)
@@ -191,11 +194,15 @@ def rm_by_rows(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_
     n_sub = int(ns.sum())
     row_means = np.concatenate(mats).mean(axis=0)
     ss_c = float(sum(n * nr * (m.mean() - gm) ** 2 for n, m in zip(ns, mats, strict=True)))
-    ss_r = float(n_sub * ((row_means - gm) ** 2).sum())
     ss_cells = float(sum(n * ((m.mean(axis=0) - gm) ** 2).sum() for n, m in zip(ns, mats, strict=True)))
-    ss_int = ss_cells - ss_r - ss_c
+    ss_int = ss_cells - float(n_sub * ((row_means - gm) ** 2).sum()) - ss_c
+    # the row factor over groups of unequal size: Type III, from the unweighted means of the cells
+    # (verified: Prism's table for 3, 5 and 6 subjects; the same sum as above for equal groups)
+    cell_means = np.array([m.mean(axis=0) for m in mats])  # [column][row]
+    ls_rows = cell_means.mean(axis=0)
+    ss_r = float(nc ** 2 / (1 / ns).sum() * ((ls_rows - ls_rows.mean()) ** 2).sum())
     ss_subj = float(sum(nr * ((m.mean(axis=1) - m.mean()) ** 2).sum() for m in mats))
-    ss_e = ss_t - ss_r - ss_c - ss_int - ss_subj
+    ss_e = ss_t - ss_cells - ss_subj
     df_r, df_c = nr - 1, nc - 1
     df_int, df_subj = df_r * df_c, n_sub - nc
     df_e = df_r * df_subj
@@ -219,10 +226,9 @@ def rm_by_rows(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_
              "residual": {"ss": ss_e, "df": float(df_e), "ms": ms_e, "variation": 100 * ss_e / ss_t}}
     row_titles = row_titles or [f"Row {r + 1}" for r in range(nr)]
     col_titles = col_titles or [chr(65 + c) for c in range(nc)]
-    allr = np.concatenate(mats)
-    means = {
-        "total": float(gm),
-        "rows": {f"row{r}": {"id": {"row": {"idx": r, "title": row_titles[r]}}, "value": float(allr[:, r].mean())}
+    means = {  # of the cells' means, each cell counting the same (equal groups: the plain means)
+        "total": float(cell_means.mean()),
+        "rows": {f"row{r}": {"id": {"row": {"idx": r, "title": row_titles[r]}}, "value": float(ls_rows[r])}
                  for r in range(nr)},
         "cols": {f"col{c}": {"id": {"col": {"title": col_titles[c], "idx": c}}, "value": float(mats[c].mean())}
                  for c in range(nc)},
@@ -445,6 +451,7 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
     (df = subjects - 1). subjects: per-item arrays for the RM case."""
     mean, n = _cell_stats(cells)
     nr, nc = mean.shape
+    uneven = bool((n != n.flat[0]).any())
     row_titles = row_titles or [f"Row {r + 1}" for r in range(nr)]
     col_titles = col_titles or [chr(65 + c) for c in range(nc)]
     items = _ids(means_design, nr, nc, row_titles, col_titles)
@@ -526,8 +533,9 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
         elif ls_df is not None:
             se = math.sqrt(cov[i, i] + cov[j, j] - 2 * cov[i, j])
             df = ls_df
-        elif subjects is not None and rm_pooled:  # sphericity assumed: pooled residual MS
-            se, df = math.sqrt(ms_error * 2 / len(subjects[i])), float(df_error)
+        elif subjects is not None and rm_pooled:  # sphericity assumed: pooled residual MS, each mean's
+            # variance from its cells' sizes (2 / subjects for equal groups; verified for unequal ones)
+            se, df = math.sqrt(ms_error * (var[i] + var[j])), float(df_error)
         elif subjects is not None:
             # paired differences over the subjects measured at both levels
             # (with missing values, Prism's mixed-model post tests: verified)
@@ -538,7 +546,7 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
                 pair_stats[(i, j)] = ((float(subjects[i][ok].sum()), int(ok.sum())), (float(subjects[j][ok].sum()), int(ok.sum())))
                 continue
             se, df = float(d.std(ddof=1) / math.sqrt(len(d))), float(len(d) - 1)
-            if not ok.all():
+            if not ok.all() or uneven:  # the subjects' own means (groups of unequal size: not the cells')
                 diff = float(d.mean())
                 pair_stats[(i, j)] = ((float(subjects[i][ok].mean()), int(ok.sum())),
                                       (float(subjects[j][ok].mean()), int(ok.sum())))
@@ -605,15 +613,17 @@ def rm_subjects(design: str, means_design: str, cells):
     if means_design in SIMPLE:  # simple effects: paired within subjects, Welch between
         return ("CELLS", design), None
     if design == "REPEATED_MEASURES_BY_COLS":
-        if means_design == "COMPARE_COLUMNS":
-            x = np.array([[cells[r][c][s] for c in range(nc)] for r in range(nr) for s in range(reps)], float)
+        if means_design == "COMPARE_COLUMNS":  # every subject of every row (the rows may differ in size)
+            x = np.array([[cells[r][c][s] for c in range(nc)] for r in range(nr) for s in range(len(cells[r][0]))],
+                         float)
             return [x[:, c] for c in range(nc)], None
         if means_design == "COMPARE_ROWS":  # between subjects: only when the repeated factor has two levels
             return ("BETWEEN", None) if nc == 2 else (None, "POSTTEST_DISABLED")
         return None, None
     if design == "REPEATED_MEASURES_BY_ROWS":
         if means_design == "COMPARE_ROWS":
-            x = np.array([[cells[r][c][s] for r in range(nr)] for c in range(nc) for s in range(reps)], float)
+            x = np.array([[cells[r][c][s] for r in range(nr)] for c in range(nc) for s in range(len(cells[0][c]))],
+                         float)
             return [x[:, r] for r in range(nr)], None
         if means_design == "COMPARE_COLUMNS":
             return ("BETWEEN", None) if nr == 2 else (None, "POSTTEST_DISABLED")
@@ -635,18 +645,22 @@ def rm_difference_blocks(cells, errors: dict, alpha: float = 0.05) -> dict:
     level = 100 * (1 - alpha)
     out = {}
 
-    def block(m1, m2, n1, n2, key):
+    def block(m1, m2, inv1, inv2, key):
+        """Two means of cell means; inv: the mean of 1/n over each one's cells, over their number
+        (its variance in units of the error MS; 1 / the level's n when the groups are equal)."""
         ms, df = errors[key]
         tc = stats.t.ppf(1 - alpha / 2, df)
         d = float(m1 - m2)
-        se = math.sqrt(ms * (1 / n1 + 1 / n2))
+        se = math.sqrt(ms * (inv1 + inv2))
         return {"mean1": float(m1), "mean2": float(m2), "difference": d, "differenceSE": se,
                 "differenceCI": {"lower": d - tc * se, "upper": d + tc * se, "level": level}}
 
     if nc == 2:
-        out["differenceBetweenColMeans"] = block(m[:, 0].mean(), m[:, 1].mean(), n[:, 0].sum(), n[:, 1].sum(), "col")
+        out["differenceBetweenColMeans"] = block(m[:, 0].mean(), m[:, 1].mean(), (1 / n[:, 0]).mean() / nr,
+                                                 (1 / n[:, 1]).mean() / nr, "col")
     if nr == 2:
-        out["differenceBetweenRowMeans"] = block(m[0].mean(), m[1].mean(), n[0].sum(), n[1].sum(), "row")
+        out["differenceBetweenRowMeans"] = block(m[0].mean(), m[1].mean(), (1 / n[0]).mean() / nc,
+                                                 (1 / n[1]).mean() / nc, "row")
     if nr == 2 and nc == 2:
         ms, df = errors["int"]
         tc = stats.t.ppf(1 - alpha / 2, df)
