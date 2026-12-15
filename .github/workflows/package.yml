@@ -1,7 +1,7 @@
 # Build the installable packages (PLAN phase 7) and run each one's self-test:
-# the macOS arm64 disk image (there is no Intel build), the Linux x86_64
-# AppImage and .tar.gz (after the test suite on Linux; then each package's
-# self-test on other distributions) and the Windows x64
+# the macOS disk images (Apple silicon and Intel), the Linux AppImage and .deb
+# for x86_64 and arm64 (built in manylinux_2_28 containers after the test suite
+# there; then installed and checked on other distributions) and the Windows x64
 # installer (after the test suite on Windows, with screenshots of the app on
 # Windows for comparing the look with macOS' as an artifact). Unsigned
 # unless the signing secrets are set (see tools/packaging/build_macos.sh,
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: "Build the macOS disk image"
+        description: "Build the macOS disk images"
         type: boolean
         default: true
       windows:
@@ -21,7 +21,7 @@ on:
         type: boolean
         default: true
       linux:
-        description: "Build the Linux AppImage and .tar.gz"
+        description: "Build the Linux AppImages and .debs"
         type: boolean
         default: true
   push:
@@ -30,18 +30,24 @@ on:
 jobs:
   macos:
     if: ${{ github.event_name == 'push' || inputs.macos }}
-    runs-on: macos-14   # Apple silicon
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: macos-14}         # Apple silicon
+          - {arch: x86_64, runner: macos-15-intel}  # Intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Build, self-test and make the disk image
         env:
-          REFRACT_TARGET_ARCH: arm64
+          REFRACT_TARGET_ARCH: ${{ matrix.arch }}
           REFRACT_BUILD_DIR: ${{ runner.temp }}/refract-build
         run: tools/packaging/build_macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: refract-macos-arm64
+          name: refract-macos-${{ matrix.arch }}
           path: dist/*.dmg
 
   windows:
@@ -75,89 +81,42 @@ jobs:
 
   linux:
     if: ${{ github.event_name == 'push' || inputs.linux }}
-    runs-on: ubuntu-22.04   # glibc 2.35: the oldest the packages support
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: System libraries (Qt's X11 platform, a virtual display, fonts)
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends xvfb libegl1 libgl1 libxkbcommon-x11-0 \
-            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
-            libxcb-shape0 libxcb-xinerama0 libxcb-xfixes0 libfontconfig1 libdbus-1-3 fonts-liberation
-      - name: Test suite
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          python -m pip install -q -e ".[dev]"
-          python -m pytest -q -rs
-      - name: appimagetool (pinned release, checked)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
-            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool" | sha256sum -c
-          chmod +x "$RUNNER_TEMP/appimagetool"
-      - name: Build, self-test and make the packages
-        env:
-          REFRACT_APPIMAGETOOL: ${{ runner.temp }}/appimagetool
-          REFRACT_BUILD_DIR: ${{ runner.temp }}/refract-build
-        run: |
-          python -m venv .venv-build
-          .venv-build/bin/python -m pip install -q numpy scipy PySide6-Essentials "pyinstaller>=6.10"
-          tools/packaging/build_linux.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: refract-linux-x86_64
-          path: |
-            dist/*.AppImage
-            dist/*.tar.gz
-
-  # the packages on other distributions, with only the libraries a desktop
-  # install has: the self-test (statistics, drawing, saving) of the .tar.gz
-  # and of the AppImage, and the desktop integration
-  linux-check:
-    needs: linux
-    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "fedora:41", "archlinux:latest"]
-    container: ${{ matrix.image }}
+        include:
+          # Qt 6.8 LTS: the newest PySide6 wheels that run on glibc 2.28 (x86_64) / 2.31 (arm64)
+          - arch: x86_64
+            runner: ubuntu-24.04
+            pyside: "6.8.3"
+            check: "debian/eol:buster ubuntu:20.04 debian:12 ubuntu:24.04 fedora:41 archlinux:latest"
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            pyside: "6.8.0.2"
+            check: "ubuntu:20.04 debian:12 ubuntu:24.04 fedora:41"
+    runs-on: ${{ matrix.runner }}
     steps:
-      - name: Desktop libraries
+      - uses: actions/checkout@v4
+      - name: Test suite, build, self-test and make the packages (manylinux_2_28, glibc 2.28)
         run: |
-          if command -v apt-get >/dev/null; then
-            apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-              libegl1 libgl1 libfontconfig1 libxkbcommon0 libdbus-1-3 fonts-liberation desktop-file-utils shared-mime-info
-          elif command -v dnf >/dev/null; then
-            dnf install -y -q mesa-libEGL mesa-libGL fontconfig libxkbcommon dbus-libs liberation-sans-fonts \
-              desktop-file-utils shared-mime-info findutils
-          else
-            pacman -Sy --noconfirm --needed libglvnd mesa fontconfig libxkbcommon dbus ttf-liberation \
-              desktop-file-utils shared-mime-info
-          fi
-      - uses: actions/download-artifact@v4
+          docker run --rm -v "$PWD:/src" -w /src -e REFRACT_PYSIDE6=${{ matrix.pyside }} \
+            quay.io/pypa/manylinux_2_28_${{ matrix.arch }} tools/packaging/linux_container_build.sh
+          ls -l dist
+      # each package on other distributions, with only their own libraries: the
+      # .deb installed with apt (debian/eol:buster has the glibc of UOS 20,
+      # ubuntu:20.04 that of Kylin V10), the AppImage everywhere
+      - name: Install and check on other distributions
+        run: |
+          fail=0
+          for img in ${{ matrix.check }}; do
+            echo "::group::$img"
+            docker run --rm -v "$PWD:/w" -w /w "$img" tools/packaging/linux_check.sh || { echo "::error::$img failed"; fail=1; }
+            echo "::endgroup::"
+          done
+          exit $fail
+      - uses: actions/upload-artifact@v4
         with:
-          name: refract-linux-x86_64
-      - name: Self-test, .tar.gz
-        run: |
-          tar -xzf Refract-*-linux-x86_64.tar.gz
-          ./Refract-*-linux-x86_64/Refract selftest
-      - name: Self-test, AppImage
-        run: |
-          chmod +x Refract-*-linux-x86_64.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 ./Refract-*-linux-x86_64.AppImage selftest
-      - name: Desktop integration
-        run: |
-          export HOME="$(mktemp -d)"
-          ./Refract-*-linux-x86_64/Refract install-desktop | tee out.txt
-          if grep -q "warning:" out.txt; then exit 1; fi
-          desktop-file-validate "$HOME/.local/share/applications/org.refract.app.desktop"
-          grep "application/x-p" "$HOME/.local/share/mime/globs2"
-          ./Refract-*-linux-x86_64/Refract uninstall-desktop
-          rm -rf "$HOME/.local"
-          APPIMAGE_EXTRACT_AND_RUN=1 ./Refract-*-linux-x86_64.AppImage install-desktop | tee out.txt
-          if grep -q "warning:" out.txt; then exit 1; fi
-          grep "^Exec=.*AppImage" "$HOME/.local/share/applications/org.refract.app.desktop"
+          name: refract-linux-${{ matrix.arch }}
+          path: |
+            dist/*.AppImage
+            dist/*.deb

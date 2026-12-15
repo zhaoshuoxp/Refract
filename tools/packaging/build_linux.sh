@@ -1,19 +1,22 @@
 #!/bin/bash
-# Build Refract for Linux (x86_64): the PyInstaller folder build, its self-test,
-# and two packages in dist/, each carrying the license and Refract's source code
-# (GPL-3.0, collect_licenses.py):
-#   Refract-<version>-linux-<arch>.tar.gz   the app folder: unpack anywhere, run ./Refract
-#   Refract-<version>-linux-<arch>.AppImage one file: chmod +x, run (needs appimagetool)
+# Build Refract for Linux (x86_64 or aarch64, this machine's): the PyInstaller
+# folder build, its self-test, and two packages in dist/, each carrying the
+# license and Refract's source code (GPL-3.0, collect_licenses.py):
+#   refract_<version>_<amd64|arm64>.deb       Debian, Ubuntu, UOS, Kylin... (make_deb.py)
+#   Refract-<version>-linux-<arch>.AppImage   one file for any distribution (needs appimagetool)
 #
 #   tools/packaging/build_linux.sh
 #
 # The build runs in .venv-build (only the runtime dependencies and PyInstaller),
-# created with uv when missing (or set REFRACT_PYTHON to a Python 3.12 that has them).
-# The packages need the glibc of the build system or newer: build on the oldest
-# system to support (the release is built on Ubuntu 22.04, glibc 2.35).
+# created with uv when missing (or set REFRACT_PYTHON to a Python 3.12 that has them;
+# it must have a shared libpython, as uv's Pythons do). The packages need the glibc
+# of the build system or newer, and of the Qt wheels: the release is built in the
+# manylinux_2_28 containers (glibc 2.28) with Qt 6.8 LTS, whose wheels need glibc
+# 2.28 (x86_64) and 2.31 (aarch64); later PySide6 wheels need 2.34 / 2.39.
+#   REFRACT_PYSIDE6      PySide6-Essentials version for a new .venv-build (default: latest)
 #   REFRACT_BUILD_DIR    where the app is built (default build/linux)
 #   REFRACT_APPIMAGETOOL appimagetool (an AppImage itself; default: appimagetool on PATH).
-#                        Missing: no AppImage, only the .tar.gz.
+#                        Missing: no AppImage, only the .deb.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -26,7 +29,7 @@ else
   PY="$VENV/bin/python"
   if [ ! -x "$PY" ]; then
     uv venv -q --python 3.12 "$VENV"
-    uv pip install -q --python "$PY" numpy scipy PySide6-Essentials "pyinstaller>=6.10"
+    uv pip install -q --python "$PY" numpy scipy "PySide6-Essentials${REFRACT_PYSIDE6:+==$REFRACT_PYSIDE6}" "pyinstaller>=6.10"
   fi
   PYI=("$VENV/bin/pyinstaller")
 fi
@@ -45,6 +48,8 @@ echo "== pyinstaller"
 REFRACT_ICON_DIR="$BUILD/icons" "${PYI[@]}" --noconfirm --clean --log-level WARN \
   --workpath "$BUILD/work" --distpath "$BUILD/dist" tools/packaging/refract.spec
 APP="$BUILD/dist/Refract"
+# debug symbols of the interpreter (some Python builds keep them: 25 MB)
+if command -v strip >/dev/null; then strip --strip-debug "$APP"/_internal/libpython3*.so* 2>/dev/null || true; fi
 
 echo "== licenses"
 "$PY" tools/packaging/collect_licenses.py "$APP/LICENSES"
@@ -55,16 +60,16 @@ cat >> "$APP/README.txt" <<EOF
 --------------------------------------------------------------------------
 Running Refract on Linux
 
-  ./Refract                     start the app (or ./Refract FILE.prism)
-  ./Refract install-desktop     add Refract to the application menu and to
-                                "Open With" for .prism and .pzfx files
-                                (your account only; run again after moving
-                                this folder)
-  ./Refract uninstall-desktop   remove that again
-  ./Refract selftest            check this installation
+Installed from the .deb, Refract is in the application menu and in "Open
+With" for .prism and .pzfx files; from a terminal: refract [FILE], and
+refract selftest checks the installation.
 
-The app needs glibc 2.35 or newer and the libraries every desktop has
-(OpenGL/EGL, fontconfig, X11 or Wayland; on X11 also libxcb-cursor0).
+The AppImage: chmod +x, then run it. Its commands:
+  ./Refract-*.AppImage install-desktop     add Refract to the application menu
+                                           and to "Open With" (your account only;
+                                           run again after moving the file)
+  ./Refract-*.AppImage uninstall-desktop   remove that again
+  ./Refract-*.AppImage selftest            check it
 EOF
 cp "$LIC/Refract/LICENSE.txt" "$APP/LICENSE.txt"  # GPL-3.0: license and source beside the app
 cp "$LIC/Refract/refract-$VERSION-source.tar.gz" "$APP/"
@@ -84,11 +89,8 @@ if command -v xvfb-run >/dev/null; then
   echo "  ok, still running after 10 s"
 fi
 
-echo "== tar.gz"
-TGZ="$DIST/$NAME.tar.gz"
-rm -rf "$BUILD/stage" && mkdir -p "$BUILD/stage"
-cp -a "$APP" "$BUILD/stage/$NAME"
-tar -C "$BUILD/stage" -czf "$TGZ" "$NAME"
+echo "== deb"
+"$PY" tools/packaging/make_deb.py "$APP" "$DIST"
 
 TOOL="${REFRACT_APPIMAGETOOL:-$(command -v appimagetool || true)}"
 if [ -n "$TOOL" ]; then
@@ -113,5 +115,5 @@ EOF
   echo "== AppImage self-test"
   APPIMAGE_EXTRACT_AND_RUN=1 "$IMG" selftest --keep "$BUILD/selftest-appimage"
 fi
-du -sh "$APP" "$DIST/$NAME".*
-echo "built $(ls "$DIST/$NAME".* | tr '\n' ' ')"
+du -sh "$APP" "$DIST"/*"$VERSION"*
+echo "built:" "$DIST"/*"$VERSION"*

@@ -109,6 +109,44 @@ def test_linux_desktop_command(monkeypatch, tmp_path):
     assert D.command() == [sys.executable]
 
 
+def test_deb_package(app, tmp_path):
+    import io
+    import tarfile
+
+    import make_deb
+
+    src = tmp_path / "app"
+    (src / "_internal").mkdir(parents=True)
+    (src / "Refract").write_text("#!/bin/sh\n")
+    (src / "Refract").chmod(0o755)
+    deb = make_deb.build(str(src), str(tmp_path / "out"), "arm64")
+    assert deb.endswith("refract_" + __import__("refract").__version__ + "_arm64.deb")
+    with open(deb, "rb") as f:
+        data = f.read()
+    assert data.startswith(b"!<arch>\n")
+    members, i = {}, 8
+    while i < len(data):
+        name, size = data[i:i + 16].decode().strip(), int(data[i + 48:i + 58])
+        members[name] = data[i + 60:i + 60 + size]
+        i += 60 + size + size % 2
+    assert list(members) == ["debian-binary", "control.tar.xz", "data.tar.xz"]
+    assert members["debian-binary"] == b"2.0\n"
+    with tarfile.open(fileobj=io.BytesIO(members["control.tar.xz"])) as c:
+        ctl = c.extractfile("./control").read().decode()
+    assert "Architecture: arm64\n" in ctl and "Depends: libc6 (>= " in ctl and "libglib2.0-0" in ctl
+    tar = tarfile.open(fileobj=io.BytesIO(members["data.tar.xz"]))  # noqa: SIM115 - read below
+    names = tar.getnames()
+    for n in ("./opt/refract/Refract", "./usr/bin/refract", "./usr/share/applications/org.refract.app.desktop",
+              "./usr/share/mime/packages/org.refract.app.xml", "./usr/share/doc/refract/copyright",
+              "./usr/share/icons/hicolor/256x256/apps/org.refract.app.png"):
+        assert n in names, n
+    assert tar.getmember("./usr/bin/refract").linkname == "/opt/refract/Refract"
+    assert tar.getmember("./opt/refract/Refract").mode == 0o755
+    assert all(m.uid == 0 and m.uname == "root" for m in tar.getmembers())
+    entry = tar.extractfile("./usr/share/applications/org.refract.app.desktop").read().decode()
+    assert "Exec=refract %f" in entry
+
+
 def test_spec_ships_every_package_data_file():
     with open(os.path.join(PKG, "refract.spec"), encoding="utf-8") as f:
         spec = f.read()
@@ -199,11 +237,11 @@ def test_help_menu_about_and_guide(app, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
     from refract import about
-    from refract.ui import help_view
+    from refract.ui import help_view, look
     from refract.ui.main_window import MainWindow
 
     w = MainWindow()
-    menus = {m.title().replace("&", ""): m for m in (a.menu() for a in w.menuBar().actions()) if m}
+    menus = {m.title().replace("&", ""): m for m in (look.submenu(a) for a in w.menuBar().actions()) if m}
     texts = [a.text() for a in menus["Help"].actions()]
     assert texts == ["Refract User Guide", "About Refract"]
     shown = {}

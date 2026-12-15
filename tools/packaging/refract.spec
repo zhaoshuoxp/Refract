@@ -3,7 +3,7 @@
 #   REFRACT_MIN_MACOS   LSMinimumSystemVersion (the highest minos of the bundled binaries)
 #   REFRACT_ICON_DIR    where make_icon.py wrote Refract.icns / Refract.ico (Linux: no icon
 #                       in the executable; refract.linux_desktop installs it)
-#   REFRACT_TARGET_ARCH macOS only; default: this Python's (releases are arm64 only)
+#   REFRACT_TARGET_ARCH macOS only; default: this Python's (releases: arm64 and x86_64)
 import os
 import sys
 
@@ -39,6 +39,44 @@ a = Analysis(
     excludes=EXCLUDES,
     noarchive=False,
 )
+if sys.platform.startswith("linux"):
+    # Linux: leave out the system libraries every desktop has and that must match
+    # the system they run on (the C++ runtime, X11, OpenGL, fontconfig, GLib,
+    # D-Bus: older copies from the build system break newer graphics drivers and
+    # font configurations), as AppImage's exclude list does; and the Qt plugins
+    # Refract does not use (the GTK theme, which pulls in GTK; framebuffer, VNC
+    # and embedded platforms). The libraries a desktop may lack (xcb-util,
+    # xkbcommon, ICU, Python's own) stay in the bundle. The .deb names the
+    # system ones as dependencies (make_deb.py).
+    SYSTEM_LIBS = (
+        "libstdc++.so", "libgcc_s.so", "libGL.so", "libGLX.so", "libGLdispatch.so", "libEGL.so",
+        "libOpenGL.so", "libgbm.so", "libdrm.so", "libX11.so", "libX11-xcb.so", "libxcb.so", "libXau.so",
+        "libXdmcp.so", "libXext.so", "libXrender.so", "libXfixes.so", "libXi.so", "libXrandr.so",
+        "libXcursor.so", "libXinerama.so", "libXcomposite.so", "libXdamage.so", "libfontconfig.so",
+        "libfreetype.so", "libharfbuzz.so", "libgraphite2.so", "libpng16.so", "libexpat.so", "libz.so",
+        "libglib-2.0.so", "libgobject-2.0.so", "libgio-2.0.so", "libgmodule-2.0.so", "libgthread-2.0.so",
+        "libdbus-1.so", "libsystemd.so", "libselinux.so", "libmount.so", "libblkid.so", "libcap.so",
+        "libgcrypt.so", "libgpg-error.so", "liblz4.so", "libzstd.so", "liblzma.so", "libpcre.so",
+        "libpcre2-8.so", "libuuid.so", "libbsd.so", "libmd.so", "libbrotlicommon.so", "libbrotlidec.so",
+        "libgtk-3.so", "libgdk-3.so", "libgdk_pixbuf-2.0.so", "libatk-1.0.so", "libatk-bridge-2.0.so",
+        "libatspi.so", "libcairo.so", "libcairo-gobject.so", "libpango-1.0.so", "libpangocairo-1.0.so",
+        "libpangoft2-1.0.so", "libpixman-1.so", "libepoxy.so", "libfribidi.so", "libthai.so",
+        "libdatrie.so", "libjpeg.so", "libwayland-client.so", "libwayland-cursor.so", "libwayland-egl.so",
+        "libQt6EglFSDeviceIntegration.so", "libQt6EglFsKmsGbmSupport.so", "libQt6EglFsKmsSupport.so")
+    UNUSED_PLUGINS = ("platformthemes/libqgtk3.so", "platforms/libqeglfs.so", "platforms/libqlinuxfb.so",
+                      "platforms/libqvnc.so", "platforms/libqvkkhrdisplay.so", "platforms/libqminimalegl.so",
+                      "egldeviceintegrations/", "generic/")
+
+    def _keep(entry) -> bool:
+        dest = entry[0].replace(os.sep, "/")
+        name = dest.rsplit("/", 1)[-1]
+        if any(name == s or name.startswith(s + ".") for s in SYSTEM_LIBS):
+            return False
+        return not ("/plugins/" in dest and any(p in dest.split("/plugins/", 1)[1] for p in UNUSED_PLUGINS))
+
+    a.binaries = [b for b in a.binaries if _keep(b)]
+    a.datas = [d for d in a.datas if _keep(d)]
+
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

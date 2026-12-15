@@ -19,3 +19,26 @@ def pytest_runtest_makereport(item, call):
     if report.failed and exc is not None and exc.errisinstance(FileNotFoundError) and CORPUS in str(exc.value):
         report.outcome = "skipped"
         report.longrepr = (str(item.path), item.location[1] or 0, "Skipped: needs the local corpus (not distributed)")
+
+
+
+def pytest_sessionfinish(session, exitstatus):
+    session.config._refract_status = int(exitstatus)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config):
+    """With PySide 6.8 (the Qt of the Linux packages), windows that tests leave
+    behind crash the interpreter's shutdown (after every test has passed; the
+    app itself closes its windows and quits cleanly, checked in CI). Exit with
+    the tests' status before that teardown."""
+    try:
+        import PySide6
+    except ImportError:
+        return
+    if tuple(int(x) for x in PySide6.__version__.split(".")[:2]) < (6, 9):
+        import sys
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(getattr(config, "_refract_status", 0))

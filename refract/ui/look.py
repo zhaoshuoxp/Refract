@@ -93,6 +93,20 @@ def setup_platform(app: QApplication) -> None:
             pass
 
 
+def submenu(action):
+    """action.menu(), safe on every PySide6 version. With PySide 6.8 (the Qt of
+    the Linux packages), menu() of a submenu made by QMenu.addMenu(title)
+    returns a new wrapper that owns the submenu, so the submenu is deleted
+    as soon as that wrapper is dropped (as in `a.menu() is not None`). Such a
+    submenu is the parent of its menu action, which reaches it without menu()."""
+    from PySide6.QtWidgets import QMenu
+
+    p = action.parent()
+    if isinstance(p, QMenu) and p.menuAction() == action:
+        return p
+    return action.menu()  # a menu set with setMenu() keeps its own wrapper
+
+
 def is_dark() -> bool:
     forced = os.environ.get("REFRACT_THEME")  # tests and users: "dark" or "light"
     if forced in ("dark", "light"):

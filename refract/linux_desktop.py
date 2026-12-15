@@ -100,7 +100,9 @@ def _refresh(root: str) -> None:
                 print(f"warning: {tool} failed: {r.stderr.strip()[:300]}")
 
 
-def install(root: str | None = None) -> list[str]:
+def install(root: str | None = None, exec_args: list[str] | None = None, refresh: bool = True) -> list[str]:
+    """Write the desktop entry, icons and MIME types under root (a share
+    directory: ~/.local/share, or usr/share of the .deb, make_deb.py)."""
     root = root or data_home()
     p = _paths(root)
     from .render import qt
@@ -112,11 +114,12 @@ def install(root: str | None = None) -> list[str]:
         os.makedirs(os.path.dirname(p[f"icon{n}"]), exist_ok=True)
         if not app_icon.image(n).save(p[f"icon{n}"]):
             raise OSError(f"could not write {p[f'icon{n}']}")
-    for key, text in (("mime", mime_package()), ("desktop", desktop_entry(command()))):
+    for key, text in (("mime", mime_package()), ("desktop", desktop_entry(exec_args or command()))):
         os.makedirs(os.path.dirname(p[key]), exist_ok=True)
         with open(p[key], "w", encoding="utf-8") as f:
             f.write(text)
-    _refresh(root)
+    if refresh:
+        _refresh(root)
     return list(p.values())
 
 

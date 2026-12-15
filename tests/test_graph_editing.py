@@ -10,6 +10,7 @@ import pytest
 from refract.model import templates as T
 from refract.model.document import DataSet, DataTable
 from refract.render import build, formatting, magic, qt, schemes
+from refract.ui import look
 
 
 @pytest.fixture(scope="module")
@@ -219,10 +220,10 @@ def test_ribbon_groups_and_colors_menu(app):
     w._fill_colors_menu()
     names = [a.text() for a in w.colors_menu.actions()]
     assert "Viridis" in names and {"RColorBrewer", "ggsci", "Your Schemes"} <= set(names)
-    sub = {a.text(): a.menu() for a in w.colors_menu.actions() if a.menu() is not None}
+    sub = {a.text(): look.submenu(a) for a in w.colors_menu.actions() if look.submenu(a) is not None}
     brewer = [a.text() for a in sub["RColorBrewer"].actions()]
     assert brewer == ["Qualitative", "Sequential", "Diverging"]  # one level per kind: no long menus
-    assert all(len(a.menu().actions()) <= 30 for m in (sub["RColorBrewer"], sub["ggsci"]) for a in m.actions())
+    assert all(len(look.submenu(a).actions()) <= 30 for m in (sub["RColorBrewer"], sub["ggsci"]) for a in m.actions())
     yours = [a.text() for a in sub["Your Schemes"].actions()]
     assert yours[:3] == ["New Color Scheme…", "Customize an Existing Scheme…", "Import Colors…"]
     assert w.apply_scheme("Viridis")
@@ -236,7 +237,6 @@ def test_ribbon_groups_and_colors_menu(app):
     assert SD.recent()[:2] == ["ggsci npg nrc", "RColorBrewer Set1"]
     SD.save_custom("Lab", ["#123456", "#abcdef"])
     assert SD.all_schemes()["Lab"] == ["#123456", "#abcdef"]
-    from refract.ui import look
 
     look.set_setting(SD.DEFAULT_KEY, "Lab")
     t = w.doc.add_table(T.make("xy", "XY", sample=True))
@@ -626,8 +626,8 @@ def test_right_click_menus_patterns_and_scheme_colours(app):
     menus.data_set(m, 0, v.canvas.lay.x(s.xs[0]))  # a column graph: one bar per data set
     titles = [a.text() for a in m.actions()]
     assert titles[:3] == ["Format This Bar", "Format Entire Data Set", "Format All Data Sets"]
-    this = m.actions()[0].menu()
-    pat = next(a.menu() for a in this.actions() if a.text() == "Fill Pattern")
+    this = look.submenu(m.actions()[0])
+    pat = next(look.submenu(a) for a in this.actions() if a.text() == "Fill Pattern")
     buttons = [a.defaultWidget() for a in pat.actions()]
     assert len(buttons) == len(formatting.PATTERNS) and isinstance(buttons[0], QToolButton)
     assert buttons[0].iconSize().width() == 56  # swatches, not words alone

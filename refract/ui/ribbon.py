@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import look
+
 ICON = QSize(24, 24)  # two rows of buttons per group, the groups side by side
 
 
@@ -53,7 +55,7 @@ class Group(QWidget):
                     b.setAutoRaise(True)
                     b.setIconSize(ICON)
                     b.setToolButtonStyle(Qt.ToolButtonIconOnly)
-                    if item.menu() is not None:
+                    if look.submenu(item) is not None:
                         b.setPopupMode(QToolButton.InstantPopup)
                     self.buttons[item.text()] = b
                     w = b

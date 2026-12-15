@@ -827,7 +827,7 @@ class MainWindow(QMainWindow):
             m.addAction(label, lambda k=key: self.pick_color(k))
         m.addAction("Reset Background, Plotting Area and Axes", self.reset_colors)
         for a in m.actions():
-            a.setEnabled(v is not None or a.text().startswith(("Set the",)) or a.menu() is not None)
+            a.setEnabled(v is not None or a.text().startswith(("Set the",)) or look.submenu(a) is not None)
             if a.__class__.__name__ == "QWidgetAction" and a.defaultWidget() is not None:
                 a.defaultWidget().setEnabled(a.isEnabled())
 

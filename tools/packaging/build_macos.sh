@@ -10,8 +10,8 @@
 #                          Unset: ad-hoc signature (runs on this Mac; Gatekeeper warns elsewhere).
 #   REFRACT_NOTARY_PROFILE notarytool keychain profile (xcrun notarytool store-credentials);
 #                          set together with a Developer ID to notarize and staple the dmg.
-#   REFRACT_TARGET_ARCH    default: this Mac's architecture. Refract is released for arm64
-#                          only (no Intel build, PLAN phase 7).
+#   REFRACT_TARGET_ARCH    default: this Mac's architecture. Releases: arm64 and x86_64,
+#                          each built on a Mac of that architecture (CI: macos-14, macos-15-intel).
 #   REFRACT_BUILD_DIR      where the app is built and signed (default ~/Library/Caches/refract-build):
 #                          outside synced folders such as ~/Documents, whose file provider adds
 #                          Finder info to .framework folders that codesign refuses. Only the dmg
