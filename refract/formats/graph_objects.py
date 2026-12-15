@@ -135,7 +135,7 @@ def _object(kind: str, ox: int, oy: int, sh: dict, text_id: int | None = None, w
         elif c.tag == 0x802B and text_id is not None:
             q[0:2] = struct.pack("<H", text_id)
         elif c.tag == 0x002C and kind == "text":
-            q = bytearray(str(sh.get("text", "")).replace("\n", "\r").encode("latin-1", "replace"))
+            q = bytearray(str(sh.get("text", "")).replace("\n", "\r").encode("cp1252", "replace"))  # as other texts
         c.payload = bytes(q)
     if kind == "text":  # the run and line ends follow the words
         n = len(next(c for c in chunks if c.tag == 0x002C).payload)

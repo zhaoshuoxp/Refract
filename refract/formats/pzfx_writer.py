@@ -22,10 +22,18 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape as _xml_escape
 
 from ..model.document import DataSet, DataTable, Project
 from .pzfx_reader import _local, parse_xml, read_table
+from .zipio import write_atomic
+
+# characters XML 1.0 cannot hold (a file with one does not open again): left out
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def escape(text: str) -> str:
+    return _xml_escape(_NOT_XML.sub("", text))
 
 
 class PzfxUnsupported(ValueError):
@@ -264,6 +272,5 @@ def save_pzfx(src: bytes, project: Project, out_path: str | None = None) -> tupl
     for s, e, new, _ in sorted(edits, reverse=True):
         out = out[:s] + new + out[e:]
     if out_path:
-        with open(out_path, "wb") as f:
-            f.write(out)
+        write_atomic(out_path, out)
     return out, [tid for *_, tid in sorted(edits)]

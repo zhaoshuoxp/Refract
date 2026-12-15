@@ -73,8 +73,10 @@ def decimals_of(values: list[Value]) -> int:
     best = 0
     for v in values:
         t = fmt_cell(v)
+        if isinstance(v, Num) and "." not in t:
+            t = t.replace(",", ".")  # a decimal comma
         if t and (not isinstance(v, str) or isinstance(v, Num)) and "." in t and "e" not in t.lower():
-            best = max(best, len(t.split(".")[1]))
+            best = max(best, len(t.strip().split(".")[1]))
     return min(best, 15)
 
 
@@ -131,6 +133,11 @@ def _replicate(values: list[Value], value_type: str = "real", attrs: list[str] |
     return r
 
 
+def _float(v: Value) -> float:
+    """The value of a number cell; a Num keeps its typed text, which may hold a decimal comma."""
+    return float(str(v).strip().replace(",", ".")) if isinstance(v, Num) else float(v)
+
+
 def _is_text(v: Value) -> bool:
     return isinstance(v, str) and not isinstance(v, Num) and v != ""
 
@@ -144,7 +151,7 @@ def _variable_set(values: list[Value], decimals: int | None = None, variable: di
     texts = [v for v in values if _is_text(v)]
     nums = [v for v in values if (isinstance(v, Num) or (isinstance(v, (int, float)) and not isinstance(v, bool)))
             and fmt_cell(v) != ""]
-    ints = sum(1 for v in nums if float(v).is_integer())
+    ints = sum(1 for v in nums if _float(v).is_integer())
     typ = (variable or {}).get("type") or ("categorical" if texts else "continuous")
     if typ == "continuous" and texts:
         typ = "categorical"

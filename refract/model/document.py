@@ -40,7 +40,7 @@ def to_number(cell: str) -> float | None:
     """Parse a stored cell. Accepts a decimal comma ("56,92015"), which Prism
     reads as a number in files written under such locales (bundled samples)."""
     s = cell.strip()
-    if not s:
+    if not s or "_" in s or not s.isascii():  # float() also takes "1_2" and non-ASCII digits: text here
         return None
     if "," in s and "." not in s and s.count(",") == 1:
         s = s.replace(",", ".")

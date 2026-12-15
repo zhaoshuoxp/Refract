@@ -77,11 +77,13 @@ def cmd_verify(a) -> int:
                     failures.append(f"graph blob {e.name} does not round-trip")
         p = read_prism(data, include_results=True)
         for t in p.tables:
-            if write_csv(table_grid(t)) != arc.read(f"data/tables/{t.table_uid}/data.csv"):
+            name = f"data/tables/{t.table_uid}/data.csv"
+            stored = arc.read(name) if arc.has(name) else b""  # an empty table has no storage folder
+            if write_csv(table_grid(t)) != stored:
                 failures.append(f"table {t.title!r}: CSV does not rebuild identically")
         if save_project(data, read_prism(data))[0] != data:
             failures.append("saving without edits changes the file")
-        failures += [f"reader: {w}" for w in p.warnings]
+        failures += [f"reader: {w}" for w in p.warnings if not w.endswith("(empty table)")]
     elif kind == "pzfx":
         p = open_document(data)
         for g in p.graphs:
@@ -149,9 +151,31 @@ def cmd_diff(a) -> int:
             else:
                 continue
             changed = True
-    ta = {t.title: t for t in pa.tables}
+    ia = [(i.title, list(i.constants), i.notes) for i in pa.infos]
+    ib = [(i.title, list(i.constants), i.notes) for i in pb.infos]
+    for k in range(max(len(ia), len(ib))):
+        x, y = (ia[k] if k < len(ia) else None), (ib[k] if k < len(ib) else None)
+        if x is None or y is None:
+            print(f"info sheet {'added' if x is None else 'removed'}: {(y or x)[0]!r}")
+            changed = True
+            continue
+        if x[0] != y[0]:
+            print(f"info sheet {k + 1} title: {x[0]!r} -> {y[0]!r}")
+            changed = True
+        ca, cb = dict(x[1]), dict(y[1])
+        for name in dict.fromkeys([n for n, _ in x[1]] + [n for n, _ in y[1]]):
+            if ca.get(name) != cb.get(name) and (name or ca.get(name) or cb.get(name)):
+                print(f"info {y[0]!r} constant {name!r}: {ca.get(name)!r} -> {cb.get(name)!r}")
+                changed = True
+        if x[2] != y[2]:
+            print(f"info {y[0]!r}: notes changed")
+            changed = True
+    # tables are matched by title; tables sharing a title, in their order
+    ta: dict[str, list[DataTable]] = {}
+    for t in pa.tables:
+        ta.setdefault(t.title, []).append(t)
     for t in pb.tables:
-        o = ta.get(t.title)
+        o = ta[t.title].pop(0) if ta.get(t.title) else None
         if o is None:
             print(f"table added: {t.title!r}")
             changed = True
@@ -166,6 +190,10 @@ def cmd_diff(a) -> int:
                 if u != v:
                     print(f"cell {t.title!r} r{r} c{c}: {u!r} -> {v!r}")
                     changed = True
+    for left in ta.values():
+        for t in left:
+            print(f"table removed: {t.title!r}")
+            changed = True
     return 1 if changed else 0
 
 
@@ -188,7 +216,10 @@ def cmd_anonymize(a) -> int:
         if n.startswith("info/") and n.endswith("sheet.json"):
             def info(j):
                 for c in j.get("constants", []):
-                    if c.get("name") in personal:
+                    name = c.get("name")
+                    if isinstance(name, dict):  # rich text (Prism 11.1): {"string", "version", "formatting"}
+                        name = name.get("string")
+                    if name in personal:
                         c["value"] = ""
                 j["notesText"] = ""
             B.edit_json(arc, n, info)

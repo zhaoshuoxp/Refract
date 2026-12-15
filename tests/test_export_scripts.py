@@ -113,7 +113,7 @@ def test_scripts_reproduce_every_analysis_and_graph(exported):
         code, out = _run(r.folder, "graphs.py")
         assert code == 0 and "DIFFERENT" not in out, (t.title, out)
         assert out.count("identical") == len(r.graphs), (t.title, out)
-        assert "pixels of the PNG" not in out, (t.title, out)  # here, the pixels too
+        assert "pixels of the PNG" not in out and "anti-aliasing" not in out, (t.title, out)  # here, the pixels too
         n_analyses += len(r.analyses)
         n_graphs += len(r.graphs)
         for a, _ in X.table_analyses(doc.project, t, doc.source_of):
@@ -173,7 +173,9 @@ def test_scripts_run_standalone_and_through_refract_run(exported, tmp_path):
     p = subprocess.run([sys.executable, "-m", "refract", "run", os.path.join(r.folder, "graphs.py")],
                        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=300, check=False)
     assert p.returncode == 0 and "identical" in p.stdout and "DIFFERENT" not in p.stdout, p.stdout + p.stderr
-    assert "pixels of the PNG" not in p.stdout, p.stdout
+    # a fresh interpreter: the same drawing (SVG); Qt's glyph cache can still change the
+    # anti-aliasing of a few text pixels, depending on what the process drew first
+    assert "pixels of the PNG" not in p.stdout and "differ in size" not in p.stdout, p.stdout
     assert os.path.exists(os.path.join(r.folder, "graphs", "01_" + R.slug(r.graphs[0]) + ".pdf"))
 
 

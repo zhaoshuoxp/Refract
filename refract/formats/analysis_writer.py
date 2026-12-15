@@ -8,8 +8,6 @@ views itself when it saves.
 
 from __future__ import annotations
 
-import string
-
 from . import bundle as B
 from .bundle_builder import new_token, new_uid
 from .zipio import ZipArchive
@@ -131,6 +129,17 @@ def _fill_col_refs(content, uids: list[str], set_title) -> None:
             _fill_col_refs(v, uids, set_title)
 
 
+def _letters(i: int) -> str:
+    """A data set's letter as Prism writes it: A ... Z, AA, AB ... (seen in a
+    Prism-saved analysis of 50 data sets)."""
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
 def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet_uid: str,
                  dataset_uids: list[str] | None = None, title: str | None = None,
                  schema_id: str | None = None) -> str:
@@ -144,7 +153,7 @@ def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet
         ti = j.get("title")
         return ti.get("string") if isinstance(ti, dict) else (ti or "")
 
-    inputs = [{"uid": u, "title": set_title(u), "idx": string.ascii_uppercase[t["dataSets"].index(u)]} for u in sets]
+    inputs = [{"uid": u, "title": set_title(u), "idx": _letters(t["dataSets"].index(u))} for u in sets]
     _fill_control(content, inputs)
     _fill_x_control(content, t, set_title)
     _fill_col_refs(content, list(t["dataSets"]), set_title)

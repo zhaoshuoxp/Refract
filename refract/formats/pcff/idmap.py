@@ -290,10 +290,12 @@ def map_survival_datasets(chunks: list[Chunk], fen_map: dict[int, int]) -> None:
 
 
 def set_graph_name(chunks: list[Chunk], name: str) -> None:
-    """0x0009 holds the graph sheet's name, NUL-terminated."""
+    """0x0009 holds the graph sheet's name, NUL-terminated, in Windows-1252;
+    a character outside it is stored as "?" (as Prism stores it: the name
+    with every character is in the sheet's JSON)."""
     for c in chunks:
         if c.tag == 0x0009 and c.payload is not None:
-            c.payload = name.encode("latin-1") + b"\x00"
+            c.payload = name.encode("cp1252", errors="replace") + b"\x00"
             return
 
 

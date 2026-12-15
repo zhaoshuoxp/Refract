@@ -41,6 +41,30 @@ def _title(j: dict) -> str | None:
     return t
 
 
+def _plain(v) -> str:
+    """A stored text: plain, or rich text {"string", "version", "formatting"} (Prism 11.1)."""
+    if isinstance(v, dict):
+        v = v.get("string")
+    return v if isinstance(v, str) else ("" if v is None else str(v))
+
+
+def _subcolumn_titles(j: dict) -> list[list[str]]:
+    """A nested table's subcolumn titles, [data set][subcolumn] ("" where none is stored)."""
+    out: list[list[str]] = []
+    for e in j.get("titles") or []:
+        c = e.get("column") if isinstance(e, dict) else None
+        if not isinstance(c, int) or c < 0:
+            continue
+        while len(out) <= c:
+            out.append([])
+        for r in e.get("replicates") or []:
+            k = r.get("replicate") if isinstance(r, dict) else None
+            if isinstance(k, int) and k >= 0:
+                out[c].extend([""] * (k + 1 - len(out[c])))
+                out[c][k] = _plain(r.get("name"))
+    return out
+
+
 def _replicate_specs(j: dict) -> list[tuple[list[int], dict]]:
     """[(subcolumn indexes, replicate dict)] for both `replicates` and
     `replicate ranges` encodings."""
@@ -121,13 +145,13 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
         j = load(t["xDataSet"])
         series = _series(j) if (j.get("format") == "series" or t.get("xDataSetFormat") == "series") else None
         if series is not None:
-            x = DataSet(_title(j), [], "X", "series", j["uid"], j.get("fenID"), {}, series, raw=j)
+            x = DataSet(_title(j), [], "X", "series", j["uid"], j.get("fenID"), generated=series, raw=j)
         else:
             xk = subcolumns_for(t.get("xDataSetFormat") or j.get("format") or "y_single")
             x = DataSet(_title(j), take(xk), "X", j.get("format"), j["uid"], j.get("fenID"), raw=j, **_cell_meta(j))
     if t.get("subcolumnTitlesDataSet"):
         j = load(t["subcolumnTitlesDataSet"])
-        st = DataSet(_title(j), [], "SUBTITLES", j.get("format"), j["uid"], j.get("fenID"), {}, raw=j)
+        st = DataSet(_title(j), _subcolumn_titles(j), "SUBTITLES", j.get("format"), j["uid"], j.get("fenID"), raw=j)
     datasets = []
     for uid in t["dataSets"]:
         j = load(uid)
@@ -137,7 +161,12 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
             expr = vs.get("expression") or vs.get("formula") or json.dumps(vs)[:200]
             ds.formula = str(expr)
         datasets.append(ds)
-    if col != n_cols:
+    if st is not None:  # a default name ("<data set title> <n>") is no title of its own: it follows the data set's
+        for c, names in enumerate(st.subcolumns[:len(datasets)]):
+            for r, name in enumerate(names):
+                if name == f"{datasets[c].title or ''} {r + 1}":
+                    names[r] = ""
+    if col != n_cols and arc.has(path):  # (a table without storage holds no columns)
         warnings.append(f"{sheet.get('title')}: column mapping used {col} of {n_cols} columns")
     return DataTable(
         title=sheet.get("title", ""), kind=t["format"], data_format=t["dataFormat"], datasets=datasets,
@@ -165,8 +194,9 @@ def read_prism(path_or_bytes: str | bytes, include_results: bool = False) -> Pro
         n = f"info/{u}/sheet.json"
         if arc.has(n):
             j = json.loads(arc.read(n))
-            p.infos.append(InfoSheet(j.get("title", ""), [(c.get("name", ""), c.get("value", "")) for c in j.get("constants", [])],
-                                     j.get("notesText", ""), u))
+            p.infos.append(InfoSheet(_plain(j.get("title", "")),
+                                     [(_plain(c.get("name", "")), _plain(c.get("value", ""))) for c in j.get("constants", [])],
+                                     _plain(j.get("notesText", "")), u))
     for u in sheets.get("analyses", []):
         base = f"analyses/{u}"
         if not arc.has(f"{base}/sheet.json"):

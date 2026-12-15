@@ -74,9 +74,9 @@ def _label(t: DataTable, d: DataSet, s: int, n: int) -> str:
         return f"{title} [Y{s + 1}]"
     sub = ""
     if t.subcolumn_titles is not None:  # nested: the subcolumn titles
-        cells = t.subcolumn_titles.subcolumns[0] if t.subcolumn_titles.subcolumns else []
-        k = sum(len(x.subcolumns) for x in t.datasets[:t.datasets.index(d)]) + s
-        sub = cells[k] if k < len(cells) else ""
+        titles = t.subcolumn_titles.subcolumns  # [data set][subcolumn]
+        c = next(i for i, x in enumerate(t.datasets) if x is d)
+        sub = titles[c][s] if c < len(titles) and s < len(titles[c]) else ""
     return f"{title} [{sub or s + 1}]"
 
 
@@ -243,6 +243,10 @@ def main() -> int:
             png = "the PNG is the same" if pixels else (where if n < 0 else f"{{n}} pixels of the PNG differ: {{where}}")
             if drawing and pixels:
                 print(f"{{'identical':10s}} {{g['title']}}")
+            elif drawing and n >= 0:
+                # the same shapes and text at the same coordinates: only the anti-aliasing of some
+                # text differs (Qt caches glyph bitmaps, so it depends on what the process drew before)
+                print(f"{{'identical':10s}} {{g['title']}} (the same drawing; text anti-aliasing differs in {{n}} PNG pixels)")
             elif drawing:
                 print(f"{{'identical':10s}} {{g['title']}} (the same drawing, but {{png}})")
             else:
@@ -352,13 +356,16 @@ def export_table(project, table: DataTable, out_dir: str, results, source, other
     report = Exported(folder)
     date = datetime.date.today().isoformat()
     fill = {"app": about.APP_NAME, "version": about.VERSION, "date": date, "title": table.title}
+    # the scripts name the table in their docstring: a backslash or a quote of the title is escaped there
+    quoted = table.title.replace("\\", "\\\\").replace('"', '\\"')
+    in_script = {**fill, "title": quoted}
 
     spec, titles, cells = table_spec(table)
     csv_name = name + ".csv"
     write_csv(os.path.join(folder, csv_name), titles, cells)
     with open(os.path.join(folder, "table.py"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(TABLE_PY.format(doc=f'Data table "{table.title}" for the scripts beside it: load() rebuilds it.',
-                                script="table.py", csv=csv_name, spec=_literal(spec), **fill))
+        f.write(TABLE_PY.format(doc=f'Data table "{quoted}" for the scripts beside it: load() rebuilds it.',
+                                script="table.py", csv=csv_name, spec=_literal(spec), **in_script))
 
     used: set[str] = set()
     specs = []
@@ -377,9 +384,9 @@ def export_table(project, table: DataTable, out_dir: str, results, source, other
         elif "error" in r:
             report.skipped.append(f'analysis "{a.title}": no results in the app either ({r["error"]})')
     with open(os.path.join(folder, "analyses.py"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(ANALYSES_PY.format(doc=f'Statistics of data table "{table.title}": computes its analyses.',
+        f.write(ANALYSES_PY.format(doc=f'Statistics of data table "{quoted}": computes its analyses.',
                                    script="analyses.py", analyses=_literal(specs),
-                                   versions=versions(), **fill))
+                                   versions=versions(), **in_script))
 
     used = set()
     gspecs = []
@@ -398,8 +405,8 @@ def export_table(project, table: DataTable, out_dir: str, results, source, other
         report.skipped.append(f'graph "{title}": made in Prism (its drawing comes from the Prism file); '
                               "Refract graphs of the table are exported")
     with open(os.path.join(folder, "graphs.py"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(GRAPHS_PY.format(doc=f'Graphs of data table "{table.title}": draws them as the app does.',
-                                 script="graphs.py", graphs=_literal(gspecs), **fill))
+        f.write(GRAPHS_PY.format(doc=f'Graphs of data table "{quoted}": draws them as the app does.',
+                                 script="graphs.py", graphs=_literal(gspecs), **in_script))
 
     skipped = ("\nNot reproduced:\n" + "".join(f"  - {s}\n" for s in report.skipped)) if report.skipped else ""
     with open(os.path.join(folder, "README.txt"), "w", encoding="utf-8") as f:

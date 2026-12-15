@@ -754,6 +754,8 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
                 notes.append("dashed drawn lines (Prism draws them solid)")
             if any(k in n for n in boxes for k in formatting.STYLE_KEYS):
                 notes.append("text boxes' fonts and styles (Prism uses its default)")
+            if measure is not None and not all(TX.encodable(str(n.get("text", ""))) for n in boxes):
+                notes.append("text boxes: characters outside Windows-1252 (shown as ?)")
     if any(k in v for key, v in texts.items() if key.startswith("bracket.") and isinstance(v, dict)
            for k in ("color", "width", "dx", "dy")):
         notes.append("significance brackets moved or restyled")

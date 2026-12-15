@@ -12,7 +12,10 @@ re-checked by tests/test_zipio.py against the local corpus.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import struct
+import tempfile
 import zlib
 from dataclasses import dataclass, field
 
@@ -23,6 +26,39 @@ EOCD_SIG = b"PK\x05\x06"
 # Prism's deflate parameters (byte-exact with stock zlib).
 PRISM_LEVEL = 2
 PRISM_MEMLEVEL = 9
+
+
+def write_atomic(path: str, data: bytes) -> None:
+    """Write a file whole or not at all: into a temporary file beside it,
+    which then takes its place. An error part-way (a full disk, a crash)
+    leaves the file that was there as it was."""
+    target = os.path.realpath(path)  # a link keeps pointing at the file written
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix="." + os.path.basename(target) + ".",
+                                   suffix=".tmp")
+    except PermissionError:
+        if not os.path.isfile(target):
+            raise
+        with open(target, "wb") as f:  # a folder that takes no new files: the file itself can still be written
+            f.write(data)
+        return
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            mode = os.stat(target).st_mode & 0o7777
+        except OSError:  # a new file: what open() would give it
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def prism_deflate(data: bytes) -> bytes:
@@ -221,5 +257,4 @@ class ZipArchive:
         return bytes(out)
 
     def save(self, path: str) -> None:
-        with open(path, "wb") as f:
-            f.write(self.to_bytes())
+        write_atomic(path, self.to_bytes())

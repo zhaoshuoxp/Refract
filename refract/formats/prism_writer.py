@@ -24,7 +24,7 @@ from . import bundle_builder as BB
 from . import cellmeta
 from .bundle_builder import new_token
 from .prism_reader import _title, read_table
-from .zipio import ZipArchive
+from .zipio import ZipArchive, write_atomic
 
 
 def table_grid(t: DataTable) -> list[list[str]]:
@@ -44,7 +44,10 @@ def write_csv(grid: list[list[str]]) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
     for row in grid:
-        w.writerow(row)
+        if row == [""]:  # a one-column table's empty cell is an empty line in Prism's CSV (the csv module writes "")
+            buf.write("\n")
+        else:
+            w.writerow(row)
     return buf.getvalue().encode("utf-8")
 
 
@@ -126,12 +129,36 @@ def table_changed(arc: ZipArchive, t: DataTable) -> bool:
             or _shape(current) != _shape(t))
 
 
+def _refit_formatting(rich: dict, old_len: int, new_len: int) -> None:
+    """Formatting runs of a rich text ("range": "first~last" characters) after
+    its string changed length: a run that reached the end reaches the new end,
+    a run beyond it is dropped (runs never point outside the string)."""
+    runs = []
+    for f in rich["formatting"]:
+        try:
+            first, _, last = str(f["range"]).partition("~")
+            a, b = int(first), int(last or first)
+        except (KeyError, TypeError, ValueError):
+            return  # a form not seen before: left as stored
+        if b >= old_len - 1:
+            b = new_len - 1
+        if a <= b:
+            runs.append({**f, "range": f"{a}~{b}" if "~" in str(f["range"]) or a != b else str(a)})
+    if runs:
+        rich["formatting"] = runs
+    else:
+        del rich["formatting"]
+
+
 def _set_title(j: dict, title: str | None) -> None:
     """Keep the stored form of the title (plain or {"string", "version"})."""
     if (_title(j) or "") == (title or ""):
         return
     if isinstance(j.get("title"), dict):
+        old = j["title"].get("string") or ""
         j["title"]["string"] = title or ""
+        if isinstance(j["title"].get("formatting"), list):
+            _refit_formatting(j["title"], len(old), len(title or ""))
     elif title:
         j["title"] = title
     else:
@@ -182,15 +209,19 @@ def write_table(arc: ZipArchive, t: DataTable) -> list[str]:
     touched = _structure(arc, t)
     grid = table_grid(t)
     base = f"data/tables/{t.table_uid}"
-    arc.put(f"{base}/data.csv", write_csv(grid))
+    BB._put(arc, f"{base}/data.csv", write_csv(grid))
     touched.append(f"{base}/data.csv")
-    content = B.get_json(arc, f"{base}/content.json")
     ncols = len(grid[0]) if grid else t.column_count()
+    if arc.has(f"{base}/content.json"):
+        content = B.get_json(arc, f"{base}/content.json")
+    else:  # an empty table Prism saved without its storage folder: made here, as for a new table
+        content = {"$id": "sheets/data_sheet/data_table/data_table_storage.schema.json", "numberOfColumns": -1,
+                   "numberOfRows": -1, "version": 1 if t.kind == "multivariable" else 6}
     if content.get("numberOfRows") != t.n_rows or content.get("numberOfColumns") != ncols:
         content["numberOfRows"], content["numberOfColumns"] = t.n_rows, ncols
-        B.put_json(arc, f"{base}/content.json", content)
+        BB._put(arc, f"{base}/content.json", BB.prismjson.dumps_storage(content))
         touched.append(f"{base}/content.json")
-    arc.put(f"{base}/data.dt", new_token().encode())
+    BB._put(arc, f"{base}/data.dt", new_token().encode())
     touched.append(f"{base}/data.dt")
     for d in [*t.datasets, *([t.row_titles] if t.row_titles else []), *([t.x] if t.x and t.x.generated is None else [])]:
         if d.uid is None:
@@ -216,8 +247,7 @@ def save_project(src: str | bytes, project: Project, out_path: str | None = None
             touched += write_table(arc, t)
     out = arc.to_bytes()
     if out_path:
-        with open(out_path, "wb") as f:
-            f.write(out)
+        write_atomic(out_path, out)
     return out, touched
 
 
@@ -265,9 +295,25 @@ def forget(t: DataTable) -> None:
             d.uid = d.fen = d.raw = None
 
 
-def insert_new_table(arc: ZipArchive, t: DataTable) -> str:
+def x_error_dropped(t: DataTable) -> bool:
+    """True for a table whose X holds error values next to the X values (a
+    .pzfx XFormat="error" table): a bundle written here holds X values only."""
+    return t.x is not None and t.x.generated is None and len(t.x.subcolumns) > 1
+
+
+def insert_new_table(arc: ZipArchive, t: DataTable, notes: list[str] | None = None) -> str:
     """Insert a table made in Refract (or converted from a .pzfx): its cells
-    as typed, then what spec_of cannot carry (excluded values) as an edit."""
+    as typed, then what spec_of cannot carry (excluded values) as an edit.
+    X error values are not written (the new bundle's X is one column): they
+    leave the model too, so the cells written match the table's column
+    layout, and `notes` is told."""
+    if x_error_dropped(t):
+        t.x.subcolumns = t.x.subcolumns[:1]
+        for meta in (t.x.cell_attributes, t.x.cell_alignments, t.x.cell_text_formats):
+            for key in [k for k in meta if k[0] != 0]:
+                del meta[key]
+        if notes is not None:
+            notes.append(f"{t.title}: X error values are not written to .prism (X values only)")
     uid = BB.insert_table(arc, spec_of(t))
     adopt(t, arc, uid)
     if table_changed(arc, t):
