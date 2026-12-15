@@ -49,6 +49,7 @@ class Inputs:
     row_titles: list[str] | None = None
     x_values: list | None = None
     summary: bool = False  # the columns rebuilt from entered mean, SD and N
+    row_means: bool = False  # several rows of entered means: each row's mean is one value (MEAN_VALUES_ANALYZED)
 
 
 def _letters(i: int) -> str:
@@ -99,13 +100,14 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
         return Inputs(columns, titles)
     summary = analysis_class in SUMMARY_OK and t.data_format in SUMMARY_FORMATS
     filled = _summary_rows(t, sets) if summary else []
+    row_means = False
     if analysis_class in XY_MEANS:
         columns = [_row_means([col(i, k) for k in range(n)]) for i in sets]
     elif summary and len(filled) > 1:
         # several rows of entered means: each row's mean is one value, SD and N unused (Prism 11.1 probe,
         # 2026-12-15: a three-row grouped Mean/SD/N table gave a t test of the three means, df = 4)
         columns = [_trim(col(i, 0)) for i in sets]
-        summary = False
+        summary, row_means = False, True
     elif summary:  # one row (the first; verified on column tables): entered mean, SD (or SEM) and N
         columns = [_from_summary(t, i) for i in sets]
     elif analysis_class in COLUMNS or analysis_class in WHOLE_TABLE:
@@ -127,7 +129,7 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
     if x is not None:
         x = [(v if not (t.x.is_excluded(0, r) if t.x.generated is None else False) else None)
              for r, v in enumerate((x + [None] * rows)[:rows])]
-    return Inputs(columns, titles, row_titles, x, summary)
+    return Inputs(columns, titles, row_titles, x, summary, row_means)
 
 
 def _summary_rows(t: DataTable, sets: list[int]) -> list[int]:
@@ -401,6 +403,9 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
     out = engine.compute(analysis_class, content, i.columns, i.titles, i.row_titles, i.x_values)
     if analysis_class == "ONE_WAY_ANOVA" and not as_stored:
         _real_discoveries(out, content)
+    if i.row_means and isinstance(out.get("status"), dict) and \
+            "MEAN_VALUES_ANALYZED" not in out["status"].setdefault("warning", []):
+        out["status"]["warning"].append("MEAN_VALUES_ANALYZED")  # Prism 11.1 probe (E-audit3)
     if i.summary:
         return engine.from_summary(analysis_class, out, i.columns, i.titles, content)
     if analysis_class == "T_TESTS_AND_NONPARAMETRIC" and (t.kind in ("xy", "grouped") or (

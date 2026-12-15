@@ -20,7 +20,7 @@ def test_score_vanishes_and_breslow_equals_efron_without_ties():
     x = rng.normal(size=(40, 2))
     t = rng.exponential(1 / np.exp(x @ [0.5, -0.3]))
     d = (rng.random(40) < 0.7).astype(int)
-    b, ll, h = CX.fit(t, d, x)
+    b, ll, _h = CX.fit(t, d, x)
     _, g, _ = CX.partial_loglik(b, t, d, x, True)
     assert np.abs(g).max() < 1e-9
     # no ties: the Efron term reduces to the plain partial likelihood

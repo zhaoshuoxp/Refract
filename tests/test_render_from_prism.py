@@ -108,7 +108,7 @@ def test_plot_rect_and_legend_boxes():
     g = from_prism.graph(p, 0)
     lay = qt.layout(g)
     # placed from the file, the legend lands where Prism's default puts it
-    cx, cy, tx = lay.legend[0]
+    cx, _cy, _tx = lay.legend[0]
     assert cx == pytest.approx(lay.plot[2] + 40.5, abs=0.2)
 
 

@@ -45,9 +45,9 @@ KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
          ("d", "nl_molar"),
          # parallel analysis simulates random data sets: Prism's random numbers are not Refract's
          ("d", "pca_pa_0"), ("d", "pca_pa_1"), ("d", "pca_pa_2"),
-         # E-audit3, for the record: Prism t-tests the row means of a multi-row Mean/SD/N table (with the
-         # warning MEAN_VALUES_ANALYZED), and a blank SD gives t = 0, P = 1, SE +inf; Refract does neither
-         ("e", "sum_grouped_sample"), ("e", "sum_grouped_changed"), ("e", "sum_col_blank_sd")}
+         # Mean/SD/N with a blank SD (N > 1): Prism takes the SD as the largest double (SE 5.7e307) and
+         # reports t = 0, P = 1 next to a variance test with P = 0; Refract has no data for that group
+         ("e", "sum_col_blank_sd")}
 # Accepted differences in single fields: (set, case) -> path fragments
 KNOWN_FIELDS = {
     # the status strings only (every number agrees): a Mann-Whitney test of two constant groups is
@@ -57,8 +57,6 @@ KNOWN_FIELDS = {
     ("c", "xy_line"): ("pearsonTestModel/col-1/col0/status",),
     # Refract has no compact letter display for a two-way comparison of every cell
     ("e", "tw_norep_cells"): ("compactLetterDisplay",),
-    # X with each Y: Prism halves P for one tail (E-audit3); Refract reports the two-tailed P
-    ("e", "corr_xy_complete"): ("pearsonTestModel/col-1/col0/pValue", "pearsonTestModel/col-1/col1/pValue"),
 }
 
 
