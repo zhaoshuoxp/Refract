@@ -482,10 +482,9 @@ def comparison_summaries(project: Project, t: DataTable | None) -> list[str]:
     for a in project.analyses:
         if t.sheet_uid not in a.input_sheets and t.table_uid not in a.input_sheets:
             continue
-        cmp = native.comparisons(a.results)
-        if cmp:
+        if native.pairwise(a.results):  # every comparison in stored order ("" without a valid P value)
             st = report.Style.of(a.parameters)
-            return [report.stars(p, st) for _first, _second, p in cmp]
+            return [label for _first, _second, label in native.marks(a.results, st)]
     return []
 
 

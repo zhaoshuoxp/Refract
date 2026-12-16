@@ -13,6 +13,8 @@ import math
 import numpy as np
 from scipy import stats
 
+from .numeric import Summary, moments, reference
+
 
 def percentile(sorted_x: np.ndarray, p: float) -> float:
     n = len(sorted_x)
@@ -27,40 +29,67 @@ def percentile(sorted_x: np.ndarray, p: float) -> float:
 
 
 def _t_ci(mean: float, se: float, n: int, level: float) -> dict:
-    if n < 2 or not math.isfinite(se):
-        return {"lower": math.nan, "upper": math.nan, "level": level}
+    if n < 2 or not math.isfinite(se):  # Prism 11.1: "undefined" (probe set k, desc_one_zero)
+        return {"lower": "undefined", "upper": "undefined", "level": level}
     t = stats.t.ppf(0.5 + level / 200, n - 1)
     return {"lower": mean - t * se, "upper": mean + t * se, "level": level}
 
 
+def _describe_summary(g: Summary, confidence_level: float) -> dict:
+    """A group entered as mean, SD and N: what those give (n, mean, SD, SEM and the mean's CI), from
+    the entered numbers themselves (H09, E-audit6)."""
+    m = moments(g)
+    out: dict = {"n": m.n}
+    if not m.n:
+        return out
+    if m.n == 1:  # Prism 11.1's t test of one value: SD and SEM 0, the interval undefined (corpus c/t_single)
+        out.update(sum=m.mean, mean=m.mean, sd=0.0, meanSE=0.0,
+                   meanCI={"lower": "undefined", "upper": "undefined", "level": confidence_level})
+        return out
+    sd = math.sqrt(m.var)
+    se = sd / math.sqrt(m.n)
+    ci = _t_ci(m.mean, se, m.n, confidence_level)
+    out.update(sum=m.mean * m.n, mean=m.mean, sd=sd, meanSE=se,
+               meanCI={k: float(v) if k != "level" else v for k, v in ci.items()})
+    return out
+
+
 def describe(values, confidence_level: float = 95.0, percentile_level: float = 90.0) -> dict:
+    if isinstance(values, Summary):
+        return _describe_summary(values, confidence_level)
     x = np.asarray([v for v in values if v is not None and math.isfinite(v)], dtype=float)
     n = len(x)
     out: dict = {"n": n}
     if n == 0:
         return out
     xs = np.sort(x)
-    mean = float(x.mean())
+    # moments about a value of the data: a large common baseline stays out of their rounding (E-audit5)
+    ref = reference(x)
+    mo = moments(x, ref)
+    c = x - ref
+    mean = mo.mean
     out["sum"] = float(x.sum())
     out["mean"] = mean
     # identical values have no spread: SD exactly 0, although their floating-point mean need not equal
     # them (0.1 x 3 -> 0.10000000000000002; Prism 11.1 stores SD 0, E-audit4)
-    sd = (0.0 if np.ptp(x) == 0 else float(x.std(ddof=1))) if n > 1 else math.nan
-    se = sd / math.sqrt(n) if n > 1 else math.nan
+    # one value: SD and SEM 0, the CI undefined, as Prism 11.1 stores them for column statistics and
+    # multiple-variables descriptive statistics alike (probe set k, desc_one_zero / mv_desc_one_zero)
+    sd = math.sqrt(mo.var) if n > 1 else 0.0
+    se = sd / math.sqrt(n) if n > 1 else 0.0
     out["sd"] = sd
     out["meanSE"] = se
     out["meanCI"] = _t_ci(mean, se, n, confidence_level)
-    out["coeffOfVariation"] = sd / abs(mean) * 100 if n > 1 and mean != 0 else math.nan  # Prism: SD/|mean|
+    # Prism: SD/|mean|; a mean of 0 leaves it undefined (zeros, probe set k)
+    out["coeffOfVariation"] = sd / abs(mean) * 100 if mean != 0 else "undefined"
     if n > 2 and sd > 0:
-        z = (x - mean) / sd
+        z = (c - mo.offset) / sd
         out["skewness"] = float(n / ((n - 1) * (n - 2)) * np.sum(z ** 3))
     if n > 3 and sd > 0:
-        z = (x - mean) / sd
+        z = (c - mo.offset) / sd
         out["kurtosis"] = float(n * (n + 1) / ((n - 1) * (n - 2) * (n - 3)) * np.sum(z ** 4)
                                 - 3 * (n - 1) ** 2 / ((n - 2) * (n - 3)))
-    if n > 1:
-        out["qcLines"] = {f"mean{s}{k}SD": mean + (1 if s == "Plus" else -1) * k * sd
-                          for s in ("Minus", "Plus") for k in (3, 2, 1)}
+    out["qcLines"] = {f"mean{s}{k}SD": mean + (1 if s == "Plus" else -1) * k * sd
+                      for s in ("Minus", "Plus") for k in (3, 2, 1)}
     out["minimum"] = float(xs[0])
     out["firstQuartile"] = percentile(xs, 0.25)
     out["median"] = percentile(xs, 0.5)
@@ -79,6 +108,9 @@ def describe(values, confidence_level: float = 95.0, percentile_level: float = 9
             out["geometricSD"] = float(np.exp(lsd))
             ci = _t_ci(float(lx.mean()), lsd / math.sqrt(n), n, confidence_level)
             out["geometricMeanCI"] = {"lower": math.exp(ci["lower"]), "upper": math.exp(ci["upper"]), "level": confidence_level}
+        else:  # one value: geometric SD factor 1, the interval undefined (Prism 11.1, probe set k)
+            out["geometricSD"] = 1.0
+            out["geometricMeanCI"] = {"lower": "undefined", "upper": "undefined", "level": confidence_level}
     return out
 
 

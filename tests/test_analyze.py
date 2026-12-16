@@ -356,8 +356,10 @@ def test_interpolation_standard_curve():
     assert rows[2][0] is None  # below zero, with every standard X at least zero: not reported
     assert fit["runsTest"]["status"] == "VALID" and out["dataSummary"]["col0"]["value"]["yValuesAnalyzed"] == 5
     assert IP.limits([2.0, 32.0]) == (0.0, 47.0) and IP.limits([-10.0, 10.0]) == (-20.0, 20.0)
-    # replicates: the replicates test, and the unknowns read off one by one and as row means
-    rep = IP.interpolate(params, x[:6], [[y[:6], [v + 0.01 for v in y[:6]]]], ["A"], "y_replicates")
+    # replicates: the replicates test (as Prism's diagnostics for Y replicates ask, E-audit6 probe
+    # interp_subcols), and the unknowns read off one by one and as row means
+    rep_params = {**params, "diagnostics": {"runsTest": False, "replicatesTest": True}}
+    rep = IP.interpolate(rep_params, x[:6], [[y[:6], [v + 0.01 for v in y[:6]]]], ["A"], "y_replicates")
     m = rep["models"]["col0"]["value"]
     assert m["replicatesTest"]["status"] == "VALID" and "runsTest" not in m
     assert len(rep["_tables"]["Interpolated  X replicates"]["rows"]) == 2

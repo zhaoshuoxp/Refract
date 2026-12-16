@@ -12,7 +12,8 @@ import numpy as np
 from scipy import stats
 
 from .descriptive import describe
-from .two_sample import WILCOXON_EXACT_MAX, no_spread, snap
+from .numeric import entered_differences, moments, reference
+from .two_sample import WILCOXON_EXACT_MAX, no_spread
 
 
 def _p(value: float, alpha: float) -> dict:
@@ -32,9 +33,13 @@ def t_test(x, mu: float, alpha: float = 0.05, level: float = 95.0) -> dict:
         return {"tTestModel": {"status": "TOO_FEW_POINTS"}, "descriptiveStatistics": desc}
     if no_spread(x):  # every value equal (0.1 x 3 too, E-audit4): no t (verified, Prism's status of the test)
         return {"tTestModel": {"status": "VALID", "tTest": {"status": "SD_ZERO"}}, "descriptiveStatistics": desc}
-    sd = float(x.std(ddof=1))
+    # moments about a value of the data, the discrepancy as its offset plus (that value - mu): neither a
+    # large baseline nor a hypothetical value shifted with the data enters the rounding (H12, E-audit6)
+    ref = reference(x)
+    m = moments(x, ref)
+    sd = math.sqrt(m.var)
     se = sd / math.sqrt(n)
-    disc = float(x.mean() - mu)
+    disc = m.offset + (ref - mu)
     t = abs(disc) / se
     df = n - 1
     tc = stats.t.ppf(1 - (1 - level / 100) / 2, df)
@@ -74,7 +79,7 @@ def wilcoxon_signed_rank(x, mu: float, alpha: float = 0.05, pratt: bool = True) 
     drop the zero ranks; otherwise Wilcoxon's method (drop zeros first)."""
     x = _clean(x)
     n = len(x)
-    d = snap(x - mu)  # equal differences tie (see two_sample.snap)
+    d = entered_differences(mu, x)  # equal differences tie, distinct values keep their order (numeric)
     zeros = int((d == 0).sum())
     desc_all = describe(list(x))
     desc = {k: desc_all[k] for k in ("n", "minimum", "firstQuartile", "median", "thirdQuartile", "maximum") if k in desc_all}

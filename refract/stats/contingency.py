@@ -326,6 +326,11 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
     if not np.isfinite(m).all() or (m < 0).any():
         raise ValueError("a contingency table holds counts: every cell needs a value of zero or more")
     nr, nc = m.shape
+    if (m != np.floor(m)).any():
+        # counts that are not whole numbers: Prism 11.1 computes nothing, neither the test (chi-square or
+        # Fisher) nor any derived measure (risk, odds, proportions), whatever the options (E-audit6, H25)
+        return {"status": {"error": "INVALID_INPUT_DATA_VALUE", "warning": []},
+                "dataSummary": {"rowCount": float(nr), "colCount": float(nc)}}
     method = calc.get("method", "FISHER_EXACT_TEST")
     # Prism's warnings (every Prism-saved contingency analysis, E-audit4): a chi-square test of a 2 x 2
     # table (whatever the counts) -> FISHER_TEST_IS_BETTER_THAN_CHI2_TEST; an R x C chi-square with small
@@ -333,8 +338,6 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
     # (2 x 2 only: R x C is two-sided anyway) -> ONE_SIDED_P_VALUE
     warnings = ["FISHER_TEST_IS_BETTER_THAN_CHI2_TEST"] if method != "FISHER_EXACT_TEST" and m.shape == (2, 2) else []
     out: dict = {"status": {"error": "VALID", "warning": warnings}}
-    if method == "FISHER_EXACT_TEST" and (m != np.floor(m)).any():
-        raise ValueError("Fisher's exact test needs whole-number counts")
     if method == "FISHER_EXACT_TEST":
         if m.shape == (2, 2):
             # one-tailed: the smaller one-sided P (verified)
@@ -360,7 +363,7 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
         out["chiSquareTest"] = t
     if one_tailed and m.shape == (2, 2):
         warnings.append("ONE_SIDED_P_VALUE")
-    a, b, c, d = (int(v) for v in (m[0, 0], m[0, 1], m[1, 0], m[1, 1]))
+    a, b, c, d = (int(v) for v in (m[0, 0], m[0, 1], m[1, 0], m[1, 1]))  # whole numbers (checked above)
     n1, n2 = a + b, c + d
     if calc.get("relativeRisk", {}).get("calculate"):
         rr = _div(a / n1, c / n2)

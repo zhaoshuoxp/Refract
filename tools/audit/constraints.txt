@@ -1,0 +1,25 @@
+# Exact versions for the audit run (CI and local), matching the environment the audit was made in:
+#   python -m pip install -e ".[test]" -c tools/audit/constraints.txt
+# The boundary expectations record Python warning texts and the golden snapshot numbers, so CI uses
+# the same numerical stack. Update deliberately: bump here, rerun python -m tools.audit --full, and
+# regenerate/review tests/audit/boundary_expectations.csv and golden.json if they move.
+numpy==2.5.4
+scipy==1.18.1
+PySide6-Essentials==6.12.0
+shiboken6==6.12.0
+pytest==9.2.0
+pluggy==1.7.0
+iniconfig==2.3.1
+pygments==2.21.0
+hypothesis==6.176.0
+sortedcontainers==2.4.0
+statsmodels==0.15.0
+patsy==1.0.3
+pandas==3.1.2
+python-dateutil==4.0.0
+six==1.17.0
+tzdata==2026.6
+packaging==26.3
+ruff==0.17.5
+pypdfium2==5.15.2
+pillow==13.0.0

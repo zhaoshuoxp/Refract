@@ -15,6 +15,8 @@ import math
 import numpy as np
 from scipy import stats
 
+from .numeric import reference
+
 
 def _p(value: float, alpha: float = 0.05) -> dict:
     return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
@@ -65,24 +67,33 @@ def multifactor(y, factors: list[list], names: list[str], terms: list[list[int]]
         levels.append(len(order))
     blocks = [_term_matrix(t, codes, levels) for t in terms]
     full = np.hstack(blocks)
-    sse_full, beta = _sse(full, yv)
+    ref = reference(yv)
+    yc = yv - ref  # sums of squares about a data value: translation invariant (E-audit6)
+    sse_full, beta = _sse(full, yc)
+    beta_c = beta  # the coefficients of the centred data: differences of LS means without the baseline
+    if [] in terms:  # the intercept absorbs the centring value: the coefficients of the data as entered
+        beta = beta.copy()
+        beta[sum(b.shape[1] for b in blocks[:terms.index([])])] += ref
+    else:  # no intercept: refit the data as entered (the centring needs an intercept)
+        sse_full, beta = _sse(full, yv)
+        yc, beta_c = yv, beta
     n = len(yv)
     rank_full = np.linalg.matrix_rank(full)
     df_res = n - rank_full
     if df_res <= 0:
         raise ValueError("no residual degrees of freedom: every cell has one value (or the model fits exactly)")
     ms_res = sse_full / df_res
-    if not float(((yv - yv.mean()) ** 2).sum()) > 0:
+    sst = float(((yc - yc.mean()) ** 2).sum())
+    if not sst > 0:
         raise ValueError("multifactor ANOVA: the response does not vary")
-    if not sse_full > 1e-24 * float(((yv - yv.mean()) ** 2).sum()):
+    if not sse_full > 1e-24 * sst:
         raise ValueError("multifactor ANOVA: the model fits every value exactly, so there is no error to test against")
-    sst = float(((yv - yv.mean()) ** 2).sum())
     fixed = []
     for ti, t in enumerate(terms):
         if not t:
             continue
         reduced = np.hstack([b for j, b in enumerate(blocks) if j != ti])
-        ss = _sse(reduced, yv)[0] - sse_full
+        ss = _sse(reduced, yc)[0] - sse_full
         # the columns the term adds beyond the others (fewer than its block when a cell is empty)
         df = rank_full - np.linalg.matrix_rank(reduced)
         if df <= 0:
@@ -100,7 +111,7 @@ def multifactor(y, factors: list[list], names: list[str], terms: list[list[int]]
                "fixedEffects": fixed, "residuals": {"ss": sse_full, "df": float(df_res), "ms": ms_res},
                "total": {"ss": sst, "df": float(n - 1)}}},
            "dataSummary": {"pointCount": n}}
-    out["_fit"] = {"beta": beta, "xtx_inv": np.linalg.pinv(full.T @ full), "ms_res": ms_res, "df_res": float(df_res),
+    out["_fit"] = {"beta": beta_c, "xtx_inv": np.linalg.pinv(full.T @ full), "ms_res": ms_res, "df_res": float(df_res),
                    "terms": terms, "levels": levels, "orders": [list(dict.fromkeys(f[i] for i in keep)) for f in factors],
                    "y": yv, "codes": codes}
     return out

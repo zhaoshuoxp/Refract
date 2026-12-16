@@ -288,7 +288,12 @@ def _fits(params, x, datasets, fmt):
     """[(col idx or None, flat value)] for one model specification."""
     if _shared(params["model"].get("constraints")):
         return [(None, fit_global(params, x, datasets, data_format=fmt))]
-    return [(i, NL.fit_dataset(params, x, subs, i, data_format=fmt)) for i, subs in enumerate(datasets)]
+    fits = [(i, NL.fit_dataset(params, x, subs, i, data_format=fmt)) for i, subs in enumerate(datasets)]
+    few = [i for i, f in fits if f.get("status") == "NOT_ENOUGH_DATA"]
+    if few:  # a comparison needs both models fitted to every data set
+        raise ValueError("data set " + ", ".join(str(i + 1) for i in few) + " has fewer points than the model "
+                         "has parameters to fit (a model comparison needs every data set fitted)")
+    return fits
 
 
 def analysis(params: dict, x, datasets, titles, fmt: str) -> dict:

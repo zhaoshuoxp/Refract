@@ -161,9 +161,21 @@ def bland_altman(params: dict, columns) -> dict:
         t_d.append(d)
         t_x.append((a + b) / 2)
     d = np.asarray(diffs)
-    bias, sd = float(d.mean()), float(d.std(ddof=1))
-    z = 1.96  # Prism uses 1.96 exactly (verified)
-    res = {"status": {"error": "VALID", "warning": []}, "bias": bias, "sd": sd,
-           "ci": {"lower": bias - z * sd, "upper": bias + z * sd, "level": 95.0}}
     what = "Ratio" if kind in ("A_DIV_B", "B_DIV_A") else "Difference"
+    if not len(d):
+        # no pair with both values (and, for a ratio, a non-zero divisor): nothing to compare. Prism 11.1
+        # stores VALID with an undefined bias and an SD of -1 (E-audit6); Refract reports the lack of
+        # pairs (fourth external review H21)
+        res = {"status": {"error": "NOT_ENOUGH_DATA", "warning": []}}
+        return {"results": res, "tables": {f"{what} vs. average": {"x": t_x, "sets": [{"title": what, "subs": [t_d]}]}}}
+    bias = float(d.mean())
+    z = 1.96  # Prism uses 1.96 exactly (verified)
+    if len(d) < 2:  # one pair: a bias, but no SD and so no limits of agreement
+        u = "undefined"
+        res = {"status": {"error": "VALID", "warning": []}, "bias": bias, "sd": u,
+               "ci": {"lower": u, "upper": u, "level": 95.0}}
+    else:
+        sd = float(d.std(ddof=1))
+        res = {"status": {"error": "VALID", "warning": []}, "bias": bias, "sd": sd,
+               "ci": {"lower": bias - z * sd, "upper": bias + z * sd, "level": 95.0}}
     return {"results": res, "tables": {f"{what} vs. average": {"x": t_x, "sets": [{"title": what, "subs": [t_d]}]}}}

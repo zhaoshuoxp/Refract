@@ -15,6 +15,15 @@ import numpy as np
 from scipy import stats
 
 from . import multiple_comparisons as MC
+from .numeric import (
+    DERIVED_ULPS,
+    differences_kind,
+    no_spread,
+    no_spread_derived,
+    reference,
+    stored,
+)
+from .one_way import f_test, within_subjects
 
 
 def _p(value: float, alpha: float) -> dict:
@@ -54,6 +63,8 @@ def design(cells):
 
 
 def anova_terms(y, ri, ci, nr, nc, interaction: bool, ss_type: int = 3) -> dict:
+    y = np.asarray(y, float) - reference(y)  # every model has an intercept: sums of squares about a value of
+    # the data keep a large common baseline out of the least-squares rounding (H12)
     one = np.ones((len(y), 1))
     xr, xc = _effect(ri, nr), _effect(ci, nc)
     xrc = np.einsum("ni,nj->nij", xr, xc).reshape(len(y), -1)
@@ -93,8 +104,16 @@ def ordinary(cells, alpha: float = 0.05, interaction: bool = True, row_titles=No
         raise ValueError("two-way ANOVA needs at least two rows and two data sets with values, "
                          "and more values than rows and data sets together")
     t = anova_terms(y, ri, ci, nr, nc, interaction, ss_type)
-    ss_t = float(((y - y.mean()) ** 2).sum())
+    yc = y - reference(y)
+    ss_t = float(((yc - yc.mean()) ** 2).sum())
     df_e = n - (nr * nc if interaction else nr + nc - 1)
+    summary = {"colCount": nc, "rowCount": nr, "pointCount": n,
+               "isBalancedDesign": bool(interaction and (counts == counts.flat[0]).all())}
+    no_residual = (all(no_spread(g[r][c]) for r in range(nr) for c in range(nc)) if interaction
+                   else t["sse"] <= n * (DERIVED_ULPS * float(np.abs(yc).max(initial=0.0))) ** 2)
+    if no_residual:  # no residual variance (an all-zero table, constant cells): Prism 11.1 reports the model's
+        # status only, no ANOVA table, means or post tests, as for a one-way ANOVA (E-audit6)
+        return {"ordinaryAnovaModel": {"status": "VALID", "dataSummary": summary}}
     ms_e = t["sse"] / df_e
 
     def term(ss, df):
@@ -118,8 +137,7 @@ def ordinary(cells, alpha: float = 0.05, interaction: bool = True, row_titles=No
     model = {"status": "VALID", "anovaTable": table}
     model.update(difference_blocks(cells, interaction, ms_e, df_e))
     model["means"] = means_block(pm, row_titles, col_titles)
-    model["dataSummary"] = {"colCount": nc, "rowCount": nr, "pointCount": n,
-                            "isBalancedDesign": bool(interaction and (counts == counts.flat[0]).all())}
+    model["dataSummary"] = summary
     return {"ordinaryAnovaModel": model}
 
 
@@ -147,8 +165,9 @@ def difference_blocks(cells, interaction: bool, ms_e: float, df_e: float, alpha:
     out = {}
 
     def block(items):
-        est, cov = lsmeans(cells, items, interaction)
-        d = float(est[0] - est[1])
+        est_c, cov, ref = lsmeans_centred(cells, items, interaction)
+        est = est_c + ref
+        d = float(est_c[0] - est_c[1])
         se = math.sqrt(ms_e * (cov[0, 0] + cov[1, 1] - 2 * cov[0, 1]))
         return {"mean1": float(est[0]), "mean2": float(est[1]), "difference": d, "differenceSE": se,
                 "differenceCI": {"lower": d - tc * se, "upper": d + tc * se, "level": level}}
@@ -158,11 +177,11 @@ def difference_blocks(cells, interaction: bool, ms_e: float, df_e: float, alpha:
     if nr == 2:
         out["differenceBetweenRowMeans"] = block([({}, (0, None)), ({}, (1, None))])
     if nr == 2 and nc == 2 and not interaction:  # additive fit: no interaction, no interval
-        est, _ = lsmeans(cells, [({}, (r, c)) for r in range(2) for c in range(2)], False)
+        est, _, _ = lsmeans_centred(cells, [({}, (r, c)) for r in range(2) for c in range(2)], False)
         d1, d2 = float(est[0] - est[1]), float(est[2] - est[3])
         out["interaction"] = {"meanDifference1": d1, "meanDifference2": d2, "interaction": 0.0, "interactionSE": 0.0}
     if nr == 2 and nc == 2 and interaction:
-        est, cov = lsmeans(cells, [({}, (r, c)) for r in range(2) for c in range(2)], interaction)
+        est, cov, _ = lsmeans_centred(cells, [({}, (r, c)) for r in range(2) for c in range(2)], interaction)
         lv = np.array([1.0, -1.0, -1.0, 1.0])
         d1, d2 = float(est[0] - est[1]), float(est[2] - est[3])
         se = math.sqrt(ms_e * float(lv @ cov @ lv))
@@ -172,10 +191,13 @@ def difference_blocks(cells, interaction: bool, ms_e: float, df_e: float, alpha:
 
 
 def _gg(pooled_cov: np.ndarray) -> float:
+    """Greenhouse-Geisser epsilon of a covariance matrix of the repeated levels; NaN when its contrasts
+    do not vary (no residual variation)."""
     k = pooled_cov.shape[0]
     c = np.eye(k) - np.ones((k, k)) / k
     sc = c @ pooled_cov @ c
-    return float(np.trace(sc) ** 2 / ((k - 1) * np.sum(sc * sc)))
+    den = (k - 1) * float(np.sum(sc * sc))
+    return float(np.trace(sc) ** 2 / den) if den > 0 else math.nan
 
 
 def rm_by_rows(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_titles=None, col_titles=None) -> dict:
@@ -197,42 +219,56 @@ def rm_by_rows(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_
                 rows.append(vals)
         mats.append(np.asarray(rows, float))
     ns = np.array([len(m) for m in mats])
-    y = np.concatenate([m.ravel() for m in mats])
+    # between-subject sums about a value of the data, within-subject sums about each subject's own first
+    # value (exact subtractions): neither a common nor a subject-specific baseline enters their rounding (H14)
+    ref = reference(*mats)
+    xc = [m - ref for m in mats]
+    ws = [within_subjects(m) for m in mats]
+    y = np.concatenate([m.ravel() for m in xc])
     gm = y.mean()
     ss_t = float(((y - gm) ** 2).sum())
     n_sub = int(ns.sum())
-    row_means = np.concatenate(mats).mean(axis=0)
-    ss_c = float(sum(n * nr * (m.mean() - gm) ** 2 for n, m in zip(ns, mats, strict=True)))
-    ss_cells = float(sum(n * ((m.mean(axis=0) - gm) ** 2).sum() for n, m in zip(ns, mats, strict=True)))
-    ss_int = ss_cells - float(n_sub * ((row_means - gm) ** 2).sum()) - ss_c
+    scale_b = float(np.abs(y).max(initial=0.0))
+    scale_w = max(float(np.abs(w).max(initial=0.0)) for w in ws)
+    col_means = np.array([m.mean() for m in xc])
+    ss_c = 0.0 if no_spread_derived(col_means, scale_b) else float(
+        sum(n * nr * (cm - gm) ** 2 for n, cm in zip(ns, col_means, strict=True)))
+    # each column's cell means about the column mean (rows + interaction, within subjects)
+    dev = np.array([w.mean(axis=0) - w.mean() for w in ws])  # [column][row]
+    ss_rc = float(sum(n * (d ** 2).sum() for n, d in zip(ns, dev, strict=True)))
+    row_dev = (ns[:, None] * dev).sum(axis=0) / n_sub
+    ss_int = ss_rc - float(n_sub * (row_dev ** 2).sum())
     # the row factor over groups of unequal size: Type III, from the unweighted means of the cells
     # (verified: Prism's table for 3, 5 and 6 subjects; the same sum as above for equal groups)
     cell_means = np.array([m.mean(axis=0) for m in mats])  # [column][row]
-    ls_rows = cell_means.mean(axis=0)
-    ss_r = float(nc ** 2 / (1 / ns).sum() * ((ls_rows - ls_rows.mean()) ** 2).sum())
-    ss_subj = float(sum(nr * ((m.mean(axis=1) - m.mean()) ** 2).sum() for m in mats))
-    ss_e = ss_t - ss_cells - ss_subj
+    ls_rows = cell_means.mean(axis=0)  # (reported)
+    ls_dev = dev.mean(axis=0)
+    ss_r = float(nc ** 2 / (1 / ns).sum() * ((ls_dev - ls_dev.mean()) ** 2).sum())
+    subj_means = [m.mean(axis=1) for m in xc]
+    ss_subj = float(sum(nr * ((sm - sm.mean()) ** 2).sum() for sm in subj_means if not no_spread_derived(sm, scale_b)))
+    resid = np.concatenate([w - w.mean(axis=1, keepdims=True) - d[None, :] for w, d in zip(ws, dev, strict=True)])
+    ss_e = 0.0 if no_spread_derived(resid.ravel(), scale_w) else float((resid ** 2).sum())
+    if no_spread_derived(dev.ravel(), scale_w):
+        ss_r = ss_int = 0.0
     df_r, df_c = nr - 1, nc - 1
     df_int, df_subj = df_r * df_c, n_sub - nc
     df_e = df_r * df_subj
     ms_e, ms_subj = ss_e / df_e, ss_subj / df_subj
-    pooled = sum((m - m.mean(axis=0)).T @ (m - m.mean(axis=0)) for m in mats) / df_subj
-    eps = _gg(pooled)
+    pooled = sum((w - w.mean(axis=0)).T @ (w - w.mean(axis=0)) for w in ws) / df_subj
+    eps = 1.0 if nr == 2 else _gg(pooled)  # two levels: epsilon is 1 by definition
 
     def term(ss, df, denom_ms, denom_df, within):
-        f = (ss / df) / denom_ms
         d1, d2 = (df, denom_df) if (assume_sphericity or not within) else (eps * df, eps * denom_df)
-        out = {"ss": ss, "df": float(df), "ms": ss / df, "variation": 100 * ss / ss_t}
+        out = {"ss": ss, "df": float(df), "ms": ss / df, "variation": 100 * ss / ss_t if ss_t > 0 else 0.0}
         if within and not assume_sphericity and nr > 2:  # Prism omits epsilon (= 1) for two levels
-            out["ggEpsilon"] = eps
-        out["fTest"] = {"status": "VALID", "f": f, "dfNumerator": float(d1), "dfDenominator": float(d2),
-                        "pValue": _p(stats.f.sf(f, d1, d2), alpha)}
+            out["ggEpsilon"] = stored(eps)
+        out["fTest"] = f_test(ss / df, denom_ms, d1, d2, alpha)
         return out
 
     table = {"rowFactor": term(ss_r, df_r, ms_e, df_e, True),
              "colFactor": term(ss_c, df_c, ms_subj, df_subj, False),
              "rowFactorVsColFactor": term(ss_int, df_int, ms_e, df_e, True),
-             "residual": {"ss": ss_e, "df": float(df_e), "ms": ms_e, "variation": 100 * ss_e / ss_t}}
+             "residual": {"ss": ss_e, "df": float(df_e), "ms": ms_e, "variation": 100 * ss_e / ss_t if ss_t > 0 else 0.0}}
     row_titles = row_titles or [f"Row {r + 1}" for r in range(nr)]
     col_titles = col_titles or [chr(65 + c) for c in range(nc)]
     means = {  # of the cells' means, each cell counting the same (equal groups: the plain means)
@@ -300,7 +336,8 @@ def _gg_contrast(x: np.ndarray, m: np.ndarray) -> float:
     subjects x q data matrix x."""
     s = np.cov(x @ m.T, rowvar=False).reshape(m.shape[0], m.shape[0])
     p = m.shape[0]
-    return float(np.trace(s) ** 2 / (p * np.sum(s * s)))
+    den = p * float(np.sum(s * s))
+    return float(np.trace(s) ** 2 / den) if den > 0 else math.nan
 
 
 def rm_by_both(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_titles=None, col_titles=None) -> dict:
@@ -315,18 +352,29 @@ def rm_by_both(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_
             subj.append(vals)
     x = np.asarray(subj, float)  # subjects x (r, c) in row-major order
     n = len(x)
+    # the total sum about a value of the data, every other sum about each subject's own first value
+    # (exact subtractions): no common or subject-specific baseline enters their rounding (H14)
+    raw = x.reshape(n, nr, nc)  # the means reported
+    xc = x - reference(x)
+    x = within_subjects(x)
+    scale = float(np.abs(x).max(initial=0.0))
     cube = x.reshape(n, nr, nc)
     gm = cube.mean()
-    ss_t = float(((cube - gm) ** 2).sum())
+    ss_t = float(((xc - xc.mean()) ** 2).sum())
     m_r, m_c, m_s = cube.mean(axis=(0, 2)), cube.mean(axis=(0, 1)), cube.mean(axis=(1, 2))
     m_rc, m_sr, m_sc = cube.mean(axis=0), cube.mean(axis=2), cube.mean(axis=1)
-    ss_r = float(n * nc * ((m_r - gm) ** 2).sum())
-    ss_c = float(n * nr * ((m_c - gm) ** 2).sum())
-    ss_s = float(nr * nc * ((m_s - gm) ** 2).sum())
-    ss_rc = float(n * ((m_rc - m_r[:, None] - m_c[None, :] + gm) ** 2).sum())
-    ss_sr = float(nc * ((m_sr - m_s[:, None] - m_r[None, :] + gm) ** 2).sum())
-    ss_sc = float(nr * ((m_sc - m_s[:, None] - m_c[None, :] + gm) ** 2).sum())
-    ss_e = ss_t - ss_r - ss_c - ss_s - ss_rc - ss_sr - ss_sc
+
+    def ss(dev, mult):
+        return 0.0 if no_spread_derived(np.ravel(dev), scale) else float(mult * (dev ** 2).sum())
+
+    ss_r = ss(m_r - gm, n * nc)
+    ss_c = ss(m_c - gm, n * nr)
+    ss_rc = ss(m_rc - m_r[:, None] - m_c[None, :] + gm, n)
+    ss_sr = ss(m_sr - m_s[:, None] - m_r[None, :] + gm, nc)
+    ss_sc = ss(m_sc - m_s[:, None] - m_c[None, :] + gm, nr)
+    resid = (cube - m_sr[:, :, None] - m_sc[:, None, :] - m_rc[None, :, :] + m_s[:, None, None] + m_r[None, :, None]
+             + m_c[None, None, :] - gm)
+    ss_e = ss(resid, 1.0)
     df_r, df_c, df_s = nr - 1, nc - 1, n - 1
     df_rc, df_sr, df_sc, df_e = df_r * df_c, df_s * df_r, df_s * df_c, df_s * df_r * df_c
     hr, hc = _helmert(nr), _helmert(nc)
@@ -335,17 +383,15 @@ def rm_by_both(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_
            "int": _gg_contrast(x, np.kron(hr, hc))}
 
     def term(ss, df, ss_den, df_den, key):
-        f = (ss / df) / (ss_den / df_den)
         e = 1.0 if assume_sphericity else eps[key]
-        out = {"ss": ss, "df": float(df), "ms": ss / df, "variation": 100 * ss / ss_t}
+        out = {"ss": ss, "df": float(df), "ms": ss / df, "variation": 100 * ss / ss_t if ss_t > 0 else 0.0}
         if not assume_sphericity:
-            out["ggEpsilon"] = eps[key]
-        out["fTest"] = {"status": "VALID", "f": f, "dfNumerator": float(e * df), "dfDenominator": float(e * df_den),
-                        "pValue": _p(stats.f.sf(f, e * df, e * df_den), alpha)}
+            out["ggEpsilon"] = stored(eps[key])
+        out["fTest"] = f_test(ss / df, ss_den / df_den, e * df, e * df_den, alpha)
         return out
 
     def plain(ss, df):
-        return {"ss": ss, "df": float(df), "ms": ss / df, "variation": 100 * ss / ss_t}
+        return {"ss": ss, "df": float(df), "ms": ss / df, "variation": 100 * ss / ss_t if ss_t > 0 else 0.0}
 
     table = {"rowFactor": term(ss_r, df_r, ss_sr, df_sr, "row"),
              "colFactor": term(ss_c, df_c, ss_sc, df_sc, "col"),
@@ -355,12 +401,15 @@ def rm_by_both(cells, alpha: float = 0.05, assume_sphericity: bool = False, row_
              "residual": plain(ss_e, df_e)}
     row_titles = row_titles or [f"Row {r + 1}" for r in range(nr)]
     col_titles = col_titles or [chr(65 + c) for c in range(nc)]
+    raw_rc = raw.mean(axis=0)
     means = {
-        "total": float(gm),
-        "rows": {f"row{r}": {"id": {"row": {"idx": r, "title": row_titles[r]}}, "value": float(m_r[r])} for r in range(nr)},
-        "cols": {f"col{c}": {"id": {"col": {"title": col_titles[c], "idx": c}}, "value": float(m_c[c])} for c in range(nc)},
+        "total": float(raw.mean()),
+        "rows": {f"row{r}": {"id": {"row": {"idx": r, "title": row_titles[r]}}, "value": float(raw.mean(axis=(0, 2))[r])}
+                 for r in range(nr)},
+        "cols": {f"col{c}": {"id": {"col": {"title": col_titles[c], "idx": c}}, "value": float(raw.mean(axis=(0, 1))[c])}
+                 for c in range(nc)},
         "cells": {f"col{c}": {"id": {"col": {"title": col_titles[c], "idx": c}}, "value": {
-            f"row{r}": {"id": {"row": {"idx": r, "title": row_titles[r]}}, "value": float(m_rc[r, c])} for r in range(nr)}}
+            f"row{r}": {"id": {"row": {"idx": r, "title": row_titles[r]}}, "value": float(raw_rc[r, c])} for r in range(nr)}}
             for c in range(nc)},
     }
     return {"repeatedMeasuresGlmAnovaModel": {
@@ -416,7 +465,16 @@ def lsmeans(cells, items, interaction: bool):
     """Least-squares means of the items and their unscaled covariance
     (multiply by MS_residual): L b and L (X'X)^-1 L' for the effect-coded
     linear model (full, or main effects only)."""
+    est, cov, ref = lsmeans_centred(cells, items, interaction)
+    return est + ref, cov
+
+
+def lsmeans_centred(cells, items, interaction: bool):
+    """lsmeans about a value of the data: (LS means - ref, covariance, ref); differences of the centred
+    means keep a large common baseline out of their rounding (H12)."""
     g, y, ri, ci = design(cells)
+    ref = reference(y)
+    y = y - ref
     nr, nc = len(g), len(g[0])
     if any(len(g[r][c]) == 0 for r in range(nr) for c in range(nc)):
         interaction = False
@@ -447,7 +505,7 @@ def lsmeans(cells, items, interaction: bool):
             row.append(np.outer(lr, lc).ravel())
         rows.append(np.concatenate(row))
     lm = np.array(rows)
-    return lm @ beta, lm @ xtx_inv @ lm.T
+    return lm @ beta, lm @ xtx_inv @ lm.T, ref
 
 
 def compare(cells, design: str, means_design: str, method: str, pair_design: str = "ALL_VS_ALL",
@@ -457,7 +515,18 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
     """Two-way post tests. Ordinary designs: least-squares (predicted) means
     with the pooled residual MS; Var(LS mean) = MS * mean_over_levels(1/n)/levels.
     Repeated factor of an RM design: paired differences over all subjects
-    (df = subjects - 1). subjects: per-item arrays for the RM case."""
+    (df = subjects - 1). subjects: per-item arrays for the RM case.
+    Means and differences are formed about a value of the data (H12). A pair of repeated levels whose
+    paired differences are all equal is SD_ZERO (Prism 11.1, E-audit6, as the one-way ANOVA): a nonzero
+    constant difference has SE 0 and P 0 and stays in its family; differences that are all 0 leave only
+    the mean difference, and the family is corrected as with a pair of too few subjects (Tukey, Sidak:
+    as usual, warning POSTESTS_INVALID_INDIVIDUAL_TTEST; Holm-Sidak, Dunnett, FDR: no corrected P,
+    warning POSTESTS_NOT_APPLICABLE). With two repeated levels a one-factor RM design compares the
+    levels within subjects with the pooled residual MS (df of the residual), as Prism (E-audit6, H29)."""
+    ref = reference(*[v for row in cells for cell in row for v in cell if v is not None])
+    cells = [[[v - ref if v is not None else None for v in cell] for cell in row] for row in cells]
+    if subjects is not None and not isinstance(subjects, (str, tuple)):
+        subjects = [np.asarray(sv, float) - ref for sv in subjects]
     mean, n = _cell_stats(cells)
     nr, nc = mean.shape
     uneven = bool((n != n.flat[0]).any())
@@ -480,7 +549,7 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
                                                           not isinstance(subjects, tuple))):
         # mixed-model fit: least-squares means and their covariance, df of the factor's stratum (verified)
         lmat = np.array([mixed_fit["lsm"](r, c) for _, (r, c) in items])
-        est = [float(v) for v in lmat @ mixed_fit["beta"]]
+        est = [float(v) - ref for v in lmat @ mixed_fit["beta"]]
         cov = lmat @ mixed_fit["cov"] @ lmat.T
         ls_df = float(mixed_fit["df"]["col" if means_design == "COMPARE_COLUMNS" else "row"])
         subjects = None
@@ -504,25 +573,37 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
     raw = []
     pair_stats: dict = {}
     too_few: dict = {}
+    flat: set = set()
+    zero: set = set()
+
+    def constant(d, a, b) -> str | None:
+        """'zero' / 'flat' when the paired differences d do not vary (all 0 / a nonzero constant)."""
+        return differences_kind(b, a)  # per pair, as the paired t test (numeric, H10)
+
     for i, j in prs:
         diff = est[i] - est[j]
+        kind = None
         if rm_cells is not None:
             (ri_, ci_), (rj_, cj_) = items[i][1], items[j][1]
             a, b = np.asarray(cells[ri_][ci_], float), np.asarray(cells[rj_][cj_], float)
             shared = (rm_cells == "REPEATED_MEASURES_BY_BOTH_FACTORS" or
                       (rm_cells == "REPEATED_MEASURES_BY_ROWS" and ci_ == cj_) or
                       (rm_cells == "REPEATED_MEASURES_BY_COLS" and ri_ == rj_))
-            if shared:  # same subjects: paired differences (subjects with both values)
+            if shared and rep_levels == 2 and mixed_fit is None and ms_error is not None:
+                # two repeated levels, complete data: the pooled residual MS of the within-subject stratum
+                se, df = math.sqrt(ms_error * (1 / len(a) + 1 / len(b))), float(df_error)
+            elif shared:  # same subjects: paired differences (subjects with both values)
                 ok = ~np.isnan(a) & ~np.isnan(b)
                 d = a[ok] - b[ok]
                 if len(d) < 2:
                     too_few[(i, j)] = float(d.sum())
-                    pair_stats[(i, j)] = ((float(a[ok].sum()), int(ok.sum())), (float(b[ok].sum()), int(ok.sum())))
+                    pair_stats[(i, j)] = ((float(a[ok].sum()) + ref, int(ok.sum())), (float(b[ok].sum()) + ref, int(ok.sum())))
                     continue
                 se, df = float(d.std(ddof=1) / math.sqrt(len(d))), float(len(d) - 1)
+                kind = constant(d, a[ok], b[ok])
                 if not ok.all():
                     diff = float(d.mean())
-                    pair_stats[(i, j)] = ((float(a[ok].mean()), int(ok.sum())), (float(b[ok].mean()), int(ok.sum())))
+                    pair_stats[(i, j)] = ((float(a[ok].mean()) + ref, int(ok.sum())), (float(b[ok].mean()) + ref, int(ok.sum())))
             elif mixed_fit is not None and rep_levels == 2:  # different subjects, two repeated levels,
                 # mixed-model fit: LS covariance, df = N - cells (verified)
                 li, lj = mixed_fit["lsm"](ri_, ci_), mixed_fit["lsm"](rj_, cj_)
@@ -542,6 +623,7 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
         elif ls_df is not None:
             se = math.sqrt(cov[i, i] + cov[j, j] - 2 * cov[i, j])
             df = ls_df
+            diff = float((lmat[i] - lmat[j]) @ mixed_fit["beta"])
         elif subjects is not None and rm_pooled:  # sphericity assumed: pooled residual MS, each mean's
             # variance from its cells' sizes (2 / subjects for equal groups; verified for unequal ones)
             se, df = math.sqrt(ms_error * (var[i] + var[j])), float(df_error)
@@ -552,16 +634,28 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
             d = subjects[i][ok] - subjects[j][ok]
             if len(d) < 2:  # one subject with both values: TOO_FEW_POINTS (verified)
                 too_few[(i, j)] = float(d.sum())
-                pair_stats[(i, j)] = ((float(subjects[i][ok].sum()), int(ok.sum())), (float(subjects[j][ok].sum()), int(ok.sum())))
+                pair_stats[(i, j)] = ((float(subjects[i][ok].sum()) + ref, int(ok.sum())),
+                                      (float(subjects[j][ok].sum()) + ref, int(ok.sum())))
                 continue
             se, df = float(d.std(ddof=1) / math.sqrt(len(d))), float(len(d) - 1)
+            kind = constant(d, subjects[i][ok], subjects[j][ok])
             if not ok.all() or uneven:  # the subjects' own means (groups of unequal size: not the cells')
                 diff = float(d.mean())
-                pair_stats[(i, j)] = ((float(subjects[i][ok].mean()), int(ok.sum())),
-                                      (float(subjects[j][ok].mean()), int(ok.sum())))
+                pair_stats[(i, j)] = ((float(subjects[i][ok].mean()) + ref, int(ok.sum())),
+                                      (float(subjects[j][ok].mean()) + ref, int(ok.sum())))
         else:
             se = math.sqrt(ms_error * (cov[i, i] + cov[j, j] - 2 * cov[i, j]))
             df = float(df_error)
+        if kind is None and not se > 0:  # a pooled error of 0 (no residual variation)
+            kind = "zero" if abs(diff) <= DERIVED_ULPS * float(np.abs(est).max(initial=0.0)) else "flat"
+        if kind == "zero":
+            too_few[(i, j)] = 0.0
+            zero.add((i, j))
+            continue
+        if kind == "flat":
+            flat.add((i, j))
+            raw.append((i, j, diff, 0.0, math.inf, df, 0.0))
+            continue
         t = abs(diff) / se
         raw.append((i, j, diff, se, t, df, float(2 * stats.t.sf(t, df))))
     by_pair = {(r[0], r[1]): r for r in raw}
@@ -570,9 +664,11 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
         method = "BONFERRONI_SIDAK"  # Prism switches range-based tests to Sidak for one pooled family
     groups = [prs] if single else fam_pairs
     tests, name = {}, ""
+    warnings: list[str] = []
     for fp_all in groups:
         fp = [pr for pr in fp_all if pr in by_pair]
         fraw = [by_pair[pr] for pr in fp]
+        fzero = [pr for pr in fp_all if pr in zero]
         kk = len(fams[0]) if means_design in SIMPLE else k
         lam = None
         if method == "DUNNET" and mc_type == "STATISTICAL":
@@ -580,28 +676,41 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
             lam = [math.sqrt(cnt[j] / (cnt[j] + cnt[i])) for i, j in fp]
         if single:
             t_, name, _ = MC.adjust_family(fraw, method, mc_type, alpha, kk, np.array(est), fp, lam, discovery_level,
-                                            q_level_quirk=False, individual=True)
+                                            q_level_quirk=False, individual=True, m_family=len(fp) + len(fzero))
         else:  # one family: local indices (Newman-Keuls orders the family's own means)
             fam = sorted({x for pr in fp for x in pr})
             loc = {g_: a for a, g_ in enumerate(fam)}
             lraw = [(loc[r[0]], loc[r[1]], *r[2:]) for r in fraw]
             lt, name, _ = MC.adjust_family(lraw, method, mc_type, alpha, kk, np.array([est[g_] for g_ in fam]),
                                            [(loc[i], loc[j]) for i, j in fp], lam, discovery_level,
-                                           q_level_quirk=False, individual=True)
+                                           q_level_quirk=False, individual=True, m_family=len(fp) + len(fzero))
             t_ = {(fam[a], fam[b]): v for (a, b), v in lt.items()}
+        for pr in flat & set(t_):  # Tukey and Dunnett floor P at 1e-15, and Tukey's q is +inf (as one-way)
+            t_[pr] = {**t_[pr], "status": "SD_ZERO",
+                      "statistic": "+inf" if method == "TUKEY" and mc_type == "STATISTICAL" else MC.UNDEFINED_P}
+            if mc_type == "STATISTICAL" and method in ("TUKEY", "DUNNET"):
+                t_[pr]["pValueAdjusted"] = {**t_[pr]["pValueAdjusted"], "value": 1e-15, "state": "P_VALUE_LESS"}
+        if fzero:
+            fam_status = MC._untestable(t_, {pr: 0.0 for pr in fzero}, [pr for pr in fp_all if pr in t_ or pr in zero],
+                                        fraw, alpha, method, mc_type, set(fzero))
+            warn = {"INVALID_INDIVIDUAL_TTEST": "POSTESTS_INVALID_INDIVIDUAL_TTEST",
+                    "CORRECTION_NOT_APPLICABLE": "POSTESTS_NOT_APPLICABLE"}.get(fam_status)
+            if warn and warn not in warnings:
+                warnings.append(warn)
         tests.update(t_)
     if method == "DUNNET" and mc_type == "STATISTICAL":  # Prism reports the adjusted P as individual too
         for t in tests.values():
             t["pValueIndividual"] = dict(t["pValueAdjusted"])
     for pr, dv in too_few.items():
-        tests[pr] = {"status": "TOO_FEW_POINTS", "meansDifference": dv}
+        if pr not in zero:
+            tests[pr] = {"status": "TOO_FEW_POINTS", "meansDifference": dv}
     tests = {pr: tests[pr] for pr in prs if pr in tests}  # Prism's pair order
     for (i, j), t in tests.items():
-        (m1, n1), (m2, n2) = pair_stats.get((i, j), ((est[i], cnt[i]), (est[j], cnt[j])))
+        (m1, n1), (m2, n2) = pair_stats.get((i, j), ((est[i] + ref, cnt[i]), (est[j] + ref, cnt[j])))
         t["sample1"] = {"id": items[i][0], "value": {"mean": m1, "n": n1}}
         t["sample2"] = {"id": items[j][0], "value": {"mean": m2, "n": n2}}
     out = {"status": "VALID", "method": name, "familyCount": len(groups),
-           "comparisonPerFamilyCount": len(groups[0])}
+           "comparisonPerFamilyCount": len(groups[0]), "_warnings": warnings}
     # (two-way results carry no discoveryCount)
     out["tests"] = {"items": items, "pairs": tests}
     return out

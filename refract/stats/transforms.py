@@ -12,6 +12,7 @@ table). Values are floats, None for a blank cell.
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 from scipy import stats
@@ -508,12 +509,77 @@ def _fmt_of(table: dict) -> str:
 
 
 # ---------------------------------------------------------- select and transform
+def variable_letter(i: int) -> str:
+    """The name a definition gives the table's i-th variable: A ... Z, AA, AB ..."""
+    s, i = "", i + 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+# a variable a definition used whose data set was deleted (refract.ui.document): its title kept, so
+# that the analysis asks for a new definition instead of reading the variable now at that letter.
+# Prism drops a transform it cannot parse (E-audit6), so the file still opens there
+DELETED_VARIABLE = re.compile(r'#REF\("([^"]*)"\)')
+# the parts of a definition: a deleted variable, quoted text, a name, anything else (one character)
+_PIECE = re.compile(r'(#REF\("[^"]*"\))|("[^"]*")|([A-Za-z_][A-Za-z_0-9]*)|(.)', re.DOTALL)
+
+
+def deleted_variables(definition: str) -> list[str]:
+    """The titles of deleted variables a definition still uses."""
+    return DELETED_VARIABLE.findall(str(definition))
+
+
+def _filtered_entry(entries: list[dict], i) -> dict | None:
+    """The transforms entry a row filter's variableIdx names (by its own variableIdx, else its place)."""
+    if not isinstance(i, int) or isinstance(i, bool):
+        return None
+    tr = next((e for e in entries if e.get("variableIdx") == i), None)
+    return tr if tr is not None or not 0 <= i < len(entries) else entries[i]
+
+
+def deleted_in_use(params: dict) -> list[str]:
+    """The deleted variables Select and Transform still needs: those of an enabled entry's definition
+    or of one a row filter tests. A disabled entry nothing tests (Prism keeps one for every analysed
+    variable) does not matter."""
+    entries = [tr for tr in params.get("transforms") or [] if isinstance(tr, dict)]
+    tested = [_filtered_entry(entries, f.get("variableIdx"))
+              for f in (params.get("rowFilters") or {}).get("variableValue") or [] if isinstance(f, dict)]
+    used = [tr for tr in entries if tr.get("enabled", True) or any(tr is x for x in tested)]
+    return list(dict.fromkeys(t for tr in used for t in deleted_variables(tr.get("definition", ""))))
+
+
+def rename_variables(definition: str, m: dict[int, int | None], titles: list[str]) -> str:
+    """A definition with each variable it names (A, B, C...: the table's variables in order, in either
+    case) renamed after the table's data sets moved (m: old index -> new index, None: deleted; titles:
+    the old data sets' titles). A deleted variable becomes #REF("title"): never the variable that took
+    its letter. Function names, quoted text and names that are no variable stay as they are."""
+    names = {variable_letter(i): i for i in range(len(titles))}
+    out = []
+    pieces = list(_PIECE.finditer(str(definition)))
+    for k, p in enumerate(pieces):
+        name = p.group(3)
+        after = next((q.group(0) for q in pieces[k + 1:] if not q.group(0).isspace()), "")
+        if name is None or after == "(" or name.upper() not in names:
+            out.append(p.group(0))
+            continue
+        i = names[name.upper()]
+        j = m.get(i, i)
+        title = (titles[i] or variable_letter(i)).replace('"', "'").replace(",", ";")  # one definition
+        out.append(f'#REF("{title}")' if j is None else variable_letter(j))
+    return "".join(out)
+
+
 def select_transform(params: dict, table: dict) -> dict:
     """A Multiple-variables table rebuilt: one variable per enabled entry of
     params.transforms, titled with its title, its values the definition
     evaluated per row (Prism's syntax; A, B, C... the table's variables in
     order; a text variable passes through as text); rowFilters.range keeps
-    rows from..to (1-based, inclusive; -1: all)."""
+    rows from..to (1-based, inclusive; -1: all). rowFilters.variableValue:
+    each filter tests the values of the transforms entry its variableIdx
+    names (that entry's definition evaluated, enabled or not), not a table
+    variable (Prism 11.1, E-audit6)."""
     from .equation import expression
 
     filt = params.get("rowFilters", {})
@@ -523,29 +589,21 @@ def select_transform(params: dict, table: dict) -> dict:
     rng = filt.get("range", {})
     a, b = int(rng.get("from", -1)), int(rng.get("to", -1))
     rows = list(range(nr)) if a < 0 or b < 0 else list(range(max(a, 1) - 1, min(b, nr)))
-    letters = [chr(65 + i) for i in range(len(table["sets"]))]
+    letters = [variable_letter(i) for i in range(len(table["sets"]))]
     cols = [d["subs"][0] if d["subs"] else [] for d in table["sets"]]
-    tests = {">": lambda x, v: x > v, ">=": lambda x, v: x >= v, "<": lambda x, v: x < v,
-             "<=": lambda x, v: x <= v, "=": lambda x, v: x == v, "==": lambda x, v: x == v,
-             "!=": lambda x, v: x != v, "<>": lambda x, v: x != v}
-    for f in filt.get("variableValue") or []:  # every filter must hold (verified on Prism's own sample)
-        i, op = int(f.get("variableIdx", -1)), str(f.get("logic", ""))
-        if not 0 <= i < len(cols) or op not in tests:
-            raise NotImplementedError(f"row filter {f}")
-        rows = [r for r in rows if r < len(cols[i]) and isinstance(cols[i][r], (int, float))
-                and tests[op](cols[i][r], f.get("value"))]
-    sets = []
-    for tr in params.get("transforms", []):
-        if not tr.get("enabled", True):
-            continue
+    entries = [tr for tr in params.get("transforms", []) if isinstance(tr, dict)]
+    gone = deleted_in_use(params)
+    if gone:
+        raise ValueError(f"the variable(s) {', '.join(gone)} used by a definition have been deleted")
+
+    def values(tr) -> list:  # the entry's definition, for every row of the table
         dfn = str(tr.get("definition", "")).strip()
         if dfn.upper() in letters and any(isinstance(v, str) for v in cols[letters.index(dfn.upper())]):
             src = cols[letters.index(dfn.upper())]
-            sets.append({"title": tr.get("title", ""), "subs": [[src[r] if r < len(src) else None for r in rows]]})
-            continue
+            return [src[r] if r < len(src) else None for r in range(nr)]
         g = expression(dfn, letters)
         out = []
-        for r in rows:
+        for r in range(nr):
             vals = [c[r] if r < len(c) and isinstance(c[r], (int, float)) else math.nan for c in cols]
             try:
                 with np.errstate(all="ignore"):
@@ -557,7 +615,23 @@ def select_transform(params: dict, table: dict) -> dict:
             except (ValueError, ZeroDivisionError, OverflowError):
                 v = math.nan
             out.append(v if math.isfinite(v) else None)
-        sets.append({"title": tr.get("title", ""), "subs": [out]})
+        return out
+
+    tests = {">": lambda x, v: x > v, ">=": lambda x, v: x >= v, "<": lambda x, v: x < v,
+             "<=": lambda x, v: x <= v, "=": lambda x, v: x == v, "==": lambda x, v: x == v,
+             "!=": lambda x, v: x != v, "<>": lambda x, v: x != v}
+    for f in filt.get("variableValue") or []:  # every filter must hold (verified on Prism's own sample)
+        tr, op = _filtered_entry(entries, f.get("variableIdx")), str(f.get("logic", ""))
+        if tr is None or op not in tests:
+            raise NotImplementedError(f"row filter {f}")
+        col = values(tr)
+        rows = [r for r in rows if isinstance(col[r], (int, float)) and tests[op](col[r], f.get("value"))]
+    sets = []
+    for tr in entries:
+        if not tr.get("enabled", True):
+            continue
+        col = values(tr)
+        sets.append({"title": tr.get("title", ""), "subs": [[col[r] for r in rows]]})
     return {"format": "y_single", "x": None, "rows": None, "sets": sets}
 
 

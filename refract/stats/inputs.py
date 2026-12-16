@@ -16,6 +16,7 @@ from typing import Any
 
 from ..model.document import REPLICATE_FORMATS, Analysis, DataSet, DataTable, Project
 from . import engine
+from .numeric import Summary
 
 # analysis class -> how its data sets are passed
 COLUMNS = {"COLUMN_STATISTICS", "T_TESTS_AND_NONPARAMETRIC", "ONE_WAY_ANOVA", "NORMALITY_TESTS",
@@ -34,6 +35,9 @@ VARIABLES = {"MULTIPLE_LINEAR_REGRESSION", "MULTIPLE_LOGISTIC_REGRESSION", "MULT
 # analyses whose output is a data table (refract.stats.transforms): the whole table, as a table dict
 TABLE_OUT = {"NORMALIZE", "TRNSFORM", "REMOVE_BASELINE", "ROW_STATISTICS", "TRANSPOSE", "FRACTION_OF_TOTAL",
              "PRUNE_ROWS", "SELECT_TRANSFORM", "EXTRACT_REARRANGE"}
+# ... of which these name the table's own variables whatever the selection: Select and Transform's
+# letters (A, B, C... the table's variables in order) and Extract and Rearrange's variable references
+TABLE_REFS = {"SELECT_TRANSFORM", "EXTRACT_REARRANGE"}
 SUPPORTED = COLUMNS | REPLICATES | WHOLE_TABLE | XY_MEANS | NESTED | VARIABLES | TABLE_OUT
 # column tables of entered mean, SD or SEM, and N: the parametric tests depend on these alone
 SUMMARY_FORMATS = {"y_sd_n", "y_se_n"}
@@ -115,7 +119,11 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
         columns = [_trim(col(i, 0)) for i in sets]
         summary, row_means = False, True
     elif summary:  # one filled row (any row: Prism 11.1, E-audit4): entered mean, SD (or SEM) and N
-        columns = [_from_summary(t, i, filled[0] if filled else 0) for i in sets]
+        row = filled[0] if filled else 0
+        # every group's stand-in values about the same value (the first entered mean): post tests that
+        # take values compare the groups in one frame, without the baseline (numeric.Summary, H09)
+        means = [v[row] for i in sets for v in [t.values(i, 0)] if len(v) > row and v[row] is not None]
+        columns = [_from_summary(t, i, row, means[0] if means else 0.0) for i in sets]
     elif analysis_class in COLUMNS or analysis_class in WHOLE_TABLE:
         if n != 1 and t.data_format not in REPLICATE_FORMATS:
             raise NotImplementedError(f"{analysis_class} on a table with {n} subcolumns per data set")
@@ -143,9 +151,11 @@ def _summary_rows(t: DataTable, sets: list[int]) -> list[int]:
                    for r, v in enumerate(t.values(i, k)) if v is not None})
 
 
-def _from_summary(t: DataTable, i: int, row: int = 0) -> list:
-    """N values with exactly the entered mean and SD (those of `row`; SD from SEM x sqrt(N)): what the
-    parametric tests compute from (E-stats8: Prism's t tests and one-way ANOVA of such tables).
+def _from_summary(t: DataTable, i: int, row: int = 0, frame: float = 0.0) -> list:
+    """The entered mean, SD and N of `row` (SD from SEM x sqrt(N)) as a numeric.Summary: the t tests
+    and the one-way ANOVA compute from these sufficient statistics exactly (E-stats8: Prism's t tests
+    and one-way ANOVA of such tables; H09, E-audit6: SD 0.001 at a mean of 1e14 is kept), and its
+    stand-in values are centred on `frame`.
     A blank mean, N, or (N > 1) SD/SEM: no data for this set. An explicit SD of 0 stays 0. A fractional N
     is rounded half up (2.4 -> 2, 2.5 -> 3, 0.4 -> no data); a negative SD counts as its magnitude, as
     the variance it squares to (Prism 11.1, E-audit5; summary_variance_unknown flags the F test)."""
@@ -159,11 +169,7 @@ def _from_summary(t: DataTable, i: int, row: int = 0) -> list:
     if e is None and k > 1:
         return []
     sd = (e or 0.0) * (math.sqrt(k) if t.data_format == "y_se_n" else 1.0)
-    if k == 1:
-        return [m]
-    z = [j - (k - 1) / 2 for j in range(k)]  # centred, then scaled to a sample SD of exactly 1
-    s = math.sqrt(sum(v * v for v in z) / (k - 1))
-    return [m + sd * v / s for v in z]
+    return Summary(m, sd, k, frame)
 
 
 def summary_variance_unknown(t: DataTable, sets: list[int]) -> bool:
@@ -433,6 +439,11 @@ def deleted_refs(content) -> list[str]:
     out: list[str] = []
 
     def walk(o, key=None, design=None):
+        if key == "transforms" and isinstance(o, list):  # Select and Transform: deleted variables' letters
+            from .transforms import deleted_in_use
+
+            out.extend(deleted_in_use(content))
+            return
         if isinstance(o, dict):
             c = o.get("col")
             if isinstance(c, dict) and "idx" in c and c["idx"] is None:
@@ -498,7 +509,7 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
         # Select and Transform's letters and Extract and Rearrange's variable references name the table's
         # own variables (catalog.build resolves them in the whole table), so those two read every data
         # set whatever the selection; a subset would shift every letter and index
-        whole = analysis_class in ("SELECT_TRANSFORM", "EXTRACT_REARRANGE")
+        whole = analysis_class in TABLE_REFS
         return table_results(TR.ANALYSES[analysis_class](content, table_dict(t, None if whole else sets)))
     i = gather(analysis_class, t, sets)
     if i.summary:
@@ -515,8 +526,9 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
     if analysis_class == "AREA_UNDER_CURVE" and t.subcolumns_per_dataset > 1:
         content = {**content, "_sds": _row_sds(t, list(range(len(t.datasets))) if sets is None else list(sets))}
     out = engine.compute(analysis_class, content, i.columns, i.titles, i.row_titles, i.x_values)
-    if analysis_class == "AREA_UNDER_CURVE" and t.subcolumns_per_dataset > 1 and isinstance(out.get("status"), dict):
-        out["status"].setdefault("warning", []).append("AVERAGE_Y_VALUES_OF_SHARED_X")  # verified (E-audit4)
+    if analysis_class == "AREA_UNDER_CURVE" and t.subcolumns_per_dataset > 1 and isinstance(out.get("status"), dict) \
+            and "AVERAGE_Y_VALUES_OF_SHARED_X" not in out["status"].setdefault("warning", []):
+        out["status"]["warning"].append("AVERAGE_Y_VALUES_OF_SHARED_X")  # verified (E-audit4)
     if analysis_class == "ONE_WAY_ANOVA" and not as_stored:
         _real_discoveries(out, content)
     if analysis_class == "CORRELATION" and t.x is None and t.data_format == "y_sd_n" and \

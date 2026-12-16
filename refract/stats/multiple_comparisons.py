@@ -19,14 +19,31 @@ import numpy as np
 from scipy import stats
 
 from . import distributions as D
+from .numeric import (
+    DERIVED_ULPS,
+    differences_kind,
+    finite,
+    no_spread,
+    reference,
+)
 from .one_way import clean_groups, complete_rows
-from .two_sample import DERIVED_ULPS, differences_scale, no_spread_derived, reference
 
 UNDEFINED_P = "undefined"
 
 
 def _p(value: float, alpha: float) -> dict:
+    """A P value block. A P that is not a number (NaN: no statistic) is "undefined" and never
+    significant; min(1, NaN) would silently turn it into 1."""
+    if not finite(value) and not (isinstance(value, float) and value == math.inf):
+        return {"value": UNDEFINED_P, "level": alpha, "isSignificant": False, "state": "P_VALUE_EQUAL"}
     return {"value": float(min(1.0, value)), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
+
+
+def _usable(p) -> bool:
+    """A P value that may enter a correction family: a number in [0, 1]. A NaN or missing P (a pair
+    without a statistic) never enters a family, never inherits another pair's adjusted P and is never
+    counted as significant (H26)."""
+    return finite(p) and 0.0 <= float(p) <= 1.0
 
 
 def pairs(k: int, design: str, control: int = 0, selected: list[tuple[int, int]] | None = None
@@ -46,12 +63,18 @@ def sidak(p: float, m: int) -> float:
     return 1 - (1 - p) ** m  # p = 1, or outside [0, 1]
 
 
+def _family(ps: list) -> list[int]:
+    """The indices of the P values that form the correction family (_usable)."""
+    return [i for i, p in enumerate(ps) if _usable(p)]
+
+
 def _holm_sidak(ps: list[float]) -> list[float]:
-    m = len(ps)
-    order = np.argsort(ps)
-    adj = [0.0] * m
+    """Holm-Sidak adjusted P values; a P that is not usable gets NaN and does not count in m (H26)."""
+    fam = _family(ps)
+    m = len(fam)
+    adj = [math.nan] * len(ps)
     running = 0.0
-    for rank, i in enumerate(order):
+    for rank, i in enumerate(sorted(fam, key=lambda i: ps[i])):
         running = max(running, sidak(ps[i], m - rank))
         adj[i] = min(1.0, running)
     return adj
@@ -60,7 +83,14 @@ def _holm_sidak(ps: list[float]) -> list[float]:
 def _bky_qvalues(ps: list[float], q: float = 0.05) -> list[float]:
     """Prism's two-stage BKY q-values: the Benjamini-Hochberg adjusted P times
     m0/m * (1 + Q), where m0 = m - (rejections of stage 1, BH at Q/(1+Q)) for
-    the chosen discovery level Q (verified against Prism 11, all-pairs designs)."""
+    the chosen discovery level Q (verified against Prism 11, all-pairs designs).
+    A P that is not usable gets NaN and does not count in m (H26)."""
+    fam = _family(ps)
+    if len(fam) < len(ps):
+        out = [math.nan] * len(ps)
+        for i, v in zip(fam, _bky_qvalues([ps[i] for i in fam], q), strict=True):
+            out[i] = v
+        return out
     m = len(ps)
     order = sorted(range(m), key=lambda i: ps[i])
     bh = [0.0] * m
@@ -85,7 +115,33 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
     q_level_quirk: one-way ANOVA's Q/100 q-value level (two-way has none);
     individual: also report the unadjusted P (two-way ANOVA does); m_family: the family's size for
     Sidak when it counts pairs left out of raw (an untestable repeated-measures pair, E-audit4).
-    Returns (tests keyed by (i, j), method name, FDR discovery count)."""
+    Returns (tests keyed by (i, j), method name, FDR discovery count).
+    A pair whose P is not usable (NaN: no statistic) is left out of the family, so it neither changes
+    the others' correction nor receives one: it is reported INVALID with undefined P values (H26)."""
+    bad = [r for r in raw if not _usable(r[6])]
+    if bad:
+        good = [r for r in raw if _usable(r[6])]
+        drop = {(r[0], r[1]) for r in bad}
+        tests, name, disc = adjust_family(good, method, mc_type, alpha, k, means, [pr for pr in prs if pr not in drop],
+                                          lam and [lv for lv, pr in zip(lam, prs, strict=False) if pr not in drop],
+                                          discovery_level, q_level_quirk, individual,
+                                          None if m_family is None else m_family - len(bad))
+        und = _p(math.nan, alpha)
+        for i, j, diff, _se, _t, df, _p_ in bad:
+            t = {"status": "INVALID", "meansDifference": diff if finite(diff) else UNDEFINED_P, "statistic": UNDEFINED_P,
+                 "df": df if finite(df) else UNDEFINED_P}
+            if mc_type == "FDR":
+                t.update(pValueIndividual=dict(und), qValue={"value": UNDEFINED_P, "level": discovery_level / 100
+                                                             if q_level_quirk else discovery_level, "isDiscovery": False})
+            elif mc_type == "NO_CORRECTION":
+                t["pValueIndividual"] = dict(und)
+            else:
+                if individual:
+                    t["pValueIndividual"] = dict(und)
+                t["pValueAdjusted"] = dict(und)
+            tests[(i, j)] = t
+        order = [pr for pr in prs if pr in tests] + [pr for pr in tests if pr not in prs]
+        return {pr: tests[pr] for pr in order}, name, disc
     tests: dict = {}
     m = len(raw)
     level = 100 * (1 - alpha)
@@ -137,6 +193,9 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
                 b = a + r - 1
                 parents = [pr for pr in ((a - 1, b), (a, b + 1)) if pr[0] >= 0 and pr[1] < k]
                 tested = all(sig_tested.get(pr, False) for pr in parents)
+                if (a, b) not in by_range:  # a pair left out of the family (no statistic)
+                    sig_tested[(a, b)] = False
+                    continue
                 i, j, diff, se, t, df, _ = by_range[(a, b)]
                 if tested:
                     q = t * math.sqrt(2)
@@ -151,7 +210,7 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
                 tests[(i, j)] = {"status": "VALID", "meansDifference": diff, "meansDifferenceSE": se,
                                  "meansDifferenceCI": {"lower": diff - qc * se, "upper": diff + qc * se, "level": level},
                                  "statistic": stat, "df": df, "pValueAdjusted": _p(pv, alpha)}
-        tests = {pr: tests[pr] for pr in prs}
+        tests = {pr: tests[pr] for pr in prs if pr in tests}
         name = "Newman-Keuls"
     elif method in ("BONFERRONI_SIDAK", "TAMHANE_T2"):
         ms = max(m, m_family or 0)
@@ -231,6 +290,8 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
             g = [x[:, c] for c in range(k)]
         else:
             g = clean_groups(groups)
+        if kind == "welch" and any(no_spread(a) for a in g):
+            return _welch_constant(g, titles, prs, method)
         if kind == "rm" and full is not None:
             means = np.nanmean(full, axis=0)
             ns = (~np.isnan(full)).sum(axis=0)
@@ -276,23 +337,33 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
                     diff = float(d.mean())
                 else:
                     a, b = g[i], g[j]
-                    d = a - b
+                    d = a - b  # exact for nearby values: no subject baseline in the mean difference (H14)
+                    if len(d):
+                        diff = float(d.mean())
                 if len(d) < 2:
                     too_few[(i, j)] = diff
                     continue
                 df = float(len(d) - 1)
-                scale = differences_scale(a, b)
-                if no_spread_derived(d, scale) and float(np.abs(d).max()) <= DERIVED_ULPS * scale:
+                spread = differences_kind(b, a)  # per pair, as the paired t test (numeric, H10)
+                if spread == "zero":
                     # every difference 0 (identical columns): SD_ZERO with the mean difference only, out of
                     # the family like a pair without two subjects (Prism 11.1, E-audit5)
                     too_few[(i, j)] = 0.0
                     zero.add((i, j))
                     continue
-                if no_spread_derived(d, scale):
+                if spread == "flat":
                     flat.add((i, j))
                     raw.append((i, j, diff, 0.0, math.inf, df, 0.0))
                     continue
                 se = float(d.std(ddof=1) / math.sqrt(len(d)))
+            if not se > 0:  # a pooled error of 0 (no residual variation): the rules of the paired path
+                if abs(diff) <= DERIVED_ULPS * float(np.abs(centred).max(initial=0.0)):
+                    too_few[(i, j)] = 0.0
+                    zero.add((i, j))
+                else:
+                    flat.add((i, j))
+                    raw.append((i, j, diff, 0.0, math.inf, df, 0.0))
+                continue
             t = abs(diff) / se
             raw.append((i, j, diff, se, t, df, float(2 * stats.t.sf(t, df))))
         lam = None
@@ -360,6 +431,24 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
     return {"status": status, "method": name, "comparisonCount": len(tests), "significantCount": sig, "tests": tests}
 
 
+WELCH_NAMES = {"GAMES_HOWELL": "Games-Howell", "DUNNET_T3": "Dunnett T3", "TAMHANE_T2": "Tamhane T2"}
+
+
+def _welch_constant(g: list, titles: list, prs: list, method: str) -> dict:
+    """Post tests of a Brown-Forsythe/Welch ANOVA with a group without spread: Prism 11.1 tests no pair
+    (each INVALID with an undefined mean difference, the pairs of two varying groups too), the family
+    is INVALID and nothing is significant (E-audit6)."""
+    tests = {}
+    for i, j in prs:
+        tests[(i, j)] = {"status": "INVALID", "meansDifference": UNDEFINED_P,
+                         "sample1": {"id": {"col": {"title": titles[i], "idx": i}},
+                                     "value": {"mean": float(g[i].mean()), "n": len(g[i])}},
+                         "sample2": {"id": {"col": {"title": titles[j], "idx": j}},
+                                     "value": {"mean": float(g[j].mean()), "n": len(g[j])}}}
+    return {"status": "INVALID", "method": WELCH_NAMES.get(method, method), "comparisonCount": len(tests),
+            "significantCount": 0, "tests": tests}
+
+
 def _untestable(tests: dict, too_few: dict, prs: list, raw: list, alpha: float, method: str, mc_type: str,
                 zero: set | frozenset = frozenset()) -> str:
     """A family with a pair that has fewer than two subjects with both values (Prism 11.1, E-audit4).
@@ -369,7 +458,9 @@ def _untestable(tests: dict, too_few: dict, prs: list, raw: list, alpha: float, 
     the uncorrected t interval (CORRECTION_NOT_APPLICABLE). Rewrites tests in Prism's pair order; returns
     the family's status. zero: the pairs among too_few whose differences are all 0 (status SD_ZERO, the
     same family rules, E-audit5)."""
-    if mc_type == "NO_CORRECTION":
+    if all(pr in too_few for pr in prs):  # no pair can be tested: the family is INVALID (Prism 11.1, E-audit6)
+        status = "INVALID"
+    elif mc_type == "NO_CORRECTION":
         status = "VALID"
     elif mc_type == "STATISTICAL" and method in ("TUKEY", "BONFERRONI_SIDAK"):
         status = "INVALID_INDIVIDUAL_TTEST"

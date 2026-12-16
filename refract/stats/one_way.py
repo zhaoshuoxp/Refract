@@ -14,9 +14,27 @@ import math
 import numpy as np
 from scipy import stats
 
+from .numeric import no_spread, no_spread_derived, reference, stored
+
 
 def _p(value: float, alpha: float) -> dict:
-    return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
+    """A P value block; a P that cannot be had (NaN) is "undefined" and never significant."""
+    v = float(value)
+    if math.isnan(v):
+        return {"value": "undefined", "level": alpha, "isSignificant": False, "state": "P_VALUE_EQUAL"}
+    return {"value": v, "level": alpha, "isSignificant": bool(v < alpha), "state": "P_VALUE_EQUAL"}
+
+
+def f_test(ms_num: float, ms_den: float, d1: float, d2: float, alpha: float) -> dict:
+    """An F test as Prism stores it when a mean square is 0 (E-audit6): only the denominator 0 -> F
+    "+inf" (P = 0 for finite df), both 0 -> F "undefined" with an undefined P; df that cannot be had
+    (no Geisser-Greenhouse epsilon) -> "+inf" with an undefined P."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        f = float(np.float64(ms_num) / np.float64(ms_den))
+    dfs_ok = math.isfinite(d1) and math.isfinite(d2)
+    p = stats.f.sf(f, d1, d2) if dfs_ok and not math.isnan(f) else math.nan
+    return {"status": "VALID", "f": stored(f), "dfNumerator": float(d1) if dfs_ok else "+inf",
+            "dfDenominator": float(d2) if dfs_ok else "+inf", "pValue": _p(p, alpha)}
 
 
 def clean_groups(groups) -> list[np.ndarray]:
@@ -35,9 +53,33 @@ def complete_rows(groups) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ ordinary
-def ordinary(groups, alpha: float = 0.05) -> dict:
-    from .two_sample import no_spread, reference
+def levene_median(g: list[np.ndarray], alpha: float) -> dict:
+    """Brown-Forsythe test of equal variances (Levene's test about the medians): a one-way ANOVA of the
+    absolute deviations z = |x - median|. Deviations that vary between the groups but not within any
+    of them: F = +inf, P = 0 (Prism 11.1, E-audit6); deviations that vary nowhere (0/0): no test,
+    status UNDEFINED (Prism stores F = 1, P = 0.391 there, the same value it gives an ordinary ANOVA of
+    identical means; neither is a defined statistic, see KNOWN_FIELDS in tools/audit_parity.py)."""
+    k, big_n = len(g), sum(len(x) for x in g)
+    if any(len(x) < 2 for x in g):
+        # a group of one value has no deviation to compare: Prism 11.1 stores the status UNKNOWN (a
+        # constant group of three is tested; probe set k, ow_one_value / ow_const_group)
+        return {"status": "UNKNOWN"}
+    z = [np.abs(x - np.median(x)) for x in g]
+    scale = max(float(np.abs(x).max(initial=0.0)) for x in g)  # the operands of the deviations
+    within_zero = all(no_spread_derived(zi, scale) for zi in z)
+    zbar = np.array([zi.mean() for zi in z])
+    between_zero = no_spread_derived(zbar, scale)
+    df_b, df_w = float(k - 1), float(big_n - k)
+    if within_zero and between_zero:
+        return {"status": "UNDEFINED"}
+    if within_zero:
+        return f_test(1.0, 0.0, df_b, df_w, alpha)
+    r = stats.levene(*g, center="median")
+    return {"status": "VALID", "f": float(r.statistic), "dfNumerator": df_b, "dfDenominator": df_w,
+            "pValue": _p(r.pvalue, alpha)}
 
+
+def ordinary(groups, alpha: float = 0.05) -> dict:
     g = clean_groups(groups)
     if all(no_spread(x) for x in g):
         # no residual variance (every group's values identical, 0.1 x 3 too: exact comparisons, translation
@@ -54,9 +96,15 @@ def ordinary(groups, alpha: float = 0.05) -> dict:
     df_b, df_w = k - 1, n - k
     ms_b, ms_w = ss_b / df_b, ss_w / df_w
     f = ms_b / ms_w
-    # Brown-Forsythe (median-centred Levene) and Bartlett tests for equal SDs
-    bf = stats.levene(*g, center="median")
-    bt = stats.bartlett(*g)
+    # Brown-Forsythe (median-centred Levene) and Bartlett tests for equal SDs; Prism reports Bartlett only
+    # when every group has at least 4 values, and not with a group without spread (log 0: SD_ZERO, E-audit6)
+    if min(len(x) for x in g) < 4:
+        bartlett = {"status": "TOO_FEW_POINTS"}
+    elif any(no_spread(x) for x in g):
+        bartlett = {"status": "SD_ZERO"}
+    else:
+        bt = stats.bartlett(*g)
+        bartlett = {"status": "VALID", "statistic": float(bt.statistic), "pValue": _p(bt.pvalue, alpha)}
     return {"ordinaryAnovaModel": {
         "status": "VALID",
         "anovaTable": {
@@ -65,20 +113,28 @@ def ordinary(groups, alpha: float = 0.05) -> dict:
                                     "pValue": _p(stats.f.sf(f, df_b, df_w), alpha)}},
             "residual": {"ss": ss_w, "df": float(df_w), "ms": ms_w},
             "total": {"ss": ss_t, "df": float(n - 1)}},
-        "brownForsytheTest": {"status": "VALID", "f": float(bf.statistic), "dfNumerator": float(df_b),
-                              "dfDenominator": float(df_w), "pValue": _p(bf.pvalue, alpha)},
-        # Prism reports Bartlett only when every group has at least 4 values
-        "bartlettTest": ({"status": "VALID", "statistic": float(bt.statistic), "pValue": _p(bt.pvalue, alpha)}
-                         if min(len(x) for x in g) >= 4 else {"status": "TOO_FEW_POINTS"}),
+        "brownForsytheTest": levene_median(g, alpha),
+        "bartlettTest": bartlett,
         "dataSummary": {"levelCount": k, "pointCount": n}}}
 
 
 def brown_forsythe_welch(groups, alpha: float = 0.05) -> dict:
+    """Brown-Forsythe and Welch ANOVA. Groups without spread are found by exact comparison (0.1 x 3 is
+    constant although its computed variance is not exactly 0) before any variance is used as a weight
+    (Prism 11.1, E-audit6): every group constant -> the model's status only, no test (as the ordinary
+    ANOVA); some groups constant -> Brown-Forsythe F* as usual (its weights stay defined), Welch SD_ZERO
+    (its weights n/var are not). Means and variances are formed about a value of the data, so a large
+    common baseline never enters their rounding (H12)."""
     g = clean_groups(groups)
     k = len(g)
+    flat = [no_spread(x) for x in g]
+    if all(flat):
+        return {"brownForsytheAnovaModel": {"status": "VALID"}}
+    ref = reference(*g)
+    g = [x - ref for x in g]
     n = np.array([len(x) for x in g], float)
     m = np.array([x.mean() for x in g])
-    v = np.array([x.var(ddof=1) for x in g])
+    v = np.array([0.0 if f else x.var(ddof=1) for x, f in zip(g, flat, strict=True)])
     big_n = n.sum()
     gm = (n * m).sum() / big_n
     # Brown-Forsythe F* (Brown & Forsythe 1974)
@@ -86,19 +142,21 @@ def brown_forsythe_welch(groups, alpha: float = 0.05) -> dict:
     den = ((1 - n / big_n) * v).sum()
     f_bf = num / den
     c = (1 - n / big_n) * v / den
-    df2_bf = 1 / (c ** 2 / (n - 1)).sum()
-    # Welch W
-    w = n / v
-    mw = (w * m).sum() / w.sum()
-    lam = ((1 - w / w.sum()) ** 2 / (n - 1)).sum()
-    w_stat = ((w * (m - mw) ** 2).sum() / (k - 1)) / (1 + 2 * (k - 2) / (k * k - 1) * lam)
-    df2_w = (k * k - 1) / (3 * lam)
+    df2_bf = 1 / sum(ci ** 2 / (ni - 1) for ci, ni in zip(c, n, strict=True) if ci)  # a constant group adds 0
+    bf = {"status": "VALID", "F": float(f_bf), "dfNumerator": float(k - 1), "dfDenominator": float(df2_bf),
+          "pValue": _p(stats.f.sf(f_bf, k - 1, df2_bf), alpha)}
+    if any(flat):
+        welch = {"status": "SD_ZERO"}
+    else:  # Welch W
+        w = n / v
+        mw = (w * m).sum() / w.sum()
+        lam = ((1 - w / w.sum()) ** 2 / (n - 1)).sum()
+        w_stat = ((w * (m - mw) ** 2).sum() / (k - 1)) / (1 + 2 * (k - 2) / (k * k - 1) * lam)
+        df2_w = (k * k - 1) / (3 * lam)
+        welch = {"status": "VALID", "W": float(w_stat), "dfNumerator": float(k - 1), "dfDenominator": float(df2_w),
+                 "pValue": _p(stats.f.sf(w_stat, k - 1, df2_w), alpha)}
     return {"brownForsytheAnovaModel": {
-        "status": "VALID",
-        "anovaBrownForsytheTest": {"status": "VALID", "F": float(f_bf), "dfNumerator": float(k - 1), "dfDenominator": float(df2_bf),
-                                   "pValue": _p(stats.f.sf(f_bf, k - 1, df2_bf), alpha)},
-        "anovaWelchTest": {"status": "VALID", "W": float(w_stat), "dfNumerator": float(k - 1), "dfDenominator": float(df2_w),
-                           "pValue": _p(stats.f.sf(w_stat, k - 1, df2_w), alpha)},
+        "status": "VALID", "anovaBrownForsytheTest": bf, "anovaWelchTest": welch,
         "dataSummary": {"levelCount": k, "pointCount": int(big_n)}}}
 
 
@@ -183,6 +241,8 @@ def kw_exact_p(g: list[np.ndarray]) -> float:
 
 def kruskal_wallis(groups, alpha: float = 0.05) -> dict:
     g = clean_groups(groups)
+    if no_spread(np.concatenate(g)):  # every value tied (H = 0/0): the model's status only (Prism 11.1, E-audit6)
+        return {"kruskalWallisTestModel": {"status": "VALID"}}
     h, p = stats.kruskal(*g)
     t = {"status": "VALID", "statistic": float(h), "levelCount": len(g), "pValue": _p(p, alpha)}
     if _kw_partitions([len(x) for x in g]) <= KW_EXACT_LIMIT:
@@ -225,8 +285,20 @@ def friedman_exact_p(x: np.ndarray) -> float:
 
 
 def friedman(groups, alpha: float = 0.05) -> dict:
+    """Friedman test, tie-corrected. Every row tied: the corrected variance is 0, so the statistic and
+    its chi-square P are "undefined" (Prism 11.1, E-audit6); the exact P is then 1 (each row has one
+    arrangement, the permutation distribution a single point, so it costs nothing to compute), which
+    Refract reports at any number of rows. Prism reports it below its enumeration limit, (k!)^n <= 1e9,
+    and leaves P "undefined" above it, a P that is known exactly (H28)."""
     x = complete_rows(groups)
     n, k = x.shape
+    if all(no_spread(row) for row in x):
+        und = _p(math.nan, alpha)
+        exact = _p(1.0, alpha)
+        return {"friedmanTestModel": {"status": "VALID", "friedmanTest": {
+            "status": "VALID", "statistic": "undefined", "levelCount": k, "pValue": exact,
+            "pValueExact": exact, "pValueApproximate": und},
+            "dataSummary": {"levelCount": k, "matchedCount": n}}}
     q, p = stats.friedmanchisquare(*x.T)
     model = {"status": "VALID", "statistic": float(q), "levelCount": k, "pValue": _p(p, alpha)}
     if math.factorial(k) ** n <= FRIEDMAN_EXACT_LIMIT:
@@ -241,44 +313,140 @@ def friedman(groups, alpha: float = 0.05) -> dict:
 
 
 # ---------------------------------------------------------- repeated measures
+def helmert(k: int) -> np.ndarray:
+    """(k-1) x k orthonormal contrasts of k levels (each row sums to 0)."""
+    h = np.zeros((k - 1, k))
+    for i in range(1, k):
+        h[i - 1, :i] = 1.0
+        h[i - 1, i] = -i
+        h[i - 1] /= math.sqrt(i * (i + 1))
+    return h
+
+
+def within_subjects(x: np.ndarray) -> np.ndarray:
+    """Each subject's values about its own first value: the subtraction of nearby doubles is exact, so
+    a subject-specific baseline (1e8 x subject) never enters the rounding of within-subject sums,
+    contrasts or covariances, which do not depend on it (H14)."""
+    return x - x[:, :1]
+
+
 def gg_epsilon(x: np.ndarray) -> float:
-    """Greenhouse-Geisser epsilon from the double-centred covariance matrix."""
+    """Greenhouse-Geisser epsilon tr(S)^2 / ((k-1) sum S^2) of the covariance S of orthonormal contrasts
+    of the levels (the same as the double-centred covariance matrix, computed without the subjects'
+    baselines); NaN when the contrasts do not vary (no residual variation)."""
     k = x.shape[1]
-    s = np.cov(x, rowvar=False)
-    c = np.eye(k) - np.ones((k, k)) / k
-    sc = c @ s @ c
-    return float(np.trace(sc) ** 2 / ((k - 1) * np.sum(sc * sc)))
+    s = np.atleast_2d(np.cov(within_subjects(x) @ helmert(k).T, rowvar=False))
+    den = (k - 1) * float(np.sum(s * s))
+    return float(np.trace(s) ** 2 / den) if den > 0 else math.nan
 
 
 def repeated_measures(groups, alpha: float = 0.05, assume_sphericity: bool = False) -> dict:
-    from .two_sample import reference
+    from .numeric import no_spread_derived, reference
 
     x = complete_rows(groups)
-    x = x - reference(x)  # sums of squares about a value of the data: no baseline in their rounding
     n, k = x.shape
-    gm = x.mean()
-    ss_t = float(((x - gm) ** 2).sum())
-    ss_c = float(n * ((x.mean(axis=0) - gm) ** 2).sum())
-    ss_s = float(k * ((x.mean(axis=1) - gm) ** 2).sum())
-    ss_e = ss_t - ss_c - ss_s
+    xc = x - reference(x)  # between-subject sums about a value of the data: no common baseline in their rounding
+    w = within_subjects(x)  # within-subject sums: no subject baseline in their rounding
+    gm = xc.mean()
+    ss_t = float(((xc - gm) ** 2).sum())
+    rm_ = xc.mean(axis=1)
+    ss_s = 0.0 if no_spread_derived(rm_, float(np.abs(xc).max(initial=0.0))) else float(k * ((rm_ - gm) ** 2).sum())
+    cm = w.mean(axis=0)
+    ss_c = 0.0 if no_spread_derived(cm, float(np.abs(w).max(initial=0.0))) else float(n * ((cm - cm.mean()) ** 2).sum())
+    resid = w - w.mean(axis=1, keepdims=True) - cm + cm.mean()  # double-centred residuals
+    ss_e = float((resid ** 2).sum())
+    if no_spread_derived(resid.ravel(), float(np.abs(w).max(initial=0.0))):
+        ss_e = 0.0  # the treatment effect is the same in every subject (additive data, H17)
     df_c, df_s, df_e = k - 1, n - 1, (k - 1) * (n - 1)
     ms_c, ms_s, ms_e = ss_c / df_c, ss_s / df_s, ss_e / df_e
-    f = ms_c / ms_e
+    # no residual variation: no epsilon (its covariance is 0), F = +inf with undefined df and P, or
+    # "undefined" when the treatments do not differ either (Prism 11.1, E-audit6)
     eps = gg_epsilon(x)
     d1, d2 = (df_c, df_e) if assume_sphericity else (eps * df_c, eps * df_e)
-    f_s = ms_s / ms_e
-    matching = {"status": "VALID", "f": f_s, "dfNumerator": float(df_s), "dfDenominator": float(df_e),
-                "pValue": _p(stats.f.sf(f_s, df_s, df_e), alpha)}
-    col = {"ss": ss_c, "df": float(df_c), "ms": ms_c, "r2": ss_c / (ss_c + ss_e),
-           "fTest": {"status": "VALID", "f": f, "dfNumerator": float(d1), "dfDenominator": float(d2),
-                     "pValue": _p(stats.f.sf(f, d1, d2), alpha)}}
+    matching = f_test(ms_s, ms_e, df_s, df_e, alpha)
+    col = {"ss": ss_c, "df": float(df_c), "ms": ms_c, "r2": ss_c / (ss_c + ss_e) if ss_c + ss_e > 0 else 0.0,
+           "fTest": f_test(ms_c, ms_e, d1, d2, alpha)}
     if not assume_sphericity:
-        col["ggEpsilon"] = eps
+        col["ggEpsilon"] = stored(eps)
     return {"repeatedMeasuresGlmAnovaModel": {
         "status": "VALID",
         "anovaTable": {"colFactor": col,
-                       "matchedFactor": {"ss": ss_s, "df": float(df_s), "ms": ms_s, "r2": ss_s / ss_t, "fTest": matching},
+                       "matchedFactor": {"ss": ss_s, "df": float(df_s), "ms": ms_s,
+                                         "r2": ss_s / ss_t if ss_t > 0 else 0.0, "fTest": matching},
                        "residual": {"ss": ss_e, "df": float(df_e), "ms": ms_e},
                        "total": {"ss": ss_t, "df": float(n * k - 1)}},
         "matchingTest": matching,
         "dataSummary": {"levelCount": k, "matchedCount": n, "missingCount": int(max(len(g) for g in groups) - n)}}}
+
+
+# ------------------------------------------------------------- summary data (entered mean, SD and N)
+def _summary_moments(groups):
+    """Each group's entered moments (numeric.Summary), offsets about the first group's mean."""
+    from .numeric import moments, reference
+
+    ref = reference(*groups)
+    return [moments(g, ref) for g in groups]
+
+
+def ordinary_summary(groups, alpha: float = 0.05) -> dict:
+    """Ordinary one-way ANOVA of groups entered as mean, SD and N: the sums of squares from those
+    sufficient statistics exactly, SS within = sum (n - 1) SD^2 (H09, E-audit6: SD 0.001 at a mean of
+    1e14 is kept; Prism 11.1 computes the same). No residual variance (every SD 0, or N 1): the model's
+    status only, as `ordinary`."""
+    ms = _summary_moments(groups)
+    within = [(m.n - 1) * m.var for m in ms if m.n > 1]
+    if not any(w > 0 for w in within):
+        return {"ordinaryAnovaModel": {"status": "VALID"}}
+    k, n = len(ms), sum(m.n for m in ms)
+    grand = sum(m.n * m.offset for m in ms) / n
+    ss_b = float(sum(m.n * (m.offset - grand) ** 2 for m in ms))
+    ss_w = float(sum(within))
+    ss_t = ss_b + ss_w
+    df_b, df_w = k - 1, n - k
+    ms_b, ms_w = ss_b / df_b, ss_w / df_w
+    f = ms_b / ms_w
+    return {"ordinaryAnovaModel": {
+        "status": "VALID",
+        "anovaTable": {
+            "colFactor": {"ss": ss_b, "df": float(df_b), "ms": ms_b, "r2": ss_b / ss_t,
+                          "fTest": {"status": "VALID", "f": f, "dfNumerator": float(df_b), "dfDenominator": float(df_w),
+                                    "pValue": _p(stats.f.sf(f, df_b, df_w), alpha)}},
+            "residual": {"ss": ss_w, "df": float(df_w), "ms": ms_w},
+            "total": {"ss": ss_t, "df": float(n - 1)}},
+        "dataSummary": {"levelCount": k, "pointCount": n}}}
+
+
+def brown_forsythe_welch_summary(groups, alpha: float = 0.05) -> dict:
+    """Brown-Forsythe and Welch ANOVA of groups entered as mean, SD and N, from those sufficient
+    statistics exactly (H09, E-audit6). A group with one value or SD 0 leaves no variance weight:
+    the stand-in values are tested as raw data are (`brown_forsythe_welch`)."""
+    ms = _summary_moments(groups)
+    if any(m.n < 2 or not m.var > 0 for m in ms):
+        return brown_forsythe_welch(groups, alpha)
+    k = len(ms)
+    n = np.array([m.n for m in ms], float)
+    m = np.array([g.offset for g in ms])
+    v = np.array([g.var for g in ms])
+    big_n = n.sum()
+    gm = (n * m).sum() / big_n
+    num = (n * (m - gm) ** 2).sum()
+    den = ((1 - n / big_n) * v).sum()
+    f_bf = num / den
+    c = (1 - n / big_n) * v / den
+    df2_bf = 1 / (c ** 2 / (n - 1)).sum()
+    w = n / v
+    mw = (w * m).sum() / w.sum()
+    lam = ((1 - w / w.sum()) ** 2 / (n - 1)).sum()
+    w_stat = ((w * (m - mw) ** 2).sum() / (k - 1)) / (1 + 2 * (k - 2) / (k * k - 1) * lam)
+    df2_w = (k * k - 1) / (3 * lam)
+    return {"brownForsytheAnovaModel": {
+        "status": "VALID",
+        "anovaBrownForsytheTest": {"status": "VALID", "F": float(f_bf), "dfNumerator": float(k - 1), "dfDenominator": float(df2_bf),
+                                   "pValue": _p(stats.f.sf(f_bf, k - 1, df2_bf), alpha)},
+        "anovaWelchTest": {"status": "VALID", "W": float(w_stat), "dfNumerator": float(k - 1), "dfDenominator": float(df2_w),
+                           "pValue": _p(stats.f.sf(w_stat, k - 1, df2_w), alpha)},
+        "dataSummary": {"levelCount": k, "pointCount": int(big_n)}}}
+
+
+# designs that summary data allow (inputs.SUMMARY_DESIGNS) -> their summary entry point
+SUMMARY = {"ORDINARY_ANOVA": ordinary_summary, "BROWN_FORSYTHE_ANOVA": brown_forsythe_welch_summary}

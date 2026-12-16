@@ -60,7 +60,7 @@ def test_t_test_summary():
     assert rows["Table analyzed"] == ["T"]
     assert rows["t, df"] == [f"t={R.number(m['unpairedTTest']['t'], S)}, df=8"]
     assert rows["P value"] == [R.p_text(m["unpairedTTest"]["pValue"]["value"], S)]
-    assert rows["P value summary"] == ["ns"] and rows["Significant (P < 0.05)?"] == ["No"]
+    assert rows["P value summary"] == ["ns"] and rows["Significant (alpha = 0.05)?"] == ["No"]
     ci = m["differenceOfMeans"]["confidenceIntervalOfDifference"]
     assert rows["95% CI of difference"] == [f"{R.number(ci['lower'], S)} to {R.number(ci['upper'], S)}"]
     assert rows["F (DFn, DFd)"][0].endswith(" (4, 4)")

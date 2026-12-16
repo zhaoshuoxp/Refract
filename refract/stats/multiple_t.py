@@ -18,6 +18,7 @@ from scipy import stats
 
 from . import two_sample as T2
 from .multiple_comparisons import _bky_qvalues, _holm_sidak, sidak
+from .numeric import differences_no_spread, moments, reference
 
 U = "undefined"
 
@@ -41,9 +42,12 @@ def _t_unpaired(a, b, sign: int, welch: bool) -> dict:
         a, b = b, a  # Prism reports the swapped order: mean1 = data set B
     n1, n2 = len(a), len(b)
     key = "unpairedUnequalSDTTestModel" if welch else "unpairedEqualSDTTestModel"
-    m1 = float(a.mean()) if n1 else U
-    m2 = float(b.mean()) if n2 else U
-    diff = float(a.mean() - b.mean()) if n1 and n2 else U
+    # moments about a value of the data: a large common baseline stays out of their rounding (H12)
+    ref = reference(a, b)
+    ma, mb = moments(a, ref), moments(b, ref)
+    m1 = ma.mean if n1 else U
+    m2 = mb.mean if n2 else U
+    diff = ma.offset - mb.offset if n1 and n2 else U
     ok = (n1 >= 2 and n2 >= 2) if welch else (n1 >= 1 and n2 >= 1 and n1 + n2 >= 3)
     if not ok:
         return {"key": key, "test": "unpairedTTest", "status": "TOO_FEW_POINTS", "p": None,
@@ -51,16 +55,17 @@ def _t_unpaired(a, b, sign: int, welch: bool) -> dict:
                 "extra": ("differenceOfMeans", {"n1": n1, "mean1": m1, "n2": n2, "mean2": m2, "difference": diff,
                                                 "stdErrorOfDifference": U})}
     flat = T2.no_spread(a) and T2.no_spread(b)  # identical values (0.1 x 3 too): no variation (E-audit4)
+    v1, v2 = (0.0 if m.n < 2 else m.var for m in (ma, mb))
     if flat:
         se = 0.0
         df = n1 + n2 - 2 if not welch else U
     elif welch:
-        va, vb = a.var(ddof=1) / n1, b.var(ddof=1) / n2
+        va, vb = v1 / n1, v2 / n2
         se = math.sqrt(va + vb)
         df = (va + vb) ** 2 / (va ** 2 / (n1 - 1) + vb ** 2 / (n2 - 1)) if se else U
     else:
         df = n1 + n2 - 2
-        se = math.sqrt((((a - a.mean()) ** 2).sum() + ((b - b.mean()) ** 2).sum()) / df * (1 / n1 + 1 / n2))
+        se = math.sqrt(((n1 - 1) * v1 + (n2 - 1) * v2) / df * (1 / n1 + 1 / n2))
     if se == 0:  # no variation in either group: no t, no P, not in the corrected family (verified)
         return {"key": key, "test": "unpairedTTest", "status": "SD_ZERO", "p": None,
                 "fields": {"t": U, "df": U if df == U else float(df)},
@@ -93,14 +98,15 @@ def paired(a, b, sign: int) -> dict:
                 "fields": {"t": U, "df": float(n - 2)},
                 "extra": ("meanOfDifferences", {"mean1": mean1, "mean2": mean2,
                                                 "meanOfDifferences": float(d.mean()) if n else U, "stdErrorOfDifferences": U})}
-    if T2.no_spread_derived(d, T2.differences_scale(x, y)):  # every difference equal: SD_ZERO, as the single
-        # paired t test (verified)
+    if differences_no_spread(y, x):  # every difference equal as entered: SD_ZERO, as the single paired t
+        # test (verified; numeric.differences_no_spread, H10)
         return {"key": "pairedTTestModel", "test": "pairedTTest", "status": "SD_ZERO", "p": None,
                 "fields": {"t": U, "df": float(n - 1)},
                 "extra": ("meanOfDifferences", {"mean1": mean1, "mean2": mean2, "meanOfDifferences": float(d.mean()),
                                                 "stdErrorOfDifferences": 0.0})}
-    se = float(d.std(ddof=1) / math.sqrt(n))
-    t = abs(d.mean()) / se
+    md = moments(d)
+    se = math.sqrt(md.var / n)
+    t = abs(md.mean) / se
     return {"key": "pairedTTestModel", "test": "pairedTTest", "status": "VALID", "p": float(2 * stats.t.sf(t, n - 1)),
             "fields": {"t": t, "df": float(n - 1)},
             "extra": ("meanOfDifferences", {"mean1": mean1, "mean2": mean2, "meanOfDifferences": float(d.mean()),
@@ -262,6 +268,20 @@ def correct(ps: list[float], mc: dict) -> dict:
     raise NotImplementedError(mtype)
 
 
+def decisions(cor: dict, ps: list[float]) -> list[bool]:
+    """Each P value's decision after the correction `cor` (correct()), the one rule behind the raw P's
+    flag, the adjusted P's or q value's flag and the summary count, so they always agree (H24).
+    Significance is strict, P < alpha (an adjusted P equal to alpha is not significant; Prism 11.1:
+    raw 0.025 and 0.4 with Bonferroni-Dunn at 0.05 -> neither significant, count 0, E-audit6); a
+    discovery is q <= Q, the Benjamini-Hochberg rule p(i) <= i Q / m (Prism's discovery count and
+    threshold use it too, though it flags a q equal to Q as no discovery: KNOWN_FIELDS)."""
+    if cor["fdr"]:
+        return [bool(q <= cor["alpha"]) for q in cor["q"]]
+    if "adjusted" in cor:
+        return [bool(a < cor["alpha"]) for a in cor["adjusted"]]
+    return [bool(p < cor["alpha"]) for p in ps]
+
+
 def multiple_t(params: dict, set_a: list[list], set_b: list[list], row_titles: list[str]) -> dict:
     """set_a / set_b: the two data sets as [subcolumn][row] values."""
     test = params.get("test", "MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS")
@@ -288,26 +308,24 @@ def multiple_t(params: dict, set_a: list[list], set_b: list[list], row_titles: l
     rank = {valid[i]: k for k, i in enumerate(order)}
     pos = {r: i for i, r in enumerate(valid)}
     rows, sig = {}, 0
+    found = decisions(cor, ps)
     for r, v in per_row.items():
         block = {"status": v["status"], **v["fields"]}
         model = {"status": "VALID", v["test"]: block}
         side = {}  # adjusted P / q value sit beside the model, in the row value
         if v["p"] is not None:
             i = pos[r]
-            p_sig = isinstance(thr, float) and v["p"] <= thr
+            p_sig = found[i]  # below the threshold <=> significant after correction (H24)
             block["pValue"] = {"value": float(v["p"]), "level": thr, "isSignificant": bool(p_sig), "rank": rank[r],
                                "state": "P_VALUE_EQUAL"}
             if "adjusted" in cor:
                 a = cor["adjusted"][i]
-                side["pValueAdjusted"] = {"value": float(a), "level": cor["alpha"], "isSignificant": bool(a < cor["alpha"]),
+                side["pValueAdjusted"] = {"value": float(a), "level": cor["alpha"], "isSignificant": p_sig,
                                            "state": "P_VALUE_EQUAL"}
-                sig += a < cor["alpha"]
             elif "q" in cor:
                 q = cor["q"][i]
-                side["qValue"] = {"value": float(q), "level": cor["alpha"], "isDiscovery": bool(q <= cor["alpha"])}
-                sig += q <= cor["alpha"]
-            else:
-                sig += bool(p_sig)
+                side["qValue"] = {"value": float(q), "level": cor["alpha"], "isDiscovery": p_sig}
+            sig += p_sig
         if "extra" in v:
             model[v["extra"][0]] = v["extra"][1]
         rows[f"row{r}"] = {"id": {"row": {"idx": r, "title": row_titles[r] if r < len(row_titles) else ""}},

@@ -14,6 +14,18 @@ import math
 import numpy as np
 from scipy import stats
 
+from .numeric import (  # shared rules (refract.stats.numeric); also importable from here
+    DERIVED_ULPS,
+    differences_no_spread,
+    differences_scale,  # noqa: F401 (re-exported: multiple_comparisons)
+    entered_differences,
+    log_ratio_scale,
+    moments,
+    no_spread,  # noqa: F401 (re-exported: one_way, multiple_t, one_sample)
+    no_spread_derived,
+    reference,
+)
+
 # Prism computes the exact Mann-Whitney P when the smaller sample has at most
 # 100 values, and the approximate one otherwise (GraphPad Statistics Guide,
 # "How the Mann-Whitney test works"; verified: exact for 100 and 400 values
@@ -30,12 +42,6 @@ WILCOXON_EXACT_MAX = 200
 # reported (Prism computes it, slowly; without ties it is always computed here).
 EXACT_MAX_CELLS = 3.2e7
 EXACT_MAX_WORK = 1e10
-
-
-def snap(v: np.ndarray) -> np.ndarray:
-    """Values to 12 significant digits: what was computed from entered decimal numbers, without
-    the last-bit noise of binary arithmetic (0.3 - 0.1 and 0.5 - 0.3 are the same difference)."""
-    return np.array([float(f"{t:.12g}") for t in np.asarray(v, float)])
 
 
 def _undefined(alpha: float) -> dict:
@@ -246,29 +252,20 @@ def _two_tailed_t(t: float, df: float) -> float:
     return float(2 * stats.t.sf(abs(t), df))
 
 
-def _variance_f(a: np.ndarray, b: np.ndarray, alpha: float) -> dict:
-    if len(a) < 2 or len(b) < 2:
+def _variance_f(a, b, alpha: float) -> dict:
+    """F test of equal variances from each group's moments (entered ones for summary data)."""
+    ma, mb = moments(a), moments(b)
+    if ma.n < 2 or mb.n < 2:
         return {"status": "TOO_FEW_POINTS"}
-    va, vb = (0.0 if no_spread(g) else g.var(ddof=1) for g in (a, b))
+    va, vb = ma.var, mb.var
     if va == 0 or vb == 0:  # no ratio of variances
         return {"status": "INVALID"}
     if va >= vb * (1 - DERIVED_ULPS):  # equal variances (up to rounding): the first group's df first (E-audit5)
-        f, d1, d2 = max(va / vb, 1.0), len(a) - 1, len(b) - 1
+        f, d1, d2 = max(va / vb, 1.0), ma.n - 1, mb.n - 1
     else:
-        f, d1, d2 = vb / va, len(b) - 1, len(a) - 1
+        f, d1, d2 = vb / va, mb.n - 1, ma.n - 1
     p = min(1.0, 2 * stats.f.sf(f, d1, d2))
     return {"status": "VALID", "f": float(f), "dfNumerator": float(d1), "dfDenominator": float(d2), "pValue": _p(float(p), alpha)}
-
-
-def reference(*arrays) -> float:
-    """A value of the data (the first): subtracting it from every value before means and sums keeps a
-    large common baseline out of their rounding (translation invariance, E-audit5); 0 without data."""
-    for v in arrays:
-        v = np.asarray(v, float).ravel()
-        v = v[np.isfinite(v)]
-        if len(v):
-            return float(v[0])
-    return 0.0
 
 
 def _sign(swap: bool) -> int:
@@ -276,19 +273,21 @@ def _sign(swap: bool) -> int:
 
 
 def unpaired_t(a, b, swap=True, alpha=0.05, level=95.0, welch=False) -> dict:
-    a, b = _clean(a), _clean(b)
-    n1, n2 = len(a), len(b)
+    """Unpaired (or Welch) t test from each group's moments: of its values, about a value of the data,
+    or the entered mean, SD and N of a summary group (numeric.Summary, H09)."""
+    ref = reference(a, b)
+    ma, mb = moments(a, ref), moments(b, ref)
+    n1, n2 = ma.n, mb.n
     key = "welchTTest" if welch else "unpairedTTest"
     # what cannot be tested is a status of the test, as in Prism (verified: one value against three
     # is a valid unpaired test and TOO_FEW_POINTS for Welch; no variation in either group is SD_ZERO)
     if min(n1, n2) < (2 if welch else 1) or n1 + n2 < 3:
         return _no_test(key, "TOO_FEW_POINTS")
-    m1, m2 = float(a.mean()), float(b.mean())
-    ref = reference(a, b)
-    diff = float((b - ref).mean() - (a - ref).mean()) * _sign(swap)
+    m1, m2 = ma.mean, mb.mean
+    diff = (mb.offset - ma.offset) * _sign(swap)
     # one value adds no variance; identical values none either, whatever their floating-point mean
     # (0.1 x 3 against 0.2 x 3 is SD_ZERO in Prism 11.1, E-audit4)
-    v1, v2 = (0.0 if no_spread(g) else float(g.var(ddof=1)) for g in (a, b))
+    v1, v2 = (0.0 if m.n < 2 else m.var for m in (ma, mb))
     if v1 == 0 and v2 == 0:
         return _no_test(key, "SD_ZERO")
     if welch:
@@ -313,41 +312,11 @@ def _no_test(key: str, status: str) -> dict:
     return {key + "Model": {"status": "VALID", key: {"status": status}}}
 
 
-def no_spread(d: np.ndarray) -> bool:
-    """Raw values without spread: every value exactly equal. 0.1 x 3 is SD_ZERO in Prism (E-audit4)
-    although its binary mean is 0.10000000000000002 and its computed variance is not exactly 0; an
-    exact comparison, unlike a tolerance relative to the values, is translation invariant
-    ([-5, 0, 5] + 1e13 keeps its variance of 25 in Prism, E-audit5)."""
-    return len(d) > 0 and float(np.ptp(d)) == 0
-
-
-# a few ulps: how far apart values computed from the same entered numbers can be
-DERIVED_ULPS = 8 * float(np.finfo(float).eps)
-
-
-def no_spread_derived(d: np.ndarray, scale: float) -> bool:
-    """Computed values (paired differences, log ratios) without spread: equal up to a few ulps of the
-    operands they were computed from (scale: the largest magnitude of those operands), not of the
-    result. Log ratios such as log 1 - log 2 and log 2 - log 4 differ in the last bit and Prism calls
-    them SD_ZERO (E-audit3); differences of values on a large baseline keep their spread (E-audit5)."""
-    return len(d) > 0 and float(np.ptp(d)) <= DERIVED_ULPS * scale
-
-
-def differences_scale(a: np.ndarray, b: np.ndarray) -> float:
-    """The operand scale of the differences b - a (no_spread_derived)."""
-    return float(max(np.abs(a).max(initial=0.0), np.abs(b).max(initial=0.0)))
-
-
-def log_ratio_scale(lr: np.ndarray) -> float:
-    """The operand scale of log ratios: a ratio's relative rounding is an absolute error of its log."""
-    return 1.0 + float(np.abs(lr).max(initial=0.0))
-
-
-def _paired_status(d: np.ndarray, scale: float) -> str | None:
+def _paired_status(n: int, flat: bool) -> str | None:
     """Why paired differences cannot be tested (verified: equal differences are SD_ZERO)."""
-    if len(d) < 2:
+    if n < 2:
         return "TOO_FEW_POINTS"
-    if no_spread_derived(d, scale):
+    if flat:
         return "SD_ZERO"
     return None
 
@@ -370,10 +339,12 @@ def paired_t(a, b, swap=True, alpha=0.05, level=95.0) -> dict:
     a, b = _pairs(a, b)
     d = (b - a) * _sign(swap)
     n = len(d)
-    status = _paired_status(d, differences_scale(a, b))
+    # constant differences of the numbers as entered (per pair: numeric.differences_no_spread, H10)
+    status = _paired_status(n, differences_no_spread(a, b))
     if status:
         return _no_test("pairedTTest", status)
-    mean, sd = float(d.mean()), float(d.std(ddof=1))
+    md = moments(d)
+    mean, sd = md.mean, math.sqrt(md.var)
     se = sd / math.sqrt(n)
     df = n - 1
     t = mean / se
@@ -392,10 +363,11 @@ def ratio_paired_t(a, b, swap=True, alpha=0.05, level=95.0) -> dict:
         return {"ratioPairedTTestModel": {"status": "INVALID_VALUES"}}
     lr = np.log10(b / a) * _sign(swap)
     n = len(lr)
-    status = _paired_status(lr, log_ratio_scale(lr))
+    status = _paired_status(n, n > 0 and no_spread_derived(lr, log_ratio_scale(lr)))
     if status:
         return _no_test("ratioPairedTTest", status)
-    mean, sd = float(lr.mean()), float(lr.std(ddof=1))
+    ml = moments(lr)
+    mean, sd = ml.mean, math.sqrt(ml.var)
     se = sd / math.sqrt(n)
     df = n - 1
     t = mean / se
@@ -441,9 +413,9 @@ def mann_whitney(a, b, swap=True, alpha=0.05) -> dict:
 
 def wilcoxon(a, b, swap=True, alpha=0.05) -> dict:
     a, b = _pairs(a, b)
-    # differences as decimal numbers (12 digits): equal differences of entered values tie, though
-    # their binary subtractions differ in the last bit (verified: Prism's rank sums and P values)
-    d = snap((b - a) * _sign(swap))
+    # equal differences of entered values tie, though their binary subtractions differ in the last bit
+    # (verified: Prism's rank sums and P values); distinct ones keep their order on any baseline
+    d = entered_differences(a, b) * _sign(swap)
     if not len(d):
         raise ValueError("the Wilcoxon test needs pairs of values")
     nz = d[d != 0]
@@ -462,7 +434,7 @@ def wilcoxon(a, b, swap=True, alpha=0.05) -> dict:
                          "pValue": _p(float(approx if exact is None else exact), alpha),
                          "pValueExact": _undefined(alpha) if exact is None else _p(float(exact), alpha),
                          "pValueApproximate": _p(float(approx), alpha)},
-        "medianOfDifferences": {"median": float(np.median(d))},
+        "medianOfDifferences": {"median": float(np.median((b - a) * _sign(swap)))},
         "spearmanTest": spearman_pairing(a, b, alpha)}}
 
 

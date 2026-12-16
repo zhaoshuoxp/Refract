@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import equations as EQ
+from . import transforms as TR
 
 with open(os.path.join(os.path.dirname(__file__), "defaults.json"), encoding="utf-8") as _f:
     DEFAULTS: dict[str, dict] = json.load(_f)
@@ -657,6 +658,11 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         c["model"] = EQ.model(v["equation"], sets or [0])
         if k == "nonlinear":
             c.setdefault("confidence", {})["confidenceLevel"] = float(v["level"])
+        elif table is not None and getattr(table, "data_format", "") == "y_replicates" and \
+                getattr(table, "replicates", 1) > 1:
+            # Y replicates: Prism asks for the replicates test instead of the runs test (verified,
+            # Prism 11.1, E-audit6 probe interp_subcols: its saved diagnostics)
+            c["diagnostics"] = {"runsTest": False, "replicatesTest": True}
     elif k == "transform":
         sf = c.setdefault("calc", {}).setdefault("standardFunction", {})
         c["calc"]["transformType"] = "STANDARD"
@@ -733,7 +739,7 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         calc["averageOnly"] = {"greaterThan": bool(v["above"]), "xThreshold": float(v["threshold"])}
     elif k == "select":
         n = len(table.datasets) if table is not None else 0
-        letters = [chr(65 + i) for i in range(n)]
+        letters = [TR.variable_letter(i) for i in range(n)]
         defs = [q.strip() for q in str(v.get("defs") or "").split(",") if q.strip()] or letters
         c["transforms"] = [{"title": (_ref(table, letters.index(dd.upper()))["col"]["title"]
                                       if dd.upper() in letters else dd),
@@ -852,6 +858,8 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         m["predictor"] = {"variables": [{"id": _ref(table, i), "effectType": "FIXED"} for i in factors],
                           "definition": [[{"varIdx": j, "varID": _ref(table, factors[j])} for j in term]
                                          for term in terms]}
+        if factors:  # the graph's primary factor: the first factor (as Prism writes it), never data set 0
+            c.setdefault("graph", {})["primaryFactor"] = {"varIdx": 0, "varID": _ref(table, factors[0])}
         c["postTests"] = {"type": "NO_TESTS"}
     return c
 

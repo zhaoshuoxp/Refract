@@ -1,0 +1,2 @@
+entry,variant,path,kind,old,new,evidence
+# example: t_test,default,/unpairedTTestModel/*,numeric,,,"H09 fix abc1234: sufficient statistics (docs/testing.md)"

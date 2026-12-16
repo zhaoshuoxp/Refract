@@ -32,11 +32,11 @@ VERIFIED = {("col_scatter", "median"), ("col_scatter_bar", "mean_sd"), ("col_sca
             ("donut", None)}
 
 
-def comparisons(results: dict) -> list[tuple[dict, dict, float]]:
-    """Every pairwise comparison in a results tree: (first id, second id,
-    adjusted P value; the q value of an FDR analysis; the individual P value
-    when there is neither)."""
-    out: list[tuple[dict, dict, float]] = []
+def pairwise(results: dict) -> list[tuple[dict, dict, dict | None, object]]:
+    """Every pairwise comparison in a results tree, in stored order: (first id, second id, the P value
+    block that decides it - adjusted P value; the q value of an FDR analysis; the individual P value
+    when there is neither -, the comparison's status). The block is None when there is none."""
+    out: list[tuple[dict, dict, dict | None, object]] = []
 
     def walk(d):
         if not isinstance(d, dict):
@@ -55,14 +55,26 @@ def comparisons(results: dict) -> list[tuple[dict, dict, float]]:
                     pv = v.get("pValueAdjusted") or v.get("qValue") or v.get("pValueIndividual") or v.get("pValue")
                     if isinstance(pv, int | float) and not isinstance(pv, bool):
                         pv = {"value": pv}
-                    if isinstance(pv, dict) and isinstance(pv.get("value"), int | float):
-                        out.append((e["id"], f["id"], float(pv["value"])))
+                    out.append((e["id"], f["id"], pv if isinstance(pv, dict) else None, v.get("status")))
             return
         for x in d.values():
             walk(x)
 
     walk(results)
     return out
+
+
+def comparisons(results: dict) -> list[tuple[dict, dict, float]]:
+    """The pairwise comparisons with a numeric P value: (first id, second id, the deciding value)."""
+    return [(a, b, float(pv["value"])) for a, b, pv, _st in pairwise(results)
+            if pv is not None and isinstance(pv.get("value"), int | float) and not isinstance(pv["value"], bool)]
+
+
+def marks(results: dict, s: report.Style) -> list[tuple[dict, dict, str]]:
+    """Each pairwise comparison with its summary (ns, * ... ****) as the analysis decided it
+    (report.summary: the same text as its results page); "" for one without a valid P value (an
+    unavailable comparison), which no graph shows."""
+    return [(a, b, report.summary(pv, s, st)) for a, b, pv, st in pairwise(results)]
 
 
 def star_source(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict],
@@ -76,7 +88,7 @@ def star_source(project: Project, ng: NativeGraph, results: Callable[[Analysis],
         if src is None or src[0] is not ng.table:
             continue
         r = results(a)
-        if comparisons(r):
+        if pairwise(r):
             return a, r, src[1]
     return None
 
@@ -153,12 +165,13 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
         found = star_source(project, ng, results, source)
         if found is not None:
             _a, r, sets = found
-            s = report.Style()
+            s = report.Style.of(_a.parameters)
             pairs = []
-            for first, second, p in comparisons(r):
+            for first, second, label in marks(r, s):
+                if not label:  # no valid P value: no star, no bracket
+                    continue
                 # one series per replicate, not per data set: no place for a data set's bracket
                 pos = None if gt.key in NO_BRACKETS else _positions(g, t, sets, first, second)
-                label = report.stars(p, s)
                 if pos is not None and (ng.show_ns or label != "ns"):
                     pairs.append((pos[0], pos[1], label))
             build.add_significance(g, pairs, build.BRACKET_LABEL_H if g.horizontal else build.BRACKET_LABEL)

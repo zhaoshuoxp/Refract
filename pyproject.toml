@@ -13,11 +13,20 @@ refract = "refract.cli:main"
 [project.optional-dependencies]
 render = ["PySide6-Essentials>=6.8"]
 package = ["pyinstaller>=6.10", "PySide6-Essentials>=6.8"]
-dev = ["pytest>=8", "ruff>=0.6", "pypdfium2>=4", "pillow>=10", "numpy>=1.26", "PySide6-Essentials>=6.8"]
+# dev includes the audit dependencies because a plain `pytest` (the packaging jobs) also collects tests/audit
+dev = ["pytest>=8.3", "ruff>=0.6", "pypdfium2>=4", "pillow>=10", "numpy>=1.26", "PySide6-Essentials>=6.8",
+       "hypothesis>=6.100,<7", "statsmodels>=0.14,<0.16", "pandas>=2.2"]
+# the audit suite (tests/audit, python -m tools.audit): test-only, never installed into the app bundle;
+# CI pins the exact versions with tools/audit/constraints.txt
+test = ["pytest>=8.3,<10", "hypothesis>=6.100,<7", "statsmodels>=0.14,<0.16", "pandas>=2.2", "ruff>=0.17,<0.18",
+        "pypdfium2>=4", "pillow>=10", "PySide6-Essentials>=6.8"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "full: slow audit checks run by `python -m tools.audit --full` (and plain pytest), not by the quick run",
+]
 
 [tool.hatch.version]
 path = "refract/__init__.py"

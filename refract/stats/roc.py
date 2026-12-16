@@ -143,12 +143,30 @@ def _curve_points(x, ys, sds) -> list[tuple]:
     return sorted(pts, key=lambda p: p[0])
 
 
+def _merge_shared_x(pts: list[tuple]) -> tuple[list[tuple], bool]:
+    """Records sorted by X with the ones sharing an X replaced by one record at that X with the mean of
+    their Y values (Prism 11.1, E-audit6: X = 1, 2, 2, 3 with Y = 1, 2, 40, 5 has its peak at Y = 21, and
+    two points at one X are TOO_FEW_POINTS, with the warning AVERAGE_Y_VALUES_OF_SHARED_X). The merged
+    record has no SD (how Prism combines entered SDs at one X is not verified), so such a curve has no
+    SE. Returns (records, whether any were merged)."""
+    out: list[tuple] = []
+    merged = False
+    for xv, group in itertools.groupby(pts, key=lambda p: p[0]):
+        g = list(group)
+        if len(g) == 1:
+            out.append(g[0])
+        else:
+            merged = True
+            out.append((xv, float(np.mean([p[1] for p in g])), None))
+    return out, merged
+
+
 def area_under_curve(params: dict, x, sets, titles: list[str] | None = None) -> dict:
     """x: X values (None: row numbers 1, 2, ...); sets: Y columns; titles: their names (default A, B,
     ...); params["_sds"] (optional): each data set's SD per row (replicates or entered SD/SEM and N),
     for the SE of the areas. A data set without a complete (X, Y) record reports TOO_FEW_POINTS and
     the others are computed (verified, Prism 11.1, third external review probe: an empty second data
-    set)."""
+    set; a single point, fourth external review H23)."""
     calc = params.get("calc", {})
     base, peak = calc.get("baseline", {}), calc.get("peak", {})
     pos_only = peak.get("calcPositivePeaksOnly", True)
@@ -162,9 +180,11 @@ def area_under_curve(params: dict, x, sets, titles: list[str] | None = None) -> 
     all_sds = params.get("_sds")
     for si, ys in enumerate(sets):
         sds = all_sds[si] if all_sds is not None and si < len(all_sds) else None
-        pts = _curve_points(x, ys, sds)
+        pts, merged = _merge_shared_x(_curve_points(x, ys, sds))
+        if merged and "AVERAGE_Y_VALUES_OF_SHARED_X" not in warn:
+            warn.append("AVERAGE_Y_VALUES_OF_SHARED_X")
         title = titles[si] if titles is not None and si < len(titles) else chr(65 + si)
-        if not pts:
+        if len(pts) < 2:  # no curve without two points: one point is TOO_FEW_POINTS too (Prism 11.1, E-audit6)
             samples[f"col{si}"] = {"id": {"col": {"title": title, "idx": si}}, "value": {"status": "TOO_FEW_POINTS"}}
             continue
         xs = np.array([p[0] for p in pts])
@@ -213,7 +233,8 @@ def area_under_curve(params: dict, x, sets, titles: list[str] | None = None) -> 
             summary.update(totalPeakAreaStdError=se, totalPeakAreaConfidenceInterval=_area_ci(tpa, se))
         for p in peaks:
             p.pop("_sign")
-            p["areaPercentage"] = 100 * p["area"] / tpa if tpa else math.nan
+            # peaks of no area at all (points at one X): no share of the total to report, never 0 / 0
+            p["areaPercentage"] = 100 * p["area"] / tpa if tpa else "undefined"
         samples[f"col{si}"] = {"id": {"col": {"title": title, "idx": si}},
                                "value": {"status": "VALID", "summary": summary,
                                          "peaks": {f"Peak {k + 1}": p for k, p in enumerate(peaks)}}}

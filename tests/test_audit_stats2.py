@@ -198,7 +198,11 @@ def test_survival_ignores_an_empty_data_set():
         assert sorted(out["dataSummary"]) == [f"col{i}" for i in live]
         assert [r["col"]["idx"] for r in out["ratios"]["ratio"]["id"]] == live
     out = engine.compute("SURVIVAL", {}, [[0, 0, 0, None], [None, None, None, 0]], ["a", "b"], None, [1.0, 2.0, 3.0, 4.0])
-    assert "curveComparison" not in out  # no event at all: nothing to compare
+    # no event at all: Prism still stores the comparison (chi-square 0, P 1, E-audit6); Refract states that
+    # the tests cannot be computed instead of claiming P = 1
+    cc = out["curveComparison"]
+    assert cc["logrankMantelCoxTest"] == {"status": "NOT_ENOUGH_DATA"}
+    assert "pValue" not in repr(cc)
 
 
 def _cox_params(ties):

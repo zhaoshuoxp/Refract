@@ -77,28 +77,58 @@ def interpolate(params: dict, x: list, columns: list, titles: list[str], data_fo
     if "confidence" not in params:  # Prism's interpolation reports asymptotic (symmetrical) intervals
         level = (params.get("graph", {}).get("curveBands") or {}).get("level", 95.0)
         params = {**params, "confidence": {"ciMethod": "ASYMPTOTIC", "confidenceLevel": level}}
-    runs = bool((params.get("diagnostics") or {}).get("runsTest"))
+    diag = params.get("diagnostics") or {}
+    runs, reps_test = bool(diag.get("runsTest")), bool(diag.get("replicatesTest"))
     models, summary, tables = {}, {}, {}
+    warn: list = []
     each: list = []  # (data set, [(X, Y) of each unknown value])
     means: list = []
     xv = list(x or [])
     for i, subs in enumerate(columns):
         ident = {"col": {"title": titles[i], "idx": i}}
+        if not NL.has_points(params, xv, subs, data_format):
+            # no standard-curve point: Prism keeps the analysis VALID, reports the model as
+            # NOT_ENOUGH_DATA with its data summary and reads no unknown off (verified, Prism 11.1,
+            # E-audit6 probe interp_no_points). Prism lists the parameters at their initial
+            # values; with nothing fitted they are reported as undefined here (KNOWN_FIELDS).
+            subs_f = subs if data_format in ("y_single", "y_replicates") else subs[:1]
+            _, _, skipped = NL._points(xv, subs_f, NL.x_limits(params))
+            summary[f"col{i}"] = {"id": dict(ident), "value": {
+                "xValuesAnalyzed": float(skipped), "yValuesAnalyzed": 0.0, "yValuesSkipped": float(skipped)}}
+            models[f"col{i}"] = {"id": {**ident, "model": {"name": "Model 1", "title": eq.get("name", "")}},
+                                 "value": {"status": "NOT_ENOUGH_DATA", "modelDescription": eq.get("name", ""),
+                                           "parameters": {n: {"status": "REGULAR", "estimate": "undefined",
+                                                              "dsList": [i]} for n in names},
+                                           "iterationCount": 0.0}}
+            continue
         fit = NL.fit_dataset(params, xv, subs, i, data_format=data_format)
         ds = fit.pop("dataSummary", None)
         if ds is not None:
             summary[f"col{i}"] = {"id": dict(ident), "value": ds}
+        if fit.get("status") == "NOT_ENOUGH_DATA":  # fewer points than parameters: no curve to read off
+            for par in fit.get("parameters", {}).values():
+                par["dsList"] = [i]
+            models[f"col{i}"] = {"id": {**ident, "model": {"name": "Model 1", "title": eq.get("name", "")}},
+                                 "value": fit}
+            continue
         p = np.array([fit["parameters"][n]["estimate"] for n in names], float)
         xs, ys, _ = NL._points(xv, subs)
         reps = len(set(xs.tolist())) < len(xs)
-        if reps and len(xs):
+        # each test only when it is asked for (diagnostics); a runs test over repeated X values is
+        # SAMPLE_HAS_REPLICATES with Prism's RUNS_TEST_EQUAL_X warning (verified, Prism 11.1, E-audit6
+        # probes interp_rep_x and interp_equal_x; before, the replicates test replaced it unasked)
+        if reps_test and reps and len(xs):
             fit["replicatesTest"] = replicates_test(xs, ys, np.asarray(model(xs, p), float), len(names))
-        elif runs and fit.get("status") == "PERFECT_FIT":
+        if runs and fit.get("status") == "PERFECT_FIT":
             fit["runsTest"] = {"status": "INVALID", "pointsAboveCount": 0, "pointsBelowCount": 0, "runsCount": 0}
         elif runs and len(xs):
             res = ys - np.asarray(model(xs, p), float)
             res[np.abs(res) <= 1e-9 * max(1.0, float(np.abs(ys).max()))] = 0.0  # on the curve: neither side
             fit["runsTest"] = runs_test(xs, res)
+            if reps and "RUNS_TEST_EQUAL_X" not in warn:
+                warn.append("RUNS_TEST_EQUAL_X")
+        for par in fit.get("parameters", {}).values():  # the data set each parameter belongs to (Prism)
+            par["dsList"] = [i]
         models[f"col{i}"] = {"id": {**ident, "model": {"name": "Model 1", "title": eq.get("name", "")}},
                              "value": fit}
         # the unknowns: rows with a Y and no X; each value read off, and (replicates) the mean of each row
@@ -129,11 +159,19 @@ def interpolate(params: dict, x: list, columns: list, titles: list[str], data_fo
     elif each:
         tables["Interpolated X values"] = stacked(each)
     bands = (params.get("graph") or {}).get("curveBands") or {}
-    fits = [m["value"] for m in models.values()]
-    tables["Curve"] = NL.curve_table(params, xv, columns, titles, fits,
-                                     bands.get("level", 95.0) if bands.get("type") == "CONFIDENCE" else None,
-                                     data_format)
-    out = {"status": {"error": "VALID", "warning": []}, "models": models}
+    fitted = [i for i in range(len(columns)) if models[f"col{i}"]["value"].get("status") != "NOT_ENOUGH_DATA"]
+    if fitted:
+        tables["Curve"] = NL.curve_table(params, xv, [columns[i] for i in fitted], [titles[i] for i in fitted],
+                                         [models[f"col{i}"]["value"] for i in fitted],
+                                         bands.get("level", 95.0) if bands.get("type") == "CONFIDENCE" else None,
+                                         data_format)
+    if any(xi is None for _, pts in each for xi, _ in pts):
+        # an unknown the curve cannot be read at (beyond the extended range, or a curve without
+        # extent): Prism's warning (verified, E-audit6 probes interp_rep_x and interp_equal_x)
+        warn.append("UNKNOWNS_SKIPED")  # Prism's spelling
+    if any(p.get("status") == "UNSTABLE" for m in models.values() for p in m["value"].get("parameters", {}).values()):
+        warn.insert(0, "UNSTABLE_PARAMETERS")
+    out = {"status": {"error": "VALID", "warning": warn}, "models": models}
     if summary:
         out["dataSummary"] = summary
     if tables:

@@ -126,7 +126,11 @@ def test_spearman_ranks_the_values_as_entered():
 def test_spearman_still_ties_replicate_means_one_ulp_apart():
     from refract.stats import xy_basic
 
-    r = xy_basic.spearman([1, 2, 3, 4, 5], [7.3, 7.300000000000001, 1.0, 2.0, 9.0])
+    # replicate means 7.3 and (7.2 + 7.4) / 2 = 7.300000000000001 tie; entered values are ranked as
+    # entered (E-audit6, H11: tests/test_audit4_tests.py)
+    means = xy_basic._row_means([[7.3, 7.2, 1.0, 2.0, 9.0], [7.3, 7.4, 1.0, 2.0, 9.0]])
+    assert means[:2] == [7.3, 7.300000000000001]
+    r = xy_basic.spearman([1, 2, 3, 4, 5], means)
     assert r["r"] == pytest.approx(stats.spearmanr([1, 2, 3, 4, 5], [7.3, 7.3, 1, 2, 9]).statistic)
 
 

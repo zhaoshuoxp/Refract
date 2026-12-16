@@ -30,6 +30,7 @@ from ..model.document import (
 from ..render import native
 from ..stats import catalog
 from ..stats import inputs as INP
+from ..stats import transforms as TR
 
 
 class Document(QObject):
@@ -1177,8 +1178,8 @@ class Document(QObject):
                 continue
             content = a.parameters["content"]
             cls = a.analysis_class
-            if before[1] is None or cls in INP.WHOLE_TABLE | INP.VARIABLES or "variableDesign" in content \
-                    or (cls == "CORRELATION" and table.x is None):
+            if before[1] is None or cls in INP.WHOLE_TABLE | INP.VARIABLES | INP.TABLE_REFS \
+                    or "variableDesign" in content or (cls == "CORRELATION" and table.x is None):
                 m, now, was = by_table, new, old  # the parameters name data sets by their index in the table
             else:  # by their index among the analysed data sets
                 after = self.source_of(a)
@@ -1188,9 +1189,18 @@ class Document(QObject):
             variables = _variable_list(a, content, old, new, by_table, before[1] is None)
             if variables is None and all(v == k for k, v in m.items()):
                 continue
-            changed = _remap_refs(content, m, [d.title or "" for d in now], [d.title or "" for d in was])
+            if "variableDesign" in content and cls not in INP.VARIABLES | INP.TABLE_REFS:
+                # a t test, fit or survival analysis of variables: only its design names the table's variables;
+                # its other references (a fit's initial values per group...) name the groups it makes
+                design = _remap_refs({"variableDesign": content["variableDesign"]}, m,
+                                     [d.title or "" for d in now], [d.title or "" for d in was])
+                changed = {**copy.deepcopy(content), **design}
+            else:
+                changed = _remap_refs(content, m, [d.title or "" for d in now], [d.title or "" for d in was])
             if variables is not None:
                 changed["data"]["variables"] = variables
+            if cls == "SELECT_TRANSFORM":  # its definitions name the variables by letter (A: the first)
+                _rename_variables(changed, m, [d.title or "" for d in was])
             if changed != content:
                 self.undo.push(_SetParameters(self, a, changed))
         for ng in self.project.native_graphs:
@@ -1355,7 +1365,9 @@ def _remap_refs(content: dict, m: dict[int, int | None], titles: list[str],
     to the analysis (the control of a design without one) falls back to
     the first data set, as a new dialog would choose. old_titles: the
     titles of the data sets the old indices name (an unresolved reference
-    keeps its data set's title, to say which one to choose again)."""
+    keeps its data set's title, to say which one to choose again). A
+    setting kept per data set ({"dataSet": ref, ...}) of a deleted data
+    set is dropped."""
     gone = object()
 
     def walk(o, key=None):
@@ -1370,6 +1382,9 @@ def _remap_refs(content: dict, m: dict[int, int | None], titles: list[str],
             return out
         if isinstance(o, list):
             items = [walk(v, key) for v in o]
+            # a setting per data set ({"dataSet": ref, ...}: a fit's initial value...) of a deleted one goes
+            # with it; the others keep theirs
+            items = [p for p in items if not (isinstance(p, dict) and _dead(p.get("dataSet")))]
             if key == "selectedPairIDList":
                 alive = [p for p in items if not (isinstance(p, list) and any(_dead(x) for x in p))]
                 if alive:
@@ -1398,6 +1413,21 @@ def _remap_refs(content: dict, m: dict[int, int | None], titles: list[str],
         return o
 
     return settle(walk(content))
+
+
+def _rename_variables(content: dict, m: dict[int, int | None], titles: list[str]) -> None:
+    """Select and Transform's definitions with each variable letter following its data set (m: old
+    index -> new index, None: deleted; a deleted one is kept by title, never another variable's letter).
+    Its row filters name transforms entries, not variables: they stay."""
+    for tr in content.get("transforms") or []:
+        if isinstance(tr, dict) and isinstance(tr.get("definition"), str):
+            was = tr["definition"]
+            tr["definition"] = TR.rename_variables(was, m, titles)
+            # a title that is its definition's text (an expression's own title) follows it; a variable's
+            # title (definition "B") or one typed by the user stays
+            if tr.get("title") == was and was.strip().upper() not in {TR.variable_letter(i) for i in range(len(titles))} \
+                    and not TR.deleted_variables(tr["definition"]):
+                tr["title"] = tr["definition"]
 
 
 def _remap_format(fmt: dict, m: dict[int, int | None]) -> dict:

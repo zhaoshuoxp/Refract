@@ -8,7 +8,7 @@
      repeated-measures designs with their post tests
   c  zeros in the Wilcoxon tests; what Prism reports for data no test can be
      computed from (no variation, one value, two XY pairs, an all-zero row)
-  d, e, f  the later audits (see each set's docstring)
+  d, e, f, g, h  the later audits (see each set's docstring)
 
 Usage: .venv/bin/python -I tools/audit_parity.py <out_dir> [--sets abc] [--reuse] [--timeout 45]
 
@@ -52,7 +52,18 @@ KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
          ("e", "sum_col_blank_sd"),
          # X = 1e13 + 0..19 against a descending Y: Prism's Spearman r is -0.8628 (it ties some distinct X
          # values, a rounding artefact); Refract ranks the values as entered, r = -1 (E-audit5)
-         ("g", "spearman_big_x")}
+         ("g", "spearman_big_x"),
+         # E-audit6. Data on a 1e14 baseline in 1/64 steps (every double exact): Prism 11.1 is not translation
+         # invariant there. Paired t test P 0.0835 for exact differences whose P is 0.000468 (its own
+         # differences come out 0 for five of eight pairs; Wilcoxon the same, 5 zeros); Spearman of eight
+         # distinct X ties them all (r undefined) and Pearson gives r 0.933 for an exact line; the
+         # one-sample t, multiple t, Pearson and normality tests of the shifted data differ from Prism's own
+         # unshifted results (shift0), which Refract reproduces exactly for both
+         ("i", "paired_big_64"), ("i", "spearman_big_64"), ("i", "shift14"),
+         # a nested t test whose subcolumns are each constant: the REML likelihood is unbounded as the
+         # residual variance goes to 0; Prism's optimiser stops at 1.35e-15 (t = 4.966), Refract reports
+         # the boundary limit, the t test of the subcolumn means (t = 2.9824, P = 0.0406; E-audit6)
+         ("h", "nt_const_sub")}
 # Accepted differences in single fields: (set, case) -> path fragments
 KNOWN_FIELDS = {
     # the status strings only (every number agrees): a Mann-Whitney test of two constant groups is
@@ -71,6 +82,70 @@ KNOWN_FIELDS = {
     # detail of its fitting loop that Refract does not reproduce (every estimate agrees)
     ("g", "nl_empty_line"): ("iterationCount",),
     ("g", "nl_empty_log_4p"): ("iterationCount",),
+    ("k", "nl_4pl_n_eq_k"): ("iterationCount",),
+    ("k", "interp_rep_x"): ("iterationCount",),
+    ("k", "interp_subcols"): ("iterationCount",),
+    # E-audit6. Mean/SD/N groups at 1e14, 1e14 + 1, 1e14 + 3: Prism's between-groups SS is 51.466797 (its
+    # grand mean rounded at 1e14), the exact value from the entered means is 51.466667; its P values,
+    # post tests and Welch df agree with Refract's
+    ("i", "sdn_big_ow"): ("tukey|colFactor/ss", "tukey|colFactor/ms", "tukey|colFactor/fTest/f", "tukey|total/ss",
+                          "bf|anovaBrownForsytheTest/F", "bf|anovaWelchTest/W"),
+    # [0.1, 1.1, 2.0] against [0.2, 1.2, 2.1]: differences of 0.1 as entered that differ in their last bit
+    # (0.1, 0.09999999999999987, 0.10000000000000009); Prism tests them (t = 1.56e15, P = 4e-31), Refract
+    # calls them SD_ZERO (numeric.differences_no_spread; decimals 0.1 apart on 1e14 are tested by both).
+    # Prism adds its compact letter display only to a VALID test
+    ("i", "paired_ladder"): ("base0|pairedTTestModel", "base0|compactLetterDisplay"),
+    # typed values 0.15000000000000002 and 0.15: Prism ties them in Spearman's ranks, Refract ranks distinct
+    # entered numbers as entered (H11; replicate means equal up to rounding tie in both, "means")
+    ("i", "spearman_rep_means"): ("entered|spearmanTestModel",),
+    # E-audit6 (fourth external review). Three curves, one censored before the first event: Prism solves the
+    # singular 3-group covariance (chi-square 8e307, df 2, P undefined); Refract leaves the group that is
+    # never at risk out (generalised inverse, df = rank 1, as R's survdiff; H27)
+    ("j", "sv_rank_def"): ("logrankMantelCoxTest/chiSquared", "logrankMantelCoxTest/df"),
+    # two curves with no variance (one censored before any event): Prism stores chi-square 0 and P 1;
+    # Refract reports the tests as NOT_ENOUGH_DATA, as the pairwise tests of curves without events (H26)
+    ("j", "sv_two_early"): ("curveComparison",),
+    # Bland-Altman without a usable pair: Prism stores VALID with an undefined bias and an SD of -1 (a
+    # sentinel); Refract reports NOT_ENOUGH_DATA (H21). One pair: Prism's SD 0 and limits equal to the
+    # bias claim perfect agreement from one difference; Refract's SD and limits are undefined
+    ("j", "ba_none"): ("sd", "status/error"),
+    ("j", "ba_zero_div"): ("all_zero|sd", "all_zero|status/error"),
+    ("j", "ba_one_pair"): ("sd", "ci/lower", "ci/upper"),
+    # a logistic slope of exactly 0: Prism stores X50 = -1.8e308 (minus the largest double); Refract
+    # "undefined", as Prism's own SE and interval of it (H22)
+    ("j", "logistic_flat"): ("X when Y=50%/estimate",),
+    # predictors titled X, X, X (2): Prism keys its ANOVA components by title, so the two X collapse into one
+    # entry holding the second X; Refract labels them X, X (3), X (2) and keeps three components (H03)
+    ("j", "mvlin_dup_titles"): ("componentList/X/",),
+    # Deming with uncorrelated X and Y: Prism calls every such line VERTICAL_LINE at X = -1 (a sentinel).
+    # When X varies more the Deming line is horizontal (slope 0, the major axis); when Y varies more it is
+    # vertical at the mean X
+    ("j", "deming_edges"): ("zero_cov|model/status", "zero_cov|significanceTest/status", "zero_cov|X-intercept/estimate",
+                             "vertical|X-intercept/estimate"),
+    # three groups [0, 1] x 3 with equal means: Prism's F is 1.0 (P 0.391) for a between-group sum of
+    # squares that is 0 up to rounding, and its Brown-Forsythe F is 1.0 for absolute deviations that do
+    # not vary at all (0/0); Refract reports F = 0, P = 1 and the variance test UNDEFINED (E-audit6)
+    # Friedman, every row tied, (k!)^n above Prism's enumeration limit: Prism leaves P "undefined" (the
+    # chi-square statistic is 0/0); Refract reports the exact P, 1, as Prism does below the limit; the
+    # comparison of numbers does not see Prism's string, so this documents the difference (E-audit6)
+    ("h", "fr_all_tied"): ("friedmanTest/pValue",),
+    # an interpolation whose standard curve has no point: both report the model as NOT_ENOUGH_DATA with
+    # the same data summary; Prism lists the parameters at their initial values (1.0, nothing was fitted),
+    # Refract as "undefined" (E-audit6)
+    ("k", "interp_no_points"): ("YIntercept/estimate", "Slope/estimate"),
+    # Parameters the data cannot determine (E-audit6). Every X equal: any line through (2, mean Y) fits
+    # equally well. Prism stops at one of them (slope 0.875), marks only the intercept UNSTABLE and
+    # still reports an SE and interval for the slope (as an interpolation, for both); with four points
+    # at one X its 4PL is NOT_ENOUGH_DATA. Three distinct X for four 4PL parameters: Prism marks
+    # HillSlope UNSTABLE and gives the others SEs of 1e14 to 1e15 with correlations of +-1. Refract
+    # marks every parameter that moves along the undetermined direction (J v = 0) UNSTABLE, without
+    # SE, interval or correlation, at whichever optimum its own search reaches (the estimates of an
+    # undetermined fit are not unique)
+    ("k", "nl_equal_x"): ("line|parameters/", "line|covariance/", "4pl|status", "4pl|parameters/", "status/warning",
+                          "iterationCount"),
+    ("k", "nl_4pl_three_x"): ("parameters/", "covariance/", "status/warning", "iterationCount"),
+    ("k", "interp_equal_x"): ("parameters/", "covariance/", "iterationCount", "status/warning"),
+    ("h", "ow_levene_flat"): ("colFactor/fTest/f", "colFactor/fTest/pValue", "brownForsytheTest"),
 }
 
 
@@ -674,7 +749,459 @@ def set_g() -> list[Case]:
     return cases
 
 
-SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d, "e": set_e, "f": set_f, "g": set_g}
+def set_i() -> list[Case]:
+    """Fourth external audit, t tests, normality and contingency (2026-12-15): Mean/SD/N and
+    Mean/SEM/N groups at 1e14 (H09); paired differences of exactly representable values on a 1e14
+    baseline, and of decimals there (H10); Spearman of eight distinct X values 1e14 + k/64 (H11);
+    one-sample t, multiple t, Pearson, Anderson-Darling and K-S of 1/64-unit data with and without a
+    1e14 shift (H12); fractional counts in a contingency table with every derived measure (H25);
+    the K-S P above 0.1 at alpha 0.2 and the overall normality flag (H30)."""
+    cases: list[Case] = []
+    big = 10.0 ** 14
+
+    def col(*sets, fmt="y_single"):
+        return TableSpec("C", "column", fmt, [DataSet(chr(65 + i), s if fmt != "y_single" else [s])
+                                               for i, s in enumerate(sets)])
+
+    def xy(x, *ys):
+        return TableSpec("XY", "xy", "y_single", [DataSet(chr(65 + i), [y]) for i, y in enumerate(ys)],
+                         x_title="X", x_values=[float(v) for v in x])
+
+    def grouped(a_rows, b_rows):
+        reps = len(a_rows[0])
+        def subs(rows): return [[r[k] for r in rows] for k in range(reps)]
+        return TableSpec("G", "grouped", "y_replicates", [DataSet("A", subs(a_rows)), DataSet("B", subs(b_rows))],
+                         row_titles=[f"R{i}" for i in range(len(a_rows))], replicates=reps)
+
+    def tt(design): return catalog.build(catalog.by_key("t_test"), {"design": design})
+    unpaired = [("T_TESTS_AND_NONPARAMETRIC", tt(d), 0, d) for d in ("UNPAIRED_T_TEST", "WELCH_T_TEST")]
+
+    # H09: summary data at 1e14
+    cases.append(Case("sdn_big", [col([[big], [0.001], [10.0]], [[big + 1], [0.001], [10.0]], fmt="y_sd_n")], unpaired))
+    cases.append(Case("sen_big", [col([[big], [0.001], [10.0]], [[big + 1], [0.002], [8.0]], fmt="y_se_n")], unpaired))
+    cases.append(Case("sdn_small", [col([[0.0], [0.001], [10.0]], [[1.0], [0.001], [10.0]], fmt="y_sd_n")], unpaired))
+    ow = catalog.by_key("one_way")
+    three = [[[big], [0.001], [10.0]], [[big + 1], [0.002], [8.0]], [[big + 3], [0.0015], [12.0]]]
+    cases.append(Case("sdn_big_ow", [col(*three, fmt="y_sd_n")],
+                      [("ONE_WAY_ANOVA", catalog.build(ow, {"test": "TUKEY"}), 0, "tukey"),
+                       ("ONE_WAY_ANOVA", catalog.build(ow, {"design": "BROWN_FORSYTHE_ANOVA"}), 0, "bf")]))
+    # H10: paired differences on a 1e14 baseline
+    a = [big + k / 64 for k in range(8)]
+    b = [x + dk / 64 for x, dk in zip(a, (1, 2, 3, 2, 4, 1, 2, 3), strict=True)]
+    paired = [("T_TESTS_AND_NONPARAMETRIC", tt(d), 0, d) for d in ("PAIRED_T_TEST", "WILCOXON_TEST", "RATIO_PAIRED_T_TEST")]
+    cases.append(Case("paired_big_64", [col(a, b)], paired))
+    cases.append(Case("paired_small_64", [col([k / 64 for k in range(8)], [x - big for x in b])], paired[:1]))
+    # decimals 0.1 apart on the baseline: the doubles' differences are 7/64 or 6/64
+    da = [big + v for v in (0.1, 0.3, 0.5, 0.7, 0.9)]
+    db = [big + v for v in (0.2, 0.4, 0.6, 0.8, 1.0)]
+    cases.append(Case("paired_big_dec", [col(da, db)], paired[:1]))
+    # differences of decimals 0.1 apart that are equal only up to rounding, on bases 0 .. 1e11 (relative
+    # spread from 2e-15 to 1e-5): where Prism's paired t test stops calling them SD_ZERO
+    ladder = [col([0.1, 1.1, 2.0], [0.2, 1.2, 2.1])]
+    for e in (3, 5, 6, 7, 9, 11):
+        base = 10.0 ** e
+        ladder.append(col([base + v for v in (0.1, 0.3, 0.6, 0.8)], [base + v for v in (0.2, 0.4, 0.7, 0.9)]))
+    cases.append(Case("paired_ladder", ladder,
+                      [("T_TESTS_AND_NONPARAMETRIC", tt("PAIRED_T_TEST"), i, f"base{e}")
+                       for i, e in enumerate((0, 3, 5, 6, 7, 9, 11))]))
+    # Spearman of replicate means equal up to rounding (0.1 + 0.2 and 0.05 + 0.25), and entered values
+    # equal up to the last bit (0.15000000000000002 typed in)
+    reps = TableSpec("XY", "xy", "y_replicates",
+                     [DataSet("A", [[0.1, 0.05, 0.7, 0.3, 1.0, 0.5], [0.2, 0.25, 0.0, 0.4, 2.0, 0.6]])],
+                     x_title="X", x_values=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], replicates=2)
+    cases.append(Case("spearman_rep_means", [reps, xy(range(1, 7), [0.15000000000000002, 0.15, 0.35, 0.35000000000000003,
+                                                                   1.5, 0.55])],
+                      [("CORRELATION", catalog.build(catalog.by_key("correlation"), {"design": "NONPARAMETRIC"}), i, n)
+                       for i, n in ((0, "means"), (1, "entered"))]
+                      + [("CORRELATION", catalog.build(catalog.by_key("correlation"), {"design": "PARAMETRIC"}), 0,
+                          "means_pearson")]))
+    # H11: Spearman of distinct X values 1/64 apart on 1e14
+    cases.append(Case("spearman_big_64", [xy([big + k / 64 for k in range(8)], [float(k) for k in range(8)])],
+                      [("CORRELATION", catalog.build(catalog.by_key("correlation"), {"design": d}), 0, d)
+                       for d in ("NONPARAMETRIC", "PARAMETRIC")]))
+    # H12: the audit's seeds (1/64 units), unshifted and shifted by 1e14
+    rows = {"one_sample": [4, 1, 6, 7, 4, 8, -3, -1, 2, 3],
+            "mt_a": [8, 7, 5, 6, 5, 1, -3, 8, 5, 2], "mt_b": [-2, -1, -1, -5, 4, -3, 5, 0, 2, 5],
+            "pe_a": [1, -1, -4, 2, 1, 5, 4, -2, 4, -3], "pe_b": [-1, -1, 4, 2, 0, -5, -1, -2, -1, 2],
+            "norm": [6, 5, 5, -2, -1, 5, 1, -1, 8, -1]}
+    v = {k: [u / 64 for u in r] for k, r in rows.items()}
+    mt = catalog.build(catalog.by_key("multiple_t"), {"correction": "NO_CORRECTION"})
+    nt = catalog.build(catalog.by_key("normality"), {})
+    for tag, s in (("0", 0.0), ("14", big)):
+        sh = {k: [u + s for u in r] for k, r in v.items()}
+        cases.append(Case(f"shift{tag}", [col(sh["one_sample"]), grouped([tuple(sh["mt_a"])], [tuple(sh["mt_b"])]),
+                                          xy(sh["pe_a"], sh["pe_b"]), col(sh["norm"])],
+                          [("ONE_SAMPLE_TESTS", catalog.build(catalog.by_key("one_sample"),
+                                                              {"design": "ONE_SAMPLE_T_TEST", "mu": s}), 0, "os"),
+                           ("MULTIPLE_TWO_SAMPLE_TESTS", mt, 1, "mt"),
+                           ("CORRELATION", catalog.build(catalog.by_key("correlation"), {"design": "PARAMETRIC"}), 2,
+                            "pearson"),
+                           ("NORMALITY_TESTS", nt, 3, "normality")]))
+    # H25: fractional counts
+    ct = catalog.by_key("contingency")
+
+    def everything(method):
+        c = catalog.build(ct, {"method": method})
+        c["calc"]["relativeRisk"] = {"calculate": True, "ciMethod": "CI_RELATIVE_RISK_METHOD_KATZ_LOG"}
+        c["calc"]["differenceBetweenProportions"] = {
+            "calculate": True, "ciMethod": "CI_PROPORTIONS_DIFFERENCE_METHOD_NEWCOMBE_WILSON_CC"}
+        c["calc"]["oddsRatio"] = {"calculate": True, "ciMethod": "CI_ODDS_RATIO_METHOD_WOOLF_LOGIT"}
+        c["calc"].setdefault("proportions", {})["calculate"] = True
+        return c
+
+    for name, tab in (("ct_frac_19", [[1.9, 10.0], [2.0, 10.0]]), ("ct_frac_25", [[2.5, 10.0], [2.0, 10.0]]),
+                      ("ct_frac_mix", [[3.4, 7.6], [6.5, 4.5]]), ("ct_frac_2x3", [[2.5, 3.0, 4.2], [4.0, 1.0, 3.0]])):
+        sets = [DataSet(f"O{c + 1}", [[r[c] for r in tab]]) for c in range(len(tab[0]))]
+        an = [("CONTINGENCY_TABLE", everything("CHI_SQUARE_TEST"), 0, "chi2"),
+              ("CONTINGENCY_TABLE", everything("FISHER_EXACT_TEST"), 0, "fisher")]
+        if len(tab[0]) == 2:
+            koop = everything("CHI_SQUARE_TEST")
+            koop["calc"]["relativeRisk"]["ciMethod"] = "CI_RELATIVE_RISK_METHOD_KOOPMAN"
+            koop["calc"]["oddsRatio"]["ciMethod"] = "CI_ODDS_RATIO_METHOD_BAPTISTA_PIKE"
+            an.append(("CONTINGENCY_TABLE", koop, 0, "koopman"))
+        cases.append(Case(name, [TableSpec("CT", "contingency", "y_single", sets, row_titles=["G1", "G2"])], an))
+    # H30: K-S at alpha 0.2: P above 0.1 (0..11), between 0.1 and 0.2, and every test together
+    # Prism reports "P > 0.1" with isSignificant true for both columns at alpha 0.2 (and allTestsPassed false
+    # for 0..11, whose other three tests give P 0.52-0.94); Refract decides from the Lilliefors P behind the
+    # bound (0..11 not significant, the second column significant). isSignificant / allTestsPassed are
+    # booleans, which differences() does not compare; the deviation is recorded in docs/experiments.md
+    ks = catalog.build(catalog.by_key("normality"), {"alpha": 0.2, "dAgostinoPearson": False, "shaproWilks": False,
+                                                     "andersonDarling": False})
+    all4 = catalog.build(catalog.by_key("normality"), {"alpha": 0.2})
+    mid = [19.0, 12.0, 13.0, 4.0, 0.0, 0.0, 1.0, 5.0, 1.0, 0.0, 7.0, 0.0, 10.0, 3.0, 4.0]  # Dallal-Wilkinson P 0.178
+    cases.append(Case("ks_alpha20", [col([float(k) for k in range(12)], mid)],
+                      [("NORMALITY_TESTS", ks, 0, "ks"), ("NORMALITY_TESTS", all4, 0, "all")]))
+    return cases
+
+
+def set_j() -> list[Case]:
+    """Sixth audit (2026-12-15, fourth external review; regression and survival): pairwise log-rank
+    tests of curves without events, a log-rank comparison whose covariance is rank deficient,
+    Bland-Altman without complete pairs or with zero divisors, simple logistic regression with a zero
+    slope or X on an offset of 2000, the AUC of a single point, Cox regression without times or with a
+    covariate on an offset, two perfect lines compared, a constant decimal X, the derivative of a curve
+    with a repeated X, duplicated predictor titles, a no-intercept logistic model, the X intercept of a
+    line on a large X offset."""
+    cases: list[Case] = []
+
+    def xy(x, *ys, titles=None):
+        return TableSpec("XY", "xy", "y_single", [DataSet((titles or "ABCDEFGH")[i], [y]) for i, y in enumerate(ys)],
+                         x_title="X", x_values=[float(v) for v in x])
+
+    def col(*sets):
+        return TableSpec("C", "column", "y_single", [DataSet(chr(65 + i), [s]) for i, s in enumerate(sets)])
+
+    # J01 (H26): pairwise log-rank tests when two curves have no event
+    def mvsurv(name, groups, events_at):
+        """groups: names; events_at: per group, None (censored at 5..8) or event times."""
+        times, events, labels = [], [], []
+        for g, ev in zip(groups, events_at, strict=True):
+            for k in range(4):
+                times.append(float(ev[k] if ev else 5 + k))
+                events.append(1.0 if ev else 0.0)
+                labels.append(g)
+        spec, model = _mv([times, events, labels], ["Time", "Event", "Group"])
+        sv = catalog.by_key("mv_survival")
+        cases.append(Case(name, [spec], [("SURVIVAL", catalog.build(sv, {"x": 0, "y": 1, "factor": 2, "post": p}, model),
+                                          0, p.lower()) for p in ("ALL_VS_ALL", "CONTROL_VS_ALL")]))
+    mvsurv("sv_zero_pair", "ABC", [None, None, [1, 2, 3, 4]])
+    mvsurv("sv_zero_pair4", "ABCD", [None, None, [1, 2, 3, 4], [2, 3, 5, 9]])
+    mvsurv("sv_zero_pair_perm", "CAB", [[1, 2, 3, 4], None, None])
+    # J02 (H27): one group leaves before the first event
+    sv = catalog.build(catalog.by_key("survival"), {})
+    cases.append(Case("sv_rank_def", [TableSpec("S", "survival", "y_single",
+                                                [DataSet(f"G{i + 1}", [s]) for i, s in enumerate(
+                                                    [[0, None, None, None, None], [None, 1, None, 1, None],
+                                                     [None, None, 1, None, 0]])],
+                                                x_title="Days", x_values=[1.0, 2.0, 3.0, 4.0, 5.0])],
+                      [("SURVIVAL", sv, 0, "sv")]))
+    # J03 (H21): Bland-Altman without complete pairs; zero divisors
+    ba = catalog.by_key("bland_altman")
+    cases.append(Case("ba_none", [col([1.0, None, 2.0, None], [None, 1.0, None, 2.0])],
+                      [("BLAND_ALTMAN", catalog.build(ba, {"calc": "A_MINUS_B"}, None, [0, 1]), 0, "diff")]))
+    cases.append(Case("ba_zero_div", [col([1.0, 2.0, 3.0], [0.0, 0.0, 0.0]), col([1.0, 2.0, 3.0, 4.0], [0.0, 2.0, 2.0, 5.0])],
+                      [("BLAND_ALTMAN", catalog.build(ba, {"calc": "A_DIV_B"}, None, [0, 1]), 0, "all_zero"),
+                       ("BLAND_ALTMAN", catalog.build(ba, {"calc": "A_DIV_B"}, None, [0, 1]), 1, "one_zero")]))
+    # J04 (H22, H05): simple logistic, zero slope; X on an offset of 2000
+    lg = catalog.build(catalog.by_key("logistic"), {})
+    cases.append(Case("logistic_flat", [xy(range(4), [0.0, 1.0, 1.0, 0.0])], [("SIMPLE_LOGISTIC_REGRESSION", lg, 0, "flat")]))
+    y = [0.0, 1.0, 0.0, 0.0, 1.0, 1.0]
+    cases.append(Case("logistic_shift", [xy(range(6), y), xy([2000 + i for i in range(6)], y)],
+                      [("SIMPLE_LOGISTIC_REGRESSION", lg, 0, "x0"), ("SIMPLE_LOGISTIC_REGRESSION", lg, 1, "x2000")]))
+    # J05 (H23): the AUC of a single point beside a curve
+    cases.append(Case("auc_one", [xy([1, 2, 3], [3.0, None, None], [1.0, 3.0, 1.0])],
+                      [("AREA_UNDER_CURVE", catalog.build(catalog.by_key("auc"), {}), 0, "auc")]))
+    # J06 (H18, H07): Cox regression with every time blank; a covariate on an offset of 2000
+    tm = [3, 5, 8, 2, 9, 4, 7, 6, 11, 10, 12, 13]
+    ev = [1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1]
+    cv = [1, 2, 3, 1, 2, 3, 1, 2, 3, 4, 2, 3]
+    cox = catalog.by_key("cox")
+    blank, mb = _mv([[None] * 12, [float(v) for v in ev], [float(v) for v in cv]], ["Time", "Event", "X"])
+    base, m0 = _mv([[float(v) for v in tm], [float(v) for v in ev], [float(v) for v in cv]], ["Time", "Event", "X"])
+    shift, m1 = _mv([[float(v) for v in tm], [float(v) for v in ev], [2000.0 + v for v in cv]], ["Time", "Event", "X"])
+    cases.append(Case("cox_blank_times", [blank], [("MULTIPLE_COX_REGRESSION", catalog.build(cox, {"time": 0, "event": 1}, mb), 0, "cox")]))
+    cases.append(Case("cox_shift", [base, shift], [("MULTIPLE_COX_REGRESSION", catalog.build(cox, {"time": 0, "event": 1}, m0), 0, "x0"),
+                                                   ("MULTIPLE_COX_REGRESSION", catalog.build(cox, {"time": 0, "event": 1}, m1), 1, "x2000")]))
+    # J07 (H06): multiple logistic regression, a predictor on an offset of 2000
+    cz = [2.1, 4, 3.6, 1.8, 4.4, 3.1, 2.2, 3.9, 4.2, 4.6, 4.7, 4.3]
+    mvl = catalog.by_key("mv_logistic")
+    l0, n0 = _mv([[float(v) for v in ev], [float(v) for v in cv], cz], ["E", "X", "Z"])
+    l1, n1 = _mv([[float(v) for v in ev], [2000.0 + v for v in cv], cz], ["E", "X", "Z"])
+    cases.append(Case("mvlog_shift", [l0, l1], [("MULTIPLE_LOGISTIC_REGRESSION", catalog.build(mvl, {"y": 0}, n0), 0, "x0"),
+                                                ("MULTIPLE_LOGISTIC_REGRESSION", catalog.build(mvl, {"y": 0}, n1), 1, "x2000")]))
+    # J08 (H08): logistic regression without an intercept
+    sp, ms = _mv([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], [float(i) for i in range(1, 7)]], ["Y", "X"])
+    noint = catalog.build(mvl, {"y": 0}, ms)
+    noint["model"]["modelDef"] = [r for r in noint["model"]["modelDef"] if r.get("componentType") != "INTERCEPT"]
+    cases.append(Case("mvlog_noint", [sp], [("MULTIPLE_LOGISTIC_REGRESSION", noint, 0, "noint")]))
+    # J09 (H03): predictors titled X, X, X (2)
+    rnd = random.Random(333)
+    cols = [[round(rnd.gauss(0, 1), 4) for _ in range(25)] for _ in range(4)]
+    sp, md = _mv(cols, ["y", "X", "X", "X (2)"])
+    cases.append(Case("mvlin_dup_titles", [sp], [("MULTIPLE_LINEAR_REGRESSION",
+                                                 catalog.build(catalog.by_key("mv_linear"), {"y": 0}, md), 0, "mvlin")]))
+    # J10 (H20, H19, H04): two perfect lines compared; a constant decimal X; the X intercept on an offset
+    lin = catalog.build(catalog.by_key("linear"), {})
+    cmp_ = copy.deepcopy(lin)
+    cmp_.setdefault("calc", {})["modelComparisonTest"] = True
+    cases.append(Case("lin_perfect_pair", [xy([1, 2, 3], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0])],
+                      [("SIMPLE_LINEAR_REGRESSION", cmp_, 0, "compare")]))
+    cases.append(Case("lin_const_x", [xy([0.1] * 3, [2.0, 3.0, 5.0]), xy([0.1, 0.1, 0.1000001], [2.0, 3.0, 5.0])],
+                      [("SIMPLE_LINEAR_REGRESSION", lin, 0, "const"), ("SIMPLE_LINEAR_REGRESSION", lin, 1, "near")]))
+    y = [1.0, 2.0, 4.0, 4.0, 6.0, 7.0, 9.0, 9.0]
+    cases.append(Case("lin_xint_shift", [xy(range(8), y), xy([1e8 + i for i in range(8)], y), xy([1e9 + i for i in range(8)], y)],
+                      [("SIMPLE_LINEAR_REGRESSION", lin, i, f"s{i}") for i in range(3)]))
+    # J11 (H31): derivatives and the integral of a curve with a repeated X
+    sm = catalog.by_key("smooth")
+    cases.append(Case("deriv_rep_x", [xy([1, 2, 2, 3], [1.0, 2.0, 40.0, 5.0])],
+                      [("SMOOTH_CURVE", catalog.build(sm, {"what": w, "smooth": s}), 0, f"{w.lower()}_{int(s)}")
+                       for w, s in (("FIRST_DERIVATIVE", False), ("FIRST_DERIVATIVE", True),
+                                    ("SECOND_DERIVATIVE", False), ("INTEGRAL", False))]))
+    # second round: siblings of the cases above
+    cases.append(Case("smooth_rep_x", [xy([1, 2, 2, 3, 4, 5, 6], [1.0, 2.0, 40.0, 5.0, 3.0, 6.0, 2.0]),
+                                       xy([1, 3, 2, 4], [1.0, 5.0, 2.0, 3.0])],
+                      [("SMOOTH_CURVE", catalog.build(sm, {"what": "CURVE"}), 0, "curve"),
+                       ("SMOOTH_CURVE", catalog.build(sm, {"what": "FIRST_DERIVATIVE", "smooth": False}), 1, "unsorted_d1"),
+                       ("SMOOTH_CURVE", catalog.build(sm, {"what": "SECOND_DERIVATIVE", "smooth": False}), 1, "unsorted_d2")]))
+    cases.append(Case("lin_const_int", [xy([1, 1, 1], [2.0, 3.0, 5.0]), xy([2, 2], [1.0, 3.0])],
+                      [("SIMPLE_LINEAR_REGRESSION", lin, 0, "three"), ("SIMPLE_LINEAR_REGRESSION", lin, 1, "two")]))
+    cases.append(Case("ba_one_pair", [col([1.0, None, 3.0], [2.0, 5.0, None])],
+                      [("BLAND_ALTMAN", catalog.build(ba, {"calc": "A_MINUS_B"}, None, [0, 1]), 0, "diff")]))
+    auc = catalog.build(catalog.by_key("auc"), {})
+    cases.append(Case("auc_same_x", [xy([1, 1], [3.0, 5.0]), xy([1, 2, 2, 3], [1.0, 2.0, 40.0, 5.0])],
+                      [("AREA_UNDER_CURVE", auc, 0, "zero_width"), ("AREA_UNDER_CURVE", auc, 1, "rep_x")]))
+    cases.append(Case("sv_two_early", [TableSpec("S", "survival", "y_single",
+                                                 [DataSet("G1", [[0, None, None]]), DataSet("G2", [[None, 1, 1]])],
+                                                 x_title="Days", x_values=[1.0, 2.0, 3.0])],
+                      [("SURVIVAL", sv, 0, "sv")]))
+    cases.append(Case("logistic_const_x", [xy([1, 1, 1, 1], [0.0, 1.0, 0.0, 1.0])],
+                      [("SIMPLE_LOGISTIC_REGRESSION", lg, 0, "const")]))
+    dm = catalog.build(catalog.by_key("deming"), {})
+    cases.append(Case("deming_edges", [xy([1, 2, 3], [1.0, 2.0, 1.0]), xy([1, 2, 1], [1.0, 2.0, 3.0]),
+                                       xy([1, 2, 3, 4], [2.0, 4.0, 6.0, 8.0]), xy([1e8 + i for i in range(8)], y)],
+                      [("DEMING_REGRESSION", dm, i, name) for i, name in
+                       enumerate(("zero_cov", "vertical", "perfect", "shift"))]))
+    return cases
+
+
+def set_h() -> list[Case]:
+    """Sixth audit (2026-12-15, fourth external review), ANOVA family: Brown-Forsythe and Welch
+    ANOVA of constant groups (decimal, integer, one constant group among varying ones), the
+    Brown-Forsythe test of equal variances when the absolute deviations do not vary, zero residuals
+    (additive repeated measures, an all-zero or cell-constant two-way table, a nested t test of
+    zeros or of constant subcolumns), a P value equal to the significance level in a stack of P
+    values, Friedman with every row tied and with some rows tied, and a two-way repeated-measures
+    table with one row whose paired values are identical."""
+    cases: list[Case] = []
+
+    def col(*sets):
+        return TableSpec("C", "column", "y_single", [DataSet(chr(65 + i), [list(map(float, s))])
+                                                     for i, s in enumerate(sets)])
+
+    def ow(design, test=None, compare="ALL_VS_ALL", **extra):
+        v = {"design": design, "compare": compare, **extra}
+        if test:
+            v["test"] = test
+        return catalog.build(catalog.by_key("one_way"), v)
+
+    def grouped(a_rows, b_rows):
+        reps = len(a_rows[0])
+        def subs(rows): return [[float(r[k]) for r in rows] for k in range(reps)]
+        return TableSpec("G", "grouped", "y_replicates", [DataSet("A", subs(a_rows)), DataSet("B", subs(b_rows))],
+                         row_titles=[f"R{i}" for i in range(len(a_rows))], replicates=reps)
+
+    def tw(design="ORDINARY_ANOVA", compare="COMPARE_COLUMNS", test="TUKEY"):
+        return catalog.build(catalog.by_key("two_way"), {"design": design, "compare": compare, "test": test})
+
+    def nested(groups):
+        reps = len(groups[0])
+        nmax = max(len(s) for g in groups for s in g)
+        ds = [DataSet(chr(65 + i), [[float(v) for v in s] + [None] * (nmax - len(s)) for s in g])
+              for i, g in enumerate(groups)]
+        return TableSpec("N", "nested", "y_replicates", ds, replicates=reps)
+
+    # H15 / H17: Brown-Forsythe and Welch ANOVA of constant groups, with their post tests
+    bf = [("ONE_WAY_ANOVA", ow("BROWN_FORSYTHE_ANOVA", t), 0, t.lower()) for t in ("GAMES_HOWELL", "DUNNET_T3", "TAMHANE_T2")]
+    cases.append(Case("bf_dec_const", [col([0.1] * 3, [0.2] * 3, [0.4] * 3)], bf))
+    cases.append(Case("bf_int_const", [col([1] * 4, [2] * 4, [3] * 4)], bf))
+    cases.append(Case("bf_one_const", [col([1] * 4, [2, 6, 7, 8], [3, 5, 6, 8])], bf))
+    cases.append(Case("bf_two_const", [col([1] * 4, [2] * 4, [3, 5, 6, 8])], bf))
+    # H16: the absolute deviations from each group's median do not vary (equal groups; unequal groups)
+    o = [("ONE_WAY_ANOVA", ow("ORDINARY_ANOVA", "TUKEY"), 0, "tukey")]
+    cases.append(Case("ow_levene_flat", [col(*([[0, 1] * 3] * 3))], o))
+    cases.append(Case("ow_levene_flat_f", [col([0, 2] * 2, [1, 3] * 2, [5, 6] * 2)], o))
+    # H17: additive repeated measures (zero residual)
+    rm = [("ONE_WAY_ANOVA", ow("REPEATED_MEASURES_ANOVA", t), 0, t.lower()) for t in ("TUKEY", "HOLM_SIDAK")]
+    rm.append(("ONE_WAY_ANOVA", catalog.build(catalog.by_key("one_way"), {"design": "FRIEDMAN_TEST"}), 0, "friedman"))
+    cases.append(Case("rm_additive", [col([1, 2, 3], [2, 3, 4], [3, 4, 5])], rm))
+    cases.append(Case("rm_all_identical", [col([1, 2, 3], [1, 2, 3], [1, 2, 3])], rm))
+    kw = catalog.build(catalog.by_key("one_way"), {"design": "KRUSKAL_WALLIS_TEST"})
+    cases.append(Case("kw_all_tied", [col([5] * 3, [5] * 3, [5] * 3)], [("ONE_WAY_ANOVA", kw, 0, "kw")]))
+    # H17: an all-zero two-way table; a table whose cells are constant but differ
+    zero = [(0, 0, 0)] * 3
+    cases.append(Case("tw_zero", [grouped(zero, zero)],
+                      [("TWO_WAY_ANOVA", tw(), 0, "cols"), ("TWO_WAY_ANOVA", tw(compare="NO_TESTS"), 0, "none")]))
+    cases.append(Case("tw_const_cells", [grouped([(1, 1, 1), (2, 2, 2), (4, 4, 4)], [(3, 3, 3), (5, 5, 5), (6, 6, 6)])],
+                      [("TWO_WAY_ANOVA", tw(), 0, "cols"), ("TWO_WAY_ANOVA", tw(compare="COMPARE_ROWS"), 0, "rows")]))
+    # H17: nested t test of zeros; constant subcolumns that differ
+    nt = catalog.build(catalog.by_key("nested_t"), {})
+    cases.append(Case("nt_zero", [nested([[[0] * 4] * 3, [[0] * 4] * 3])], [("NESTED_T_TEST", nt, 0, "nt")]))
+    cases.append(Case("nt_const_sub", [nested([[[5] * 4, [6] * 4, [4] * 4], [[7] * 4, [6.5] * 4, [8] * 4]])],
+                      [("NESTED_T_TEST", nt, 0, "nt")]))
+    # H24: a P value equal to the threshold (0.025 * 2 = 0.05 exactly in binary)
+    def pv(method, **v): return catalog.build(catalog.by_key("p_values"), {"method": method, **v})
+    nc = pv("HOLM_SIDAK")
+    nc["multipleComparisons"] = {"type": "NO_CORRECTION", "noCorrection": {"options": {"significanceLevel": 0.05}}}
+    cases.append(Case("pv_equal", [col([0.025, 0.4]), col([0.05, 0.4])],
+                      [("MULTIPLE_COMPARISONS", pv("BONFERRONI_DUNN"), 0, "bonferroni_dunn"),
+                       ("MULTIPLE_COMPARISONS", pv("BENJAMINI_HOCHBERG", q=5.0), 0, "bh_q5"),
+                       ("MULTIPLE_COMPARISONS", nc, 1, "none_0p05")]))
+    # H28: Friedman, every row tied; some rows tied
+    fr = [("ONE_WAY_ANOVA", catalog.build(catalog.by_key("one_way"), {"design": "FRIEDMAN_TEST"}), 0, "friedman")]
+    cases.append(Case("fr_all_tied", [col(*([list(range(12))] * 3))], fr))
+    cases.append(Case("fr_some_tied", [col([1, 2, 3, 4, 5, 1, 3, 2], [1, 3, 3, 6, 5, 7, 1, 2], [1, 1, 5, 5, 5, 2, 2, 2])], fr))
+    # H29: two-way RM by columns, the first row's paired values identical
+    a_rows = [(12, 14, 11), (18, 17, 20), (25, 23, 27)]
+    b_rows = [(12, 14, 11), (22, 21, 24), (26, 29, 24)]
+    simple = "COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS"
+    cases.append(Case("tw_rm_ident_row", [grouped(a_rows, b_rows)],
+                      [("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_COLS", simple + "_SINGLE_FAMILY", t), 0, f"single_{t.lower()}")
+                       for t in ("HOLM_SIDAK", "BONFERRONI_SIDAK", "FISHER_LSD", "FDR")] +
+                      [("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_COLS", simple + "_SEPARATE_FAMILIES", "HOLM_SIDAK"), 0,
+                        "separate_holm_sidak"),
+                       ("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_COLS", "NO_TESTS"), 0, "none")]))
+    # the valid neighbour (integration of the fourth review): two repeated levels, every row with paired
+    # variation, so that the pooled residual MS rule is checked where no row is degenerate
+    v_rows = [(13, 16, 10), (22, 20, 25), (24, 30, 23)]
+    cases.append(Case("tw_rm_two_levels", [grouped(a_rows, v_rows)],
+                      [("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_COLS", simple + "_SINGLE_FAMILY", t), 0, f"single_{t.lower()}")
+                       for t in ("HOLM_SIDAK", "FISHER_LSD")] +
+                      [("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_ROWS", "COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS_SINGLE_FAMILY",
+                                            "HOLM_SIDAK"), 0, "by_rows_single")]))
+    # the same with three repeated levels: a row whose paired differences are all 0, or a constant 1
+    def grouped3(*sets):
+        reps = len(sets[0][0])
+        return TableSpec("G", "grouped", "y_replicates",
+                         [DataSet(chr(65 + i), [[float(r[k]) for r in rows] for k in range(reps)]) for i, rows in enumerate(sets)],
+                         row_titles=[f"R{i}" for i in range(len(sets[0]))], replicates=reps)
+    c_rows = [(15, 19, 13), (21, 26, 22), (30, 28, 25)]
+    three = [("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_COLS", simple + "_SINGLE_FAMILY", t), 0, f"single_{t.lower()}")
+             for t in ("HOLM_SIDAK", "BONFERRONI_SIDAK", "FISHER_LSD", "FDR")]
+    three.append(("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_COLS", simple + "_SEPARATE_FAMILIES", "TUKEY"), 0, "separate_tukey"))
+    three.append(("TWO_WAY_ANOVA", tw("REPEATED_MEASURES_BY_COLS", "COMPARE_COLUMNS", "TUKEY"), 0, "cols_tukey"))
+    cases.append(Case("tw_rm3_ident_row", [grouped3(a_rows, b_rows, c_rows)], three))
+    cases.append(Case("tw_rm3_const_row", [grouped3(a_rows, [(13, 15, 12)] + b_rows[1:], c_rows)], three))
+    # an ordinary one-way ANOVA with one constant group (Bartlett's test); additive repeated measures,
+    # sphericity assumed
+    cases.append(Case("ow_one_const", [col([1] * 4, [2, 6, 7, 8], [3, 5, 6, 8])], o))
+    rs = catalog.build(catalog.by_key("one_way"), {"design": "REPEATED_MEASURES_ANOVA", "test": "TUKEY"})
+    rs.setdefault("repeatedMeasures", {})["assumeSphericity"] = True
+    cases.append(Case("rm_additive_sph", [col([1, 2, 3], [2, 3, 4], [3, 4, 5])], [("ONE_WAY_ANOVA", rs, 0, "tukey")]))
+    # three-way ANOVA without residual variance: every cell constant (cells that differ; all zero)
+    tw3 = catalog.build(catalog.by_key("three_way"), {})
+    for name, base in (("tw3_const_cells", [[1, 2], [3, 5], [4, 7], [6, 9]]), ("tw3_zero", [[0, 0]] * 4)):
+        sets = [DataSet(chr(65 + j), [list(map(float, base[j]))] * 2) for j in range(4)]
+        cases.append(Case(name, [TableSpec("G", "grouped", "y_replicates", sets, row_titles=["R1", "R2"], replicates=2)],
+                          [("THREE_WAY_ANOVA", tw3, 0, "tw3")]))
+    return cases
+
+
+def set_k() -> list[Case]:
+    """Integration of the fourth external review (2026-12-15): what Prism reports where the new
+    boundary layer found NaN under VALID or a crash: descriptive statistics of a single value and the
+    coefficient of variation of zeros (column statistics, one-way ANOVA, multiple-variables
+    descriptive statistics), hierarchical clustering of two rows, k-means of tied rows, and an
+    interpolation whose standard curve has no usable point."""
+    cases: list[Case] = []
+
+    def col(*sets):
+        return TableSpec("C", "column", "y_single", [DataSet(chr(65 + i), [list(map(float, s))]) for i, s in enumerate(sets)])
+
+    groups = col([5.0], [0.0, 0.0, 0.0], [1.0, 2.0, 3.0])
+    cases.append(Case("desc_one_zero", [groups],
+                      [("COLUMN_STATISTICS", catalog.build(catalog.by_key("column_stats"), {}), 0, "colstats"),
+                       ("ONE_WAY_ANOVA", catalog.build(catalog.by_key("one_way"), {}), 0, "ow")]))
+    # which of the two makes Prism's Brown-Forsythe variance test UNKNOWN: a group of one value, or a
+    # constant group
+    ow = [("ONE_WAY_ANOVA", catalog.build(catalog.by_key("one_way"), {}), 0, "ow")]
+    cases.append(Case("ow_one_value", [col([5.0], [1.0, 3.0, 2.0], [2.0, 4.0, 7.0])], ow))
+    cases.append(Case("ow_const_group", [col([5.0, 6.0, 8.0], [0.0, 0.0, 0.0], [1.0, 2.0, 3.0])], ow))
+    spec, model = _mv([[5.0, None, None], [0.0, 0.0, 0.0], [1.0, 2.0, 3.0]], ["One", "Zero", "Var"])
+    cases.append(Case("mv_desc_one_zero", [spec],
+                      [("DESCRIPTIVE_STATISTICS", catalog.build(catalog.by_key("mv_desc"), {}, model), 0, "desc")]))
+    spec, model = _mv([[1.0, 2.0], [3.0, 5.0], [2.0, 2.0]], ["A", "B", "C"])
+    cases.append(Case("hclust_two_rows", [spec],
+                      [("HIERARCHICAL_CLUSTERING", catalog.build(catalog.by_key("hclust"), {"clusters": 2}, model), 0, "hc")]))
+    ties = [[float(r % 2) for r in range(8)] for _ in range(3)]
+    spec, model = _mv(ties, ["A", "B", "C"])
+    cases.append(Case("kmeans_ties", [spec],
+                      [("K_MEANS_CLUSTERING", catalog.build(catalog.by_key("kmeans"), {"min": 2, "max": 3}, model), 0, "km")]))
+    cases.append(Case("interp_no_points", [TableSpec("XY", "xy", "y_single", [DataSet("A", [[None, None, None, 0.5]])],
+                                                     x_title="X", x_values=[1.0, 2.0, 3.0, None])],
+                      [("INTERPOLATION", catalog.build(catalog.by_key("interpolate"), {}), 0, "interp")]))
+    # every X equal: the slope (and a 4PL's shape) cannot be identified from the data
+    eq_x = TableSpec("XY", "xy", "y_single", [DataSet("A", [[1.0, 2.0, 4.0, 3.0, None]])],
+                     x_title="X", x_values=[2.0, 2.0, 2.0, 2.0, None])
+    eq_x_u = TableSpec("XY", "xy", "y_single", [DataSet("A", [[1.0, 2.0, 4.0, 3.0, 2.5]])],
+                       x_title="X", x_values=[2.0, 2.0, 2.0, 2.0, None])
+    cases.append(Case("nl_equal_x", [eq_x],
+                      [("NONLINEAR_REGRESSION", catalog.build(catalog.by_key("nonlinear"), {"equation": "line"}), 0, "line"),
+                       ("NONLINEAR_REGRESSION", catalog.build(catalog.by_key("nonlinear"), {"equation": "log_4p"}), 0, "4pl")]))
+    # what makes Prism's 4PL NOT_ENOUGH_DATA: as many points as parameters, or fewer distinct X values
+    four = TableSpec("XY", "xy", "y_single", [DataSet("A", [[1.0, 1.5, 3.5, 4.0]])], x_title="X",
+                     x_values=[0.0, 1.0, 2.0, 3.0])
+    three_x = TableSpec("XY", "xy", "y_single", [DataSet("A", [[1.0, 1.2, 2.4, 2.8, 3.9, 4.1]])], x_title="X",
+                        x_values=[0.0, 0.0, 1.0, 1.0, 2.0, 2.0])
+    p4 = catalog.build(catalog.by_key("nonlinear"), {"equation": "log_4p"})
+    cases.append(Case("nl_4pl_n_eq_k", [four], [("NONLINEAR_REGRESSION", p4, 0, "4pl")]))
+    # fewer points than parameters: one point for a line, three for a 4PL
+    one_pt = TableSpec("One", "xy", "y_single", [DataSet("A", [[2.0, None, None]])], x_title="X", x_values=[0.0, 1.0, 2.0])
+    three_pt = TableSpec("Three", "xy", "y_single", [DataSet("B", [[1.0, 2.5, 4.0]])], x_title="X", x_values=[0.0, 1.0, 2.0])
+    cases.append(Case("nl_too_few", [one_pt, three_pt],
+                      [("NONLINEAR_REGRESSION", catalog.build(catalog.by_key("nonlinear"), {"equation": "line"}), 0, "line"),
+                       ("NONLINEAR_REGRESSION", catalog.build(catalog.by_key("nonlinear"), {"equation": "log_4p"}), 1, "4pl")]))
+    cases.append(Case("nl_4pl_three_x", [three_x], [("NONLINEAR_REGRESSION", p4, 0, "4pl")]))
+    # replicate X values: the runs test against the replicates test, and an unknown beyond the curve
+    rep = TableSpec("XY", "xy", "y_single", [DataSet("A", [[1.0, 1.4, 2.1, 2.5, 2.9, 3.4, 4.2, 3.8, 9.0, 2.2]])],
+                    x_title="X", x_values=[1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, None, None])
+    ip = catalog.build(catalog.by_key("interpolate"), {})
+    ip_rt = copy.deepcopy(ip)
+    ip_rt["diagnostics"] = {"runsTest": False, "replicatesTest": True}
+    lin = catalog.build(catalog.by_key("linear"), {})
+    lin.setdefault("calc", {})["departureFromLinearityTest"] = True
+    cases.append(Case("interp_rep_x", [rep], [("INTERPOLATION", ip, 0, "runs"), ("INTERPOLATION", ip_rt, 0, "reps"),
+                                              ("SIMPLE_LINEAR_REGRESSION", lin, 0, "lin")]))
+    # replicate subcolumns (Y replicates format) instead of repeated X rows
+    sub = TableSpec("XY", "xy", "y_replicates", [DataSet("A", [[0.06, 0.14, 0.26, 0.44, 0.86, 0.5],
+                                                               [0.07, 0.15, 0.27, 0.45, 0.87, 0.51]])],
+                    x_title="X", x_values=[0.0, 1.0, 2.0, 4.0, 8.0, None], replicates=2)
+    cases.append(Case("interp_subcols", [sub], [("INTERPOLATION", catalog.build(catalog.by_key("interpolate"), {}), 0, "interp")]))
+    cases.append(Case("interp_equal_x", [eq_x_u],
+                      [("INTERPOLATION", catalog.build(catalog.by_key("interpolate"), {}), 0, "interp")]))
+    return cases
+
+
+SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d, "e": set_e, "f": set_f, "g": set_g, "h": set_h, "i": set_i, "j": set_j, "k": set_k}
 
 
 def statuses(d, path: str = "") -> dict[str, str]:

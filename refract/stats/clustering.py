@@ -21,6 +21,8 @@ import numpy as np
 from scipy.cluster import hierarchy as H
 from scipy.spatial.distance import pdist, squareform
 
+from .numeric import stored
+
 # calc.linkage -> scipy method (GROUP_AVERAGE, COMPLETE: verified; the others by name)
 LINKAGE = {"GROUP_AVERAGE": "average", "COMPLETE": "complete", "SINGLE": "single", "WARD": "ward",
            "CENTROID": "centroid", "MEDIAN": "median", "WEIGHTED_AVERAGE": "weighted"}
@@ -130,7 +132,11 @@ def _side(z: np.ndarray, labels: list[str], define: dict, calc: dict, report: di
          "cluster": {"id": n + j, "label": name(n + j)}} for j, (a, b, h) in enumerate(merges)]}
     coph = squareform(H.cophenet(link))
     if report.get("copheneticCorrelation"):
-        out["copheneticCorrelation"] = float(H.cophenet(link, d)[0])
+        # the correlation of the distances with the cophenetic ones: undefined (0/0) when either has no
+        # spread, as with two items (one distance)
+        dd, cc = np.asarray(d, float), H.cophenet(link)
+        out["copheneticCorrelation"] = (float(np.corrcoef(dd, cc)[0, 1]) if np.ptp(dd) > 0 and np.ptp(cc) > 0
+                                        else "undefined")
     how = (define or {}).get("method", "NONE")
     roots = None
     if how == "NUMBER_OF_CLUSTERS":
@@ -312,7 +318,7 @@ def _metrics(z: np.ndarray, d: np.ndarray, labs: dict[int, np.ndarray], wcss: di
             continue
         cent = np.array([z[lab == j].mean(0) for j in range(k)])
         w, b = wcss[k], total - wcss[k]
-        m["calinskiHarabasz"] = (b / (k - 1)) / (w / (n - k)) if w > 0 else math.inf
+        m["calinskiHarabasz"] = stored((b / (k - 1)) / (w / (n - k))) if w > 0 else "+inf"
         s = np.array([math.sqrt((((z[lab == j] - cent[j]) ** 2).sum(1)).mean()) for j in range(k)])
         cd = squareform(pdist(cent))
         m["daviesBouldin"] = float(np.mean([max((s[i] + s[j]) / cd[i, j] for j in range(k) if j != i)
@@ -473,7 +479,7 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
 
             pv = float(ss.f.sf(f, k - 1, n - k)) if math.isfinite(f) else 0.0
             anova[f"var{i}"] = {"id": ref, "value": {"ss": ssb, "df": float(k - 1), "ms": ssb / (k - 1), "fTest": {
-                "status": "VALID", "f": f, "dfNumerator": float(k - 1), "dfDenominator": float(n - k),
+                "status": "VALID", "f": stored(f), "dfNumerator": float(k - 1), "dfDenominator": float(n - k),
                 "pValue": {"value": pv, "level": 0.05, "isSignificant": pv < 0.05,
                            "state": "P_VALUE_EQUAL"}}}}
         m["anovaTable"] = anova

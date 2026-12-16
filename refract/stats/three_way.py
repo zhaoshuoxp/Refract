@@ -16,6 +16,8 @@ import math
 import numpy as np
 from scipy import stats
 
+from .numeric import no_spread, reference
+
 TERMS = [  # (key, factors) in Prism's order
     ("rowFactor", ("r",)), ("colABCDFactor", ("a",)), ("colACBDFactor", ("b",)),
     ("rowFactorVsColABCDFactor", ("r", "a")), ("rowFactorVsColACBDFactor", ("r", "b")),
@@ -73,7 +75,8 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
     lv = {"r": np.array([remap[o[0]] for o in obs]), "a": np.array([o[1] for o in obs]),
           "b": np.array([o[2] for o in obs])}
     ks = {"r": kr, "a": 2, "b": 2}
-    y = np.array([o[3] for o in obs])
+    y_raw = np.array([o[3] for o in obs])
+    y = y_raw - reference(y_raw)  # sums of squares about a data value: translation invariant (E-audit6)
     coded = {f: _effect(lv[f], ks[f]) for f in lv}
     blocks = {}
     for key, fs in TERMS:
@@ -84,7 +87,13 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
     n = len(y)
     rank_full = np.linalg.matrix_rank(full)
     df_res = n - rank_full
-    if np.ptp(y) == 0:  # every value the same: no variation to test
+    cells: dict = {}
+    for o, v in zip(obs, y_raw):
+        cells.setdefault(o[:3], []).append(v)
+    # the model holds every cell mean, so its residual is the variation within the cells: none when
+    # every cell is constant (decided on the values as entered, not on a rounded residual)
+    no_residual = all(no_spread(v) for v in cells.values())
+    if no_residual:
         sse = 0.0
     names = (params.get("factorNames") or {})
     label = {"r": names.get("rowFactor", "Row factor"), "a": names.get("colABCDFactor", "(AB vs CD)"),
@@ -93,7 +102,7 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
     table, ss_all = {}, []
     for key, fs in TERMS:
         reduced = np.column_stack([np.ones(len(y)), *(b for k, b in blocks.items() if k != key)])
-        ss = max(_sse(reduced, y) - sse, 0.0) if np.ptp(y) > 0 else 0.0
+        ss = max(_sse(reduced, y) - sse, 0.0) if not no_spread(y_raw) else 0.0
         # the columns the term adds beyond the others: fewer than its block when a cell is empty
         df = float(rank_full - np.linalg.matrix_rank(reduced))
         if df <= 0:  # a combination of row and data set has no values (Prism reports this status)
@@ -105,21 +114,27 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
                               "pValue": _p(float(stats.f.sf(f, df, df_res)), alpha)}
         table[key] = entry
         ss_all.append(ss)
+    if no_residual and df_res > 0:  # no error to test against: the model's status and names only (E-audit6)
+        return {"status": {"error": "VALID", "warning": []}, "ordinaryAnovaModel": {"status": "VALID", "factorNames": label}}
     total = float(((y - y.mean()) ** 2).sum())  # % of the total variation (unbalanced too: verified)
     for key, _ in TERMS:
         table[key] = {k: v for k, v in table[key].items() if k != "fTest"} | \
             {"variation": 100 * table[key]["ss"] / total if total else 0.0} | \
             ({"fTest": table[key]["fTest"]} if "fTest" in table[key] else {})
     table["residual"] = {"ss": sse, "df": float(df_res), "ms": ms_res}
-    counts = {}
-    for o in obs:
-        counts[(remap[o[0]], o[1], o[2])] = counts.get((remap[o[0]], o[1], o[2]), 0) + 1
-    balanced = len(counts) == kr * 4 and len(set(counts.values())) == 1
+    balanced = _balanced(obs, remap, kr)
     model = {"status": "VALID", "factorNames": label, "anovaTable": table}
     if (params.get("report") or {}).get("means"):
         model["means"] = _means(obs, remap, rows_used, titles, row_titles)
     model["dataSummary"] = {"rowCount": n_rows, "isBalancedDesign": balanced}
     return {"status": {"error": "VALID", "warning": []}, "ordinaryAnovaModel": model}
+
+
+def _balanced(obs, remap, kr) -> bool:
+    counts: dict = {}
+    for o in obs:
+        counts[(remap[o[0]], o[1], o[2])] = counts.get((remap[o[0]], o[1], o[2]), 0) + 1
+    return len(counts) == kr * 4 and len(set(counts.values())) == 1
 
 
 def _means(obs, remap, rows_used, titles, row_titles) -> dict:

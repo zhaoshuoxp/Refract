@@ -9,28 +9,38 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize, stats
+from scipy import optimize, special, stats
 
 from . import normality as NT
 from .cox import _level, design
+from .logistic import newton_weights, odds
 
 
 def _p(value: float, alpha: float = 0.05) -> dict:
     return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
 
 
-def _term_labels(titles, comps) -> list[str]:
+def _term_labels(titles, comps, reserved=()) -> list[str]:
     """The titles used to label the model's predictors: a title shared by two predictor columns gets
     " (2)", " (3)", ... on its later columns (the first keeps the title), so terms, coefficients and
-    the ANOVA components stay distinct (provisional: Prism's labels for duplicated titles are not
-    probed). Other titles are unchanged."""
+    the ANOVA components stay distinct. A suffixed label never takes a name that is already in use:
+    the titles of the model's predictors keep their own names, so predictors titled X, X and X (2) are
+    labelled X, X (3) and X (2) (fourth external review H03); `reserved` names (the "Intercept" of a
+    model with one) count as used by an earlier term. Other titles are unchanged."""
     labels = list(titles)
-    seen: dict[str, int] = {}
-    for c in comps:
-        i = c["variables"][0]["col"]["idx"]
-        k = seen[titles[i]] = seen.get(titles[i], 0) + 1
-        if k > 1:
-            labels[i] = f"{titles[i]} ({k})"
+    cols = [c["variables"][0]["col"]["idx"] for c in comps]
+    taken = {titles[i] for i in cols} | set(reserved)
+    first: set[str] = set(reserved)
+    for i in cols:
+        t = titles[i]
+        if t not in first:
+            first.add(t)
+            continue
+        k = 2
+        while f"{t} ({k})" in taken:
+            k += 1
+        labels[i] = f"{t} ({k})"
+        taken.add(labels[i])
     return labels
 
 
@@ -38,9 +48,12 @@ def _matrix(params, columns, titles, extra_cols=()):
     m = params["model"]
     comps = [c for c in m["modelDef"] if c.get("componentType") != "INTERCEPT"]
     intercept = any(c.get("componentType") == "INTERCEPT" for c in m["modelDef"])
-    titles = _term_labels(titles, comps)
-    xcols, names = design(columns, titles, m.get("variableInfo", []), comps)
     yi = m["dependentVariable"]["col"]["idx"]
+    used = [yi, *(c["variables"][0]["col"]["idx"] for c in comps)]
+    if not all(isinstance(i, int) and 0 <= i < len(columns) for i in used):  # (-1 must not wrap to the last column)
+        raise ValueError("a variable of this regression is not in the table: change the parameters to choose again")
+    titles = _term_labels(titles, comps, ("Intercept",) if intercept else ())
+    xcols, names = design(columns, titles, m.get("variableInfo", []), comps)
     keep = [r for r in range(len(columns[yi])) if columns[yi][r] not in (None, "")
             and all(c[r] is not None for c in xcols) and all(columns[i][r] not in (None, "") for i in extra_cols)]
     x = np.array([[c[r] for c in xcols] for r in keep], float).reshape(len(keep), len(xcols))
@@ -84,21 +97,36 @@ def _vif(x, intercept):
     return {"vif": out_vif, "r2": out_r2}
 
 
-def _least_squares(x, y, intercept: bool):
-    """Least squares of y on design x, solved stably: with an intercept (column 0) the other columns are
-    centred, and all are scaled to unit RMS, then solved by QR; the coefficients and their unscaled
-    covariance ((X'X)^-1) are transformed back. Returns (the centred-scaled design z, coefficients,
-    residuals, unscaled covariance, whether the fit is stable). Raises ValueError for collinear predictors."""
+def _standardize(x, intercept: bool):
+    """The design in a well-conditioned parametrisation: with an intercept (column 0) the other columns
+    are centred on their means, and every column is scaled to unit RMS (the intercept column stays 1).
+    Centring a column is a change of parametrisation only when the model has an intercept, so a model
+    without one is scaled only (fourth external review H08). Returns (z, t) with b = t @ gamma for the
+    coefficients gamma of z: each slope gamma_j / scale_j, the intercept gamma_0 - sum(shift_j * slope_j);
+    the fitted values z @ gamma equal x @ b, whatever constant was added to a predictor (H06)."""
     n, p = x.shape
     shift = np.zeros(p)
-    if intercept:
+    if intercept and n:
         shift[1:] = x[:, 1:].mean(axis=0)
     z = x - shift
-    scale = np.sqrt((z * z).mean(axis=0))
-    scale[scale == 0] = 1.0
+    scale = np.sqrt((z * z).mean(axis=0)) if n else np.ones(p)
+    scale[~(scale > 0)] = 1.0
     if intercept:
         scale[0] = 1.0
     z = z / scale
+    t = np.diag(1 / scale)
+    if intercept:
+        t[0, 1:] = -shift[1:] / scale[1:]
+    return z, t
+
+
+def _least_squares(x, y, intercept: bool):
+    """Least squares of y on design x, solved stably on the standardized design (_standardize) by QR;
+    the coefficients and their unscaled covariance ((X'X)^-1) are transformed back. Returns (the
+    centred-scaled design z, coefficients, residuals, unscaled covariance, whether the fit is stable).
+    Raises ValueError for collinear predictors."""
+    n, p = x.shape
+    z, t = _standardize(x, intercept)
     sv = np.linalg.svd(z, compute_uv=False)
     if sv.size < p or sv[-1] <= sv[0] * max(n, p) * np.finfo(float).eps:
         raise ValueError("multiple linear regression cannot be fitted: a predictor is constant or a combination "
@@ -107,10 +135,6 @@ def _least_squares(x, y, intercept: bool):
     gamma = np.linalg.solve(r, q.T @ y)
     res = y - z @ gamma
     rinv = np.linalg.solve(r, np.eye(p))
-    # b = T gamma: each slope gamma_j / scale_j; the intercept gamma_0 - sum(shift_j * slope_j)
-    t = np.diag(1 / scale)
-    if intercept:
-        t[0, 1:] = -shift[1:] / scale[1:]
     b = t @ gamma
     cov = t @ (rinv @ rinv.T) @ t.T
     stable = bool(sv[0] / sv[-1] < 1 / math.sqrt(np.finfo(float).eps))
@@ -211,9 +235,9 @@ def _fit_logit(x, y, fixed=None, start=None):
         for i, v in fixed.items():
             b[i] = v
     for _ in range(200):
-        pr = 1 / (1 + np.exp(-(x @ b)))
+        pr = special.expit(x @ b)
         g = x.T @ (y - pr)
-        h = (x * (pr * (1 - pr))[:, None]).T @ x
+        h = (x * newton_weights(pr)[:, None]).T @ x
         if not free:
             break
         step = np.linalg.solve(h[np.ix_(free, free)], g[free])
@@ -227,7 +251,7 @@ def _fit_logit(x, y, fixed=None, start=None):
         b = nb
         if np.abs(step).max() < 1e-13 * (1 + np.abs(b).max()):
             break
-    pr = 1 / (1 + np.exp(-(x @ b)))
+    pr = special.expit(x @ b)
     h = (x * (pr * (1 - pr))[:, None]).T @ x
     return b, _loglik(b, x, y), h
 
@@ -237,12 +261,18 @@ def separation(x, y) -> bool:
     coefficient vector b != 0 has x_i b >= 0 for every event and x_i b <= 0 for every non-event. Then
     the likelihood keeps rising along b and there is no finite maximum-likelihood fit. Decided by a
     linear programme (as in Konis's detection): maximise the summed signed margins with b in [-1, 1];
-    a positive optimum means separation. The columns are centred and scaled first."""
+    a positive optimum means separation. The columns are scaled first, and centred only when the
+    design has a constant (intercept) column: centring a column of a model without an intercept would
+    test a different model (X 1..6 against 000111 is separated by X - 3.5 but not by any multiple of
+    X: fourth external review H08)."""
     z = x.astype(float).copy()
+    spread = np.ptp(z, axis=0) > 0 if len(z) else np.zeros(z.shape[1], bool)
+    has_constant = bool(len(z)) and any(not spread[j] and z[0, j] != 0 for j in range(z.shape[1]))
     for j in range(z.shape[1]):
         c = z[:, j]
-        if np.ptp(c) > 0:
-            z[:, j] = (c - c.mean()) / c.std()
+        if spread[j]:
+            c = c - c.mean() if has_constant else c
+            z[:, j] = c / math.sqrt(float((c * c).mean()))
     s = np.where(y > 0.5, 1.0, -1.0)
     a = -(s[:, None] * z)  # -s_i x_i b <= 0
     res = optimize.linprog(a.sum(axis=0), A_ub=a, b_ub=np.zeros(len(y)), bounds=[(-1, 1)] * z.shape[1],
@@ -305,14 +335,26 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
     keys = [f"β{j}" if intercept else f"β{j + 1}" for j in range(p)]
     if separation(x, y):
         return _logistic_interrupted(keys, names, n, p, level, diag, summary)
-    b, ll, h = _fit_logit(x, y)
-    cov = np.linalg.inv(h)
+    # fitted on the standardized design (_standardize: predictors centred when there is an intercept,
+    # scaled): the coefficients and predictions do not depend on a constant added to a predictor (H06)
+    zx, tr = _standardize(x, intercept)
+    g, ll, hz = _fit_logit(zx, y)
+    b = tr @ g
+    cov = tr @ np.linalg.inv(hz) @ tr.T
     se = np.sqrt(np.diag(cov))
     p0 = y.mean()
     ll0 = float(n * (p0 * math.log(p0) + (1 - p0) * math.log(1 - p0)))
     z = stats.norm.ppf(1 - (1 - level / 100) / 2)
     profile = conf.get("ciMethod", "PROFILE_LIKELIHOOD") == "PROFILE_LIKELIHOOD"
     crit = stats.chi2.ppf(level / 100, 1)
+    # a slope is one coordinate of the standardized fit (b_j = g_j / scale_j); the intercept (at every
+    # predictor 0) is profiled in the design scaled but not centred, where it is one coordinate too
+    scale = 1 / np.diag(tr)
+    raw = np.sqrt((x * x).mean(axis=0))
+    raw[~(raw > 0)] = 1.0
+    if intercept:
+        raw[0] = 1.0
+    xs = x / raw
     cis = []
     for j in range(p):
         if not profile:
@@ -320,7 +362,9 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
             continue
 
         def gfun(v, j=j):
-            return _fit_logit(x, y, {j: v}, start=b)[1] - (ll - crit / 2)
+            if intercept and j == 0:
+                return _fit_logit(xs, y, {0: v}, start=b * raw)[1] - (ll - crit / 2)
+            return _fit_logit(zx, y, {j: v * scale[j]}, start=g)[1] - (ll - crit / 2)
 
         ends = []
         for sgn in (-1, 1):
@@ -338,9 +382,10 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
     for j, k in enumerate(keys):
         pars[k] = {"variableName": names[j], "estimate": float(b[j]), "se": se_out[j],
                    "ci": {"lower": float(cis[j][0]), "upper": float(cis[j][1]), "level": level}}
-        ors[k] = {"variableName": names[j], "estimate": math.exp(b[j]),
-                  "se": "undefined" if profile else float(math.exp(b[j]) * se[j]),
-                  "ci": {"lower": math.exp(cis[j][0]), "upper": math.exp(cis[j][1]), "level": level}}
+        orv = odds(b[j])
+        ors[k] = {"variableName": names[j], "estimate": orv,
+                  "se": "undefined" if profile or isinstance(orv, str) else float(orv * se[j]),
+                  "ci": {"lower": odds(cis[j][0]), "upper": odds(cis[j][1]), "level": level}}
         if diag.get("parSignificanceTest"):
             zz = b[j] / se[j]
             pars[k]["significanceTest"] = {"status": "VALID", "statistic": float(abs(zz)),
@@ -350,7 +395,7 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
     corr = cov / np.outer(sd, sd)
     model["covariance"] = {a: {c: float(corr[ia, ic]) for ic, c in enumerate(keys)} for ia, a in enumerate(keys)}
     if diag.get("parMulticollinearity"):
-        model["multcollinearity"] = _vif(x, intercept)
+        model["multcollinearity"] = _vif(zx, intercept)  # centring and scaling leave each R² unchanged
     out = {"equation": "", "model": model}
     if diag.get("oddsRatio", True):
         out["oddsRatios"] = ors
@@ -361,7 +406,7 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
     out["modelDiagnostics"] = {
         "nullModel": {"df": float(n - 1), "aicc": aicc(ll0, 1), "logLikelihood": -ll0, "deviance": -2 * ll0},
         "selectedModel": {"df": float(n - p), "aicc": aicc(ll, p), "logLikelihood": -ll, "deviance": -2 * ll}}
-    pr = 1 / (1 + np.exp(-(x @ b)))
+    pr = special.expit(zx @ g)
     if diag.get("roc", True):
         a, sa = roc_area_groups(pr[y == 1], pr[y == 0])
         out["rocAnalysis"] = {"status": "VALID", "area": a, "se": sa,

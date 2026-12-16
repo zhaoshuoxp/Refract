@@ -236,8 +236,9 @@ def test_linear_regression_through_every_point_and_without_x_spread():
     out = engine.compute("SIMPLE_LINEAR_REGRESSION", params, [[[3.0, 5.0]]], ["Y"], None, [1.0, 2.0])
     text = repr(out)
     assert "PERFECT_FIT" in text and "nan" not in text and "inf" not in text
-    with pytest.raises(ValueError):
-        engine.compute("SIMPLE_LINEAR_REGRESSION", params, [[[3.0, 5.0, 4.0]]], ["Y"], None, [2.0, 2.0, 2.0])
+    # no X spread: Prism's VERTICAL_LINE (E-audit6), no slope and nothing non-finite
+    flat = engine.compute("SIMPLE_LINEAR_REGRESSION", params, [[[3.0, 5.0, 4.0]]], ["Y"], None, [2.0, 2.0, 2.0])
+    assert "VERTICAL_LINE" in repr(flat) and "nan" not in repr(flat) and "inf" not in repr(flat)
 
 
 # --- two-way ANOVA ---------------------------------------------------------------------------------
@@ -446,8 +447,10 @@ def test_contingency_tables_with_impossible_counts_are_refused_with_a_message():
         contingency.contingency(chi, [[1, 2]])
     with pytest.raises(ValueError, match="zero or more"):
         contingency.contingency(chi, [[-1, 2], [3, 4]])
-    with pytest.raises(ValueError, match="whole-number"):
-        contingency.contingency({"calc": {"method": "FISHER_EXACT_TEST"}}, [[1.5, 2], [3, 4]])
+    # fractional counts: Prism 11.1's INVALID_INPUT_DATA_VALUE for every method (E-audit6, H25)
+    frac = contingency.contingency({"calc": {"method": "FISHER_EXACT_TEST"}}, [[1.5, 2], [3, 4]])
+    assert frac == {"status": {"error": "INVALID_INPUT_DATA_VALUE", "warning": []},
+                    "dataSummary": {"rowCount": 2.0, "colCount": 2.0}}
     ok = contingency.contingency(chi, [[12, 5], [6, 14]])
     assert ok["chiSquareTest"]["chiSquared"] == pytest.approx(
         stats.chi2_contingency([[12, 5], [6, 14]], correction=False)[0])

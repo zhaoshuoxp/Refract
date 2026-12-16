@@ -164,10 +164,29 @@ class Model:
         exec(compile(src, "<equation>", "exec"), ns)  # noqa: S102 - code generated from parsed tokens only
         self._f = ns["f"]
         self.source = src
+        # complex-step derivatives need an analytic equation: abs, sign, int, min, max and if() are not
+        self.analytic = not any(f in src for f in ("np.abs", "np.sign", "np.trunc", "np.minimum", "np.maximum",
+                                                   "np.where", "'"))
 
     def __call__(self, x, p):
         with np.errstate(all="ignore"):
             return self._f(np.asarray(x, float), np.asarray(p, float))
+
+    def gradient(self, x, p, k: int):
+        """d model / d p[k] at x by the complex step (exact to rounding, no cancellation: a line's
+        intercept and slope stay distinguishable with X on an offset of 1e8), or None when the
+        equation is not analytic or the step leaves the real domain."""
+        if not self.analytic:
+            return None
+        p = np.asarray(p, float).astype(complex)
+        h = 1e-30 * max(abs(p[k].real), 1.0)
+        p[k] += 1j * h
+        with np.errstate(all="ignore"):
+            v = np.asarray(self._f(np.asarray(x, float).astype(complex), p))
+        d = v.imag / h
+        if not np.all(np.isfinite(d)) or not np.all(np.isfinite(v.real)):
+            return None
+        return np.broadcast_to(d, np.shape(x)).astype(float)
 
 
 def expression(definition: str, parameters: list[str]):

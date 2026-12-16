@@ -109,10 +109,22 @@ def _logrank_parts(groups, weight: str = "logrank"):
 
 
 def _chi2(oe, v):
-    k = len(oe)
-    a, b = oe[: k - 1], v[: k - 1, : k - 1]
-    chi = float(a @ np.linalg.solve(b, a)) if k > 2 else float(a[0] ** 2 / b[0, 0])
-    return chi, k - 1
+    """The log-rank (or Gehan-Breslow-Wilcoxon) chi-square of k groups and its df, or None when the
+    curves cannot be compared. A group never at risk at an event time (every subject censored before
+    the first event, or no event among the groups at all) has no variance and contributes nothing to
+    O - E: it is left out and the df is the rank of the covariance of the others (the generalised
+    inverse, as R's survdiff), instead of solving a singular system (fourth external review H26,
+    H27). None when fewer than two groups have variance: no test (never a statistic of 0/0)."""
+    keep = np.flatnonzero(np.diag(v) > 0)
+    if len(keep) < 2:
+        return None
+    a, b = oe[keep][:-1], v[np.ix_(keep, keep)][:-1, :-1]
+    if len(a) == 1:
+        return float(a[0] ** 2 / b[0, 0]), 1
+    rank = int(np.linalg.matrix_rank(b))
+    if rank == len(a):
+        return float(a @ np.linalg.solve(b, a)), len(a)
+    return float(a @ np.linalg.pinv(b) @ a), rank  # groups at risk at disjoint event times
 
 
 def survival(params: dict, x, groups, titles: list[str]) -> dict:
@@ -133,8 +145,16 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
     live = [s for s in subj if len(s[0])]
     if len(live) < 2:  # one curve (or none): nothing to compare (verified: every single-curve analysis)
         warnings.append("NOT_ENOUGH_DATA_FOR_LOGRANK_TEST")
-    k = len(live) if len(live) >= 2 and np.trace(_logrank_parts(live)[1]) > 0 else 0
+    k = len(live) if len(live) >= 2 and _chi2(*_logrank_parts(live)[:2]) is not None else 0
     cc = {}
+    if len(live) >= 2 and not k:
+        # curves with subjects but no variance to compare (no curve but one at risk at any event time, or
+        # no event at all): no test, said so (Prism 11.1 stores chi-square 0 and P 1 for two such curves,
+        # E-audit6; Refract treats it as the pairwise tests of curves without events: H26)
+        if calc.get("logrankTest", True):
+            cc["logrankMantelCoxTest"] = {"status": "NOT_ENOUGH_DATA"}
+        if calc.get("twoGroupsGehanBreslowWilcoxonTest", True) if len(live) == 2 else calc.get("gehanBreslowWilcoxonTest", False):
+            cc["gehanBreslowWilcoxonTest"] = {"status": "NOT_ENOUGH_DATA"}
     if k >= 2 and calc.get("logrankTest", True):
         oe, v, o, ex = _logrank_parts(live)
         chi, df = _chi2(oe, v)
@@ -147,8 +167,12 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
         sc = np.arange(1, k + 1, dtype=float)
         oe, v, _, _ = _logrank_parts(live)
         num = float(sc @ oe)
-        chi = num * num / float(sc @ v @ sc)
-        cc["logrankTestForTrend"] = {"status": "VALID", "chiSquared": chi, "df": 1.0, "pValue": _p(stats.chi2.sf(chi, 1), alpha)}
+        den = float(sc @ v @ sc)
+        if den > 0:  # (v has variance in at least two groups with different scores here)
+            chi = num * num / den
+            cc["logrankTestForTrend"] = {"status": "VALID", "chiSquared": chi, "df": 1.0, "pValue": _p(stats.chi2.sf(chi, 1), alpha)}
+        else:
+            cc["logrankTestForTrend"] = {"status": "NOT_ENOUGH_DATA"}
     if cc:
         out["curveComparison"] = cc
     kms = [kaplan_meier(t, e, level) for t, e in subj]
@@ -231,19 +255,24 @@ def _pairwise(pw: dict, subj, meds, titles: list[str]) -> dict:
     alpha = float(((mc.get("statistical") or {}).get("options") or {}).get("significanceLevel", 0.05)) \
         if kind != "NO_CORRECTION" else float(((mc.get("noCorrection") or {}).get("options") or {}).get(
             "significanceLevel", 0.05))
+    # a pair of curves with no variance (no event in either group while both are at risk: H26) has no
+    # log-rank test: it is reported as such and left out of the correction's family and the count
     stat, raw = [], []
     for a, b in todo:
         oe, v, _, _ = _logrank_parts([subj[a], subj[b]])
-        chi, df = _chi2(oe, v)
-        stat.append(chi)
-        raw.append(float(stats.chi2.sf(chi, df)))
-    m = len(raw)
+        r = _chi2(oe, v)
+        stat.append(None if r is None else r[0])
+        raw.append(None if r is None else float(stats.chi2.sf(r[0], r[1])))
+    valid = [p for p in raw if p is not None]
+    m = len(valid)
     if kind == "NO_CORRECTION":
-        adj = raw
+        adj_valid = valid
     elif test == "HOLM_SIDAK":  # (BONFERRONI and SIDAK are not Prism's names here: it stores UNKNOWN)
-        adj = _holm_sidak(raw)
+        adj_valid = _holm_sidak(valid) if valid else []
     else:
         raise NotImplementedError(f"survival post tests corrected by {kind} {test}")
+    it = iter(adj_valid)
+    adj = [None if p is None else next(it) for p in raw]
     tests: dict = {}
     for (a, b), chi, p in zip(todo, stat, adj, strict=True):
         ida, idb = ({"col": {"title": titles[i], "idx": i}} for i in (a, b))
@@ -253,9 +282,13 @@ def _pairwise(pw: dict, subj, meds, titles: list[str]) -> dict:
             return {"id": {"col": {"title": titles[i], "idx": i}},
                     "value": {"median": float(med) if math.isfinite(med) else "undefined", "n": int(subj[i][1].sum())}}  # n: the group's events (Prism)
         entry = tests.setdefault(f"col{a}", {"id": ida, "value": {}})
-        entry["value"][f"col{b}"] = {"id": idb, "value": {
-            "status": "VALID", "statistic": chi, "df": 1.0, "pValueAdjusted": _p(p, alpha),
-            "sample1": sample(a), "sample2": sample(b)}}
+        if p is None:
+            value = {"status": "NOT_ENOUGH_DATA", "statistic": "undefined", "df": 1.0,
+                     "pValueAdjusted": {"value": "undefined", "level": alpha, "isSignificant": False,
+                                        "state": "P_VALUE_EQUAL"}}
+        else:
+            value = {"status": "VALID", "statistic": chi, "df": 1.0, "pValueAdjusted": _p(p, alpha)}
+        entry["value"][f"col{b}"] = {"id": idb, "value": {**value, "sample1": sample(a), "sample2": sample(b)}}
     label = "No correction" if kind == "NO_CORRECTION" else MC_LABEL.get(test, test.replace("_", " ").title())
     return {"status": "VALID", "method": label, "comparisonCount": m,
-            "significantCount": sum(1 for p in adj if p < alpha), "tests": tests}
+            "significantCount": sum(1 for p in adj_valid if p < alpha), "tests": tests}

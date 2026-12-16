@@ -26,6 +26,8 @@ import math
 import numpy as np
 from scipy import optimize, stats
 
+from .numeric import reference
+
 
 def _p(value: float, alpha: float) -> dict:
     return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
@@ -53,10 +55,16 @@ def _code(level, k):
 # --------------------------------------------------------------------- REML
 class Reml:
     """y = X b + sum_k Z_k u_k + e, u_k ~ N(0, g_k s2 I), e ~ N(0, s2 I);
-    REML profiled over s2, maximised over the ratios g_k >= 0."""
+    REML profiled over s2, maximised over the ratios g_k >= 0.
+    With an intercept column in X the response is fitted about a value of the data and the intercept
+    restored afterwards: residuals, s2 and the criterion then keep a large common baseline (1e14 +
+    small differences) out of their rounding, and REML is invariant to the shift (H13)."""
 
     def __init__(self, y: np.ndarray, x: np.ndarray, zs: list[np.ndarray]):
-        self.y, self.x, self.zs = y, x, zs
+        ones = [j for j in range(x.shape[1]) if np.all(x[:, j] == 1.0)]
+        self.icol = ones[0] if ones else None
+        self.ref = reference(y) if self.icol is not None else 0.0
+        self.y, self.x, self.zs = np.asarray(y, float) - self.ref, x, zs
         self.n, self.p = x.shape
         self.zz = [z @ z.T for z in zs]
 
@@ -147,6 +155,9 @@ class Reml:
             g[g < 1e-10] = 0.0
             g = self._polish(g)
         _, _, a, b, s2 = self._parts(g)
+        if self.icol is not None:
+            b = b.copy()
+            b[self.icol] += self.ref
         return {"g": g, "s2": s2, "beta": b, "cov": np.linalg.inv(a) * s2, "nll": self.nll(g)}
 
 
@@ -159,6 +170,7 @@ def _pairwise_cov(x: np.ndarray, minus: int) -> np.ndarray:
     """Covariance of the columns of x (rows with NaN) from all available
     pairs, centred at each column's mean of all its values."""
     q = x.shape[1]
+    x = x - reference(x)  # about a value of the data: no common baseline in the cross products
     mu = np.nanmean(x, axis=0)
     s = np.zeros((q, q))
     for i in range(q):
@@ -175,7 +187,9 @@ def _pooled_pairwise(groups: list[np.ndarray]) -> np.ndarray:
     means) summed over groups, divided by the number of pairs (verified)."""
     q = groups[0].shape[1]
     s, cnt = np.zeros((q, q)), np.zeros((q, q))
+    ref = reference(*groups)
     for x in groups:
+        x = x - ref
         mu = np.nanmean(x, axis=0)
         for i in range(q):
             for j in range(q):

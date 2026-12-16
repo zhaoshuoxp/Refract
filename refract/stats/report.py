@@ -33,6 +33,9 @@ class Style:
 
     @classmethod
     def of(cls, params: dict | None) -> Style:
+        """The output settings of an analysis's parameters (their content, or the parameters holding it)."""
+        if isinstance(params, dict) and isinstance(params.get("content"), dict):
+            params = params["content"]
         out = (params or {}).get("output", {}) or {}
         ps = out.get("pValueStyle", {}) or {}
         return cls(int(out.get("significantDigitCount", 4) or 4), ps.get("type", "P_VALUE_STYLE_GP"),
@@ -92,6 +95,48 @@ def stars(p: float, s: Style) -> str:
         if c is not None and p < c:
             return m
     return "ns"
+
+
+# a test's status saying it was not computed: whatever P value it carries is none
+NOT_COMPUTED = {"UNKNOWN", "TOO_FEW_POINTS", "NOT_ENOUGH_DATA", "INTERRUPTED", "NOT_ESTIMABLE", "UNAVAILABLE",
+                "NOT_APPLICABLE", "CORRECTION_NOT_APPLICABLE", "POSTTEST_NOT_APPLICABLE"}
+
+
+def not_computed(status) -> bool:
+    """A status of a test that was not computed (INVALID..., too few points, not estimable...). Not
+    every status other than VALID is one: Prism tests a pair of constant non-zero differences
+    (SD_ZERO) with P = 0, significant (E-audit4)."""
+    return isinstance(status, str) and (status.startswith("INVALID") or status in NOT_COMPUTED)
+
+
+def significance(block, status=None) -> bool | None:
+    """Whether a P (or q) value block is significant, as the analysis decided it (its isSignificant,
+    or a q value's isDiscovery): the one source for the report, graph stars and brackets and exports,
+    so none of them decides from the number. None: no valid P - the test's status says it was not
+    computed (an unavailable comparison), the value is not a probability, or the block carries no
+    decision."""
+    if not_computed(status):
+        return None
+    if not isinstance(block, dict):
+        return None
+    p = block.get("value")
+    if isinstance(p, bool) or not isinstance(p, int | float) or not math.isfinite(p) or not 0 <= p <= 1:
+        return None
+    flag = block.get("isSignificant", block.get("isDiscovery"))
+    return flag if isinstance(flag, bool) else None
+
+
+def summary(block, s: Style, status=None) -> str:
+    """A P value's summary (ns, *, **, ***, ****) from the analysis's decision: "ns" when it is not
+    significant whatever the number, at least one star when it is (a P equal to the threshold that the
+    analysis counts as significant), the number deciding only how many; "" without a valid P."""
+    sig = significance(block, status)
+    if sig is None:
+        return ""
+    if not sig:
+        return "ns"
+    mark = stars(block["value"], s)
+    return "*" if mark == "ns" else mark
 
 
 # -------------------------------------------------------------------- labels
@@ -325,16 +370,23 @@ def status_text(v: str) -> str:
 MAIN_P = {"pValue", "pValueAdjusted"}
 
 
-def _p_rows(key: str, v: dict, s: Style, level: int, path: str = "") -> list[Row]:
+NOT_TESTED = "Not available"  # a comparison or test without a valid P value: no summary, never significant
+
+
+def _p_rows(key: str, v: dict, s: Style, level: int, path: str = "", status=None) -> list[Row]:
     p = v.get("value")
     lv = v.get("level", 0.05)
-    out = [Row(label(key), [p_text(p, s)], level, flag="sig" if v.get("isSignificant") else "", path=path)]
+    sig = significance(v, status)
+    out = [Row(label(key), [p_text(p, s)], level, flag="sig" if sig else "", path=path)]
     if key in MAIN_P and isinstance(p, int | float):
-        out.append(Row(f"{label(key)} summary", [stars(p, s)], level, path=path + "#stars"))
-        if "isSignificant" in v:
-            out.append(Row(f"Significant (P < {lv:g})?", ["Yes" if v["isSignificant"] else "No"], level,
-                           path=path + "#sig"))
+        out.append(Row(f"{label(key)} summary", [summary(v, s, status)], level, path=path + "#stars"))
+    if key in MAIN_P and ("isSignificant" in v or isinstance(p, int | float)):
+        out.append(Row(f"Significant (alpha = {lv:g})?", [_yes_no(sig)], level, path=path + "#sig"))
     return out
+
+
+def _yes_no(sig: bool | None) -> str:
+    return NOT_TESTED if sig is None else "Yes" if sig else "No"
 
 
 def _collapse(parent: str, v: dict) -> dict:
@@ -390,7 +442,7 @@ def _rows(d: dict, s: Style, level: int = 0, path: str = "") -> list[Row]:
         else:
             name = label(k)
         if is_p(v):
-            out += _p_rows(k, v, s, level, here)
+            out += _p_rows(k, v, s, level, here, d.get("status"))
         elif is_ci(v):
             out.append(Row(ci_label(k, v), [ci_text(v, s)], level, path=here))
         elif isinstance(v, dict):
@@ -437,9 +489,8 @@ def _cells(v, s: Style, key: str = "") -> dict[str, str]:
         if is_p(x):
             out[label(k)] = p_text(x.get("value"), s)
             if k in MAIN_P:
-                out["Summary"] = stars(x.get("value"), s)
-                if "isSignificant" in x:
-                    out["Significant?"] = "Yes" if x["isSignificant"] else "No"
+                out["Summary"] = summary(x, s, v.get("status"))
+                out["Significant?"] = _yes_no(significance(x, v.get("status")))
         elif is_ci(x):
             out[ci_label(k, x)] = ci_text(x, s)
         elif isinstance(x, dict):

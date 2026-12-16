@@ -20,29 +20,33 @@ def _p(value: float, alpha: float = 0.05) -> dict:
 
 
 def partial_loglik(beta, t, d, x, grad: bool = False, breslow: bool = False):
-    """Efron partial log-likelihood (and gradient, Hessian)."""
+    """Efron partial log-likelihood (and gradient, Hessian). The weights exp(x b) of each risk set are
+    taken relative to the largest one in it (log-sum-exp), so a covariate far from 0 (an offset of 2000:
+    fourth external review H07) cannot overflow them; the ratios, and so the likelihood, are unchanged."""
     eta = x @ beta
-    w = np.exp(eta)
     ll = 0.0
     p = x.shape[1]
     g = np.zeros(p)
     h = np.zeros((p, p))
     for tt in np.unique(t[d == 1]):
-        ev = (t == tt) & (d == 1)
         risk = t >= tt
+        ev = (t[risk] == tt) & (d[risk] == 1)
+        xr, er = x[risk], eta[risk]
+        top = float(er.max())
+        w = np.exp(er - top)
         m = int(ev.sum())
-        s0r, s1r = w[risk].sum(), (w[risk, None] * x[risk]).sum(axis=0)
-        s2r = (x[risk].T * w[risk]) @ x[risk]
-        s0e, s1e = w[ev].sum(), (w[ev, None] * x[ev]).sum(axis=0)
-        s2e = (x[ev].T * w[ev]) @ x[ev]
-        ll += float(eta[ev].sum())
-        g += x[ev].sum(axis=0)
+        s0r, s1r = w.sum(), (w[:, None] * xr).sum(axis=0)
+        s2r = (xr.T * w) @ xr
+        s0e, s1e = w[ev].sum(), (w[ev, None] * xr[ev]).sum(axis=0)
+        s2e = (xr[ev].T * w[ev]) @ xr[ev]
+        ll += float(er[ev].sum())
+        g += xr[ev].sum(axis=0)
         for k in range(m):
             f = 0.0 if breslow else k / m  # Efron's share of the tied events (Breslow: none)
             s0 = s0r - f * s0e
             s1 = s1r - f * s1e
             s2 = s2r - f * s2e
-            ll -= math.log(s0)
+            ll -= math.log(s0) + top
             mu = s1 / s0
             g -= mu
             h -= s2 / s0 - np.outer(mu, mu)
@@ -57,10 +61,15 @@ def fit(t, d, x, fixed: dict | None = None, start=None, breslow: bool = False):
         for i, v in fixed.items():
             b[i] = v
     ll, g, h = partial_loglik(b, t, d, x, True, breslow)
-    for _ in range(100):
+    for it in range(100):
         if not free:
             break
-        step = np.linalg.solve(-h[np.ix_(free, free)], g[free])
+        try:
+            step = np.linalg.solve(-h[np.ix_(free, free)], g[free])
+        except np.linalg.LinAlgError:
+            if not it:  # singular at the start: a constant or duplicated covariate
+                raise
+            break  # the information vanished on the way: a coefficient running off to infinity
         nb = b.copy()
         nb[free] += step
         nll = partial_loglik(nb, t, d, x, breslow=breslow)
@@ -142,6 +151,10 @@ def cox_from_params(params: dict, columns, titles) -> dict:
     level = conf.get("confidenceLevel", 95.0)
     alpha = diag.get("alpha", 0.05)
     ti, di = m["timeVariable"]["col"]["idx"], m["dependentVariable"]["col"]["idx"]
+    if not all(isinstance(i, int) and 0 <= i < len(columns) for i in (ti, di)):
+        # no time (or outcome) variable: Prism stores the reference as idx -1 when the time column is
+        # empty, and reports INVALID_DATA (Prism 11.1, E-audit6); -1 must not wrap to the last column
+        return {"status": {"error": "INVALID_DATA", "warning": []}}
     one = m.get("outcome1", {}).get("value", "1")
     xcols, names = design(columns, titles, m.get("variableInfo", []), m["modelDef"])
     n_total = len(columns[ti])
@@ -149,9 +162,14 @@ def cox_from_params(params: dict, columns, titles) -> dict:
             and all(c[r] is not None for c in xcols)]
     coded = _coded_rows(columns[di], m.get("outcome0", {}).get("value", ""), one)
     keep = [r for r in keep if r in coded]
+    if not keep:  # no row with a time, an outcome and every covariate (Prism 11.1, E-audit6: every time blank)
+        return {"status": {"error": "INVALID_DATA", "warning": []}}
     t = np.array([float(columns[ti][r]) for r in keep])
     d = np.array([1 if _level(columns[di][r]) == _level(one) else 0 for r in keep])
-    x = np.array([[c[r] for c in xcols] for r in keep], float)
+    x_raw = np.array([[c[r] for c in xcols] for r in keep], float).reshape(len(keep), len(xcols))
+    # the partial likelihood compares subjects within risk sets, so a constant added to a covariate
+    # cancels: fitted on covariates centred on their means (the same coefficients, no overflow; H07)
+    x = x_raw - x_raw.mean(axis=0)
     p = x.shape[1]
     ties = m.get("tiesMethod", "EFRON")
     if ties not in ("EFRON", "BRESLOW"):
@@ -161,16 +179,20 @@ def cox_from_params(params: dict, columns, titles) -> dict:
         raise ValueError("Cox regression needs at least one covariate")
     if not d.sum():
         raise ValueError("Cox regression needs at least one event")
+    singular = ("Cox regression cannot be fitted: a covariate is constant, duplicates another, "
+                "or has no events at one of its levels")
     try:
         b, ll, h = fit(t, d, x, breslow=br)
-        cov = np.linalg.inv(-h)
     except np.linalg.LinAlgError:
-        raise ValueError("Cox regression cannot be fitted: a covariate is constant, duplicates another, "
-                         "or has no events at one of its levels") from None
+        raise ValueError(singular) from None
     spread = x.std(axis=0)
     if np.any(np.abs(b) * np.where(spread > 0, spread, 1.0) > 25):  # a hazard ratio beyond e^25 per SD
         raise ValueError("Cox regression has no finite estimate: a covariate (or one of its levels) separates the "
                          "subjects with events from the others, so its coefficient runs off to infinity")
+    try:
+        cov = np.linalg.inv(-h)
+    except np.linalg.LinAlgError:
+        raise ValueError(singular) from None
     se = np.sqrt(np.diag(cov))
     ll0 = partial_loglik(np.zeros(p), t, d, x, breslow=br)
     z = stats.norm.ppf(1 - (1 - level / 100) / 2)
@@ -224,10 +246,10 @@ def cox_from_params(params: dict, columns, titles) -> dict:
         # R2 of each regressor on the others, without intercept (uncentred; verified), VIF = 1 / (1 - R2)
         r2 = {}
         for j, k in enumerate(keys):
-            others = np.delete(x, j, axis=1)
-            coef, *_ = np.linalg.lstsq(others, x[:, j], rcond=None)
-            res = x[:, j] - others @ coef
-            r2[k] = float(1 - (res @ res) / (x[:, j] @ x[:, j]))
+            others = np.delete(x_raw, j, axis=1)
+            coef, *_ = np.linalg.lstsq(others, x_raw[:, j], rcond=None)
+            res = x_raw[:, j] - others @ coef
+            r2[k] = float(1 - (res @ res) / (x_raw[:, j] @ x_raw[:, j]))
         model["multcollinearity"] = {"vif": {k: 1 / (1 - v) for k, v in r2.items()}, "r2": r2}
     out_model: dict = {"equation": "", "model": model, "tiesMethod": ties}
     if diag.get("hazardRatio", True):

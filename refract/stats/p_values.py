@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from .multiple_t import correct
+from .multiple_t import correct, decisions
 
 
 def _p(v: float, level: float, significant: bool, rank: int) -> dict:
@@ -29,24 +29,24 @@ def stack(params: dict, columns: list) -> dict:
     order = sorted(range(len(ps)), key=lambda i: ps[i])
     rank = {i: k for k, i in enumerate(order)}
     summary = {"pValueCount": len(ps), "correctionMethod": cor["name"]}
-    out_rows, flags, second = {}, [], []
+    out_rows, second = {}, []
+    # one decision per P value: the raw P's flag, the adjusted P's or q value's flag, the count and the
+    # result tables all follow it (H24; multiple_t.decisions)
+    flags = decisions(cor, ps)
     for i, (r, p) in enumerate(rows):
-        sig = isinstance(thr, float) and p <= thr
+        sig = flags[i]
         if cor["fdr"]:
             q = cor["q"][i]
-            extra = {"qValue": {"value": float(q), "level": cor["alpha"], "isDiscovery": bool(q <= cor["alpha"])}}
+            extra = {"qValue": {"value": float(q), "level": cor["alpha"], "isDiscovery": sig}}
             second.append(float(q))
-            flags.append(q <= cor["alpha"])
         elif "adjusted" in cor:
             a = cor["adjusted"][i]
-            extra = {"pValueAdjusted": {"value": float(a), "level": cor["alpha"], "isSignificant": bool(a < cor["alpha"]),
+            extra = {"pValueAdjusted": {"value": float(a), "level": cor["alpha"], "isSignificant": sig,
                                         "state": "P_VALUE_EQUAL"}}
             second.append(float(a))
-            flags.append(a < cor["alpha"])
         else:
             extra = {}
             second.append(None)
-            flags.append(p <= cor["alpha"])
         out_rows[f"row{r}"] = {"id": {"row": {"idx": r}}, "value": {"pValue": _p(p, thr if isinstance(thr, float)
                                                                                    else cor["alpha"], sig, rank[i]),
                                                                      **extra}}

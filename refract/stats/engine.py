@@ -41,6 +41,7 @@ from . import survival as SV
 from . import two_way as TW
 from . import xy_basic as XB
 from .descriptive import describe
+from .numeric import Summary
 from .two_sample import DESIGNS, two_sample
 
 IMPLEMENTED = {"COLUMN_STATISTICS", "T_TESTS_AND_NONPARAMETRIC", "ONE_WAY_ANOVA", "TWO_WAY_ANOVA",
@@ -94,9 +95,13 @@ def _first_p(d) -> dict | None:
 
 
 def _significant(t: dict) -> bool:
+    """A comparison counted as significant: its deciding P value's own decision (report.significance:
+    never one without a valid P value, e.g. an unavailable comparison)."""
+    from .report import significance
+
     for k in ("pValueAdjusted", "pValue", "pValueMultiplicityAdjusted", "pValueIndividual"):  # the last: no correction
         if isinstance(t.get(k), dict) and "isSignificant" in t[k]:
-            return bool(t[k]["isSignificant"])
+            return bool(significance(t[k], t.get("status")))
     return bool(t.get("isSignificant", False))
 
 
@@ -191,6 +196,8 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
         alpha = mcp.get("noCorrection", {}).get("options", {}).get("significanceLevel", alpha)
     rm = params.get("repeatedMeasures", {})
     mixed = False
+    # groups entered as mean, SD and N: the ANOVA from those sufficient statistics (numeric.Summary, H09)
+    summary = bool(columns) and all(isinstance(c, Summary) for c in columns)
     if kind == "rm":
         x = OW.complete_rows(columns)
         if len(x) < max(len(c) for c in columns):  # missing values: Prism fits a mixed model (REML)
@@ -201,8 +208,8 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
             ow_fit = model["repeatedMeasuresRemlAnovaModel"].pop("_fit", None)
         else:
             model = OW.repeated_measures(columns, assume_sphericity=rm.get("assumeSphericity", False))
-    else:
-        model = fn(columns)  # the ANOVA itself is reported at 0.05 whatever the post-test alpha
+    else:  # the ANOVA itself is reported at 0.05 whatever the post-test alpha
+        model = (OW.SUMMARY[design] if summary else fn)(columns)
     key = next(iter(model))
     body = model[key]
     pt_warn: list[str] = []
@@ -221,6 +228,9 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
         elif kind == "rm" and rm.get("assumeSphericity", False):
             resid = body.get("anovaTable", {}).get("residual", {"ms": None, "df": None})
             pooled = {"ms_error": resid["ms"], "df_error": resid["df"]}
+        elif summary and kind == "ordinary":  # the residual mean square of the entered SDs
+            resid = body["anovaTable"]["residual"]
+            pooled = {"ms_error": resid["ms"], "df_error": resid["df"]}
         chosen = [(int(p[0]["col"]["idx"]), int(p[1]["col"]["idx"])) for p in pd_.get("selectedPairIDList") or []
                   if isinstance(p, list) and len(p) == 2]
         mc = MC.compare(columns, method, pair_design, kind, mc_type, alpha=alpha, control=control, titles=titles,
@@ -233,14 +243,19 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
         for (i, j), t in tests.items():
             t["sample1"] = {"id": _col_id(i, titles), "value": t.get("sample1", {}).get("value", {})}
             t["sample2"] = {"id": _col_id(j, titles), "value": t.get("sample2", {}).get("value", {})}
+            if summary:  # the stand-in values are centred: each sample's mean is the entered one
+                for side, c in (("sample1", i), ("sample2", j)):
+                    if "mean" in t[side]["value"]:
+                        t[side]["value"]["mean"] = columns[c].entered_mean
             nested.setdefault(f"col{i}", {"id": _col_id(i, titles), "value": {}})["value"][f"col{j}"] = {
                 "id": _col_id(j, titles), "value": t}
         mc["tests"] = nested
         body["multipleComparisons"] = mc
         if pair_design == "ALL_VS_ALL" and mc_type != "FDR":  # none with an untestable pair (verified, E-audit4)
             # a pair without a statistic: too few subjects, or every paired difference 0 (E-audit5)
-            untestable = any(t.get("status") == "TOO_FEW_POINTS" or (t.get("status") == "SD_ZERO" and "statistic" not in t)
-                             for t in tests.values())
+            # (or no pair tested at all: a Welch family with a constant group, E-audit6)
+            untestable = any(t.get("status") in ("TOO_FEW_POINTS", "INVALID") or
+                             (t.get("status") == "SD_ZERO" and "statistic" not in t) for t in tests.values())
             body["compactLetterDisplay"] = {"status": "INVALID"} if untestable else _letters(columns, tests, titles)
         pt_warn += [{"CORRECTION_NOT_APPLICABLE": "POSTTEST_NOT_APPLICABLE",
                      "INVALID_INDIVIDUAL_TTEST": "POSTTEST_INVALID_INDIVIDUAL_TTEST"}.get(mc["status"], "")]
@@ -284,6 +299,8 @@ def two_way(params: dict[str, Any], columns: list[list[list[float | None]]], tit
     nr = max((len(sc) for col in columns for sc in col), default=0)
     rows = [r for r in range(nr) if any(r < len(sc) and _is_value(sc[r]) for col in columns for sc in col)]
     cols = [c for c, col in enumerate(columns) if any(_is_value(v) for sc in col for v in sc)]
+    if not rows or not cols:  # no value at all (before: max() of an empty sequence)
+        raise ValueError("two-way ANOVA needs at least two rows and two data sets with values; the table has none")
     if len(rows) == nr and len(cols) == len(columns):
         return _two_way(params, columns, titles, row_titles)
     params = copy.deepcopy(params)
@@ -372,7 +389,9 @@ def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], ti
     warnings: list[str] = list(mixed_warn or [])
     pt = params.get("postTests", {})
     pw = pt.get("pairwiseTests", {})
-    if pt.get("type") == "PAIRWISE_TESTS" and pw.get("meansDesignType", "NO_TESTS") != "NO_TESTS":
+    if (pt.get("type") == "PAIRWISE_TESTS" and pw.get("meansDesignType", "NO_TESTS") != "NO_TESTS"
+            and ("anovaTable" in body or "fixedEffects" in body)):
+        # an ordinary model without residual variance has no ANOVA table and no post tests (E-audit6)
         mcp = pw.get("multipleComparisons", {})
         mc_type = mcp.get("type", "STATISTICAL")
         alpha = mcp.get("statistical", {}).get("options", {}).get("significanceLevel", 0.05)
@@ -414,6 +433,7 @@ def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], ti
                             params.get("options", {}).get("includeInteractionTerm", True),
                             rm_pooled=design != "ORDINARY_ANOVA" and sph, mixed_fit=mixed_fit)
             blk = mc.pop("tests")
+            warnings += [w for w in mc.pop("_warnings", []) if w not in warnings]
             items, tests = blk["items"], blk["pairs"]
             if pw.get("options", {}).get("swapDirection", False):
                 tests = {(j, i): _swap(t) for (i, j), t in tests.items()}
@@ -646,13 +666,17 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
                               "value": NL.fit_dataset(params, x_values or [], columns[i], i, data_format=fmt)}
                   for i in kept}
         out = {"status": {"error": "VALID", "warning": []}, "models": models}
+        if NLG._has_unstable(models):  # as the global fits: the warning whenever a parameter is UNSTABLE
+            out["status"]["warning"].append("UNSTABLE_PARAMETERS")
         _nl_stored_form(out)
         outl = {k: m["value"].pop("_outliers") for k, m in models.items() if "_outliers" in m["value"]}
-        fits = [m["value"] for m in models.values()]
-        if all(isinstance(f.get("parameters", {}).get(p, {}).get("estimate"), float) for f in fits
-               for p in eq.get("parameters", [])):
-            out["_tables"] = {"Curve": NL.curve_table(params, x_values or [], [columns[i] for i in kept],
-                                                      [titles[i] for i in kept], fits, data_format=fmt)}
+        # the curve of each fitted data set (a NOT_ENOUGH_DATA model lists initial values, not a fit)
+        drawn = [i for i in kept if models[f"col{i}"]["value"].get("status") != "NOT_ENOUGH_DATA"]
+        fits = [models[f"col{i}"]["value"] for i in drawn]
+        if drawn and all(isinstance(f.get("parameters", {}).get(p, {}).get("estimate"), float) for f in fits
+                         for p in eq.get("parameters", [])):
+            out["_tables"] = {"Curve": NL.curve_table(params, x_values or [], [columns[i] for i in drawn],
+                                                      [titles[i] for i in drawn], fits, data_format=fmt)}
         if outl:  # ROUT elimination: Prism's top-level outliers entry per data set
             out["outliers"] = {k: {"id": {"col": dict(models[k]["id"]["col"])}, "value": v} for k, v in outl.items()}
         return out
@@ -691,10 +715,15 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
         opt = params.get("options", {}) or {}
         calc = params.get("calc", {}) or {}
         samples = {}
+        warn: list = []
         for i, col in enumerate(columns):
             vals = [v for v in col if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
             if any(isinstance(v, str) for v in col) or not vals:  # a categorical variable: not described
                 continue
+            if min(vals) <= 0 and not warn:
+                # Prism warns whenever a described value is not positive, whatever is asked for (9 of 9
+                # Prism-saved analyses in the corpus, E-audit6 probe mv_desc_one_zero)
+                warn.append("NON_POSITIVE_VALUES")
             d = describe(vals, opt.get("confidenceLevel", 95.0), opt.get("percentileLevel", 90.0))
             if not calc.get("geometricMean"):
                 for k in ("geometricMean", "geometricMeanCI", "geometricSD"):
@@ -706,7 +735,7 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
             if isinstance(q1, float) and isinstance(q3, float):  # Prism: Tukey's fences
                 d["iqr"] = {"iqr": q3 - q1, "q1MinusIQR": q1 - 1.5 * (q3 - q1), "q3PlusIQR": q3 + 1.5 * (q3 - q1)}
             samples[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}}, "value": d}
-        return {"status": {"error": "VALID", "warning": []}, "samples": samples}
+        return {"status": {"error": "VALID", "warning": warn}, "samples": samples}
     if analysis_class == "THREE_WAY_ANOVA":  # columns: per data set its replicate subcolumns
         from .three_way import three_way
 

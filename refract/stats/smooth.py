@@ -31,6 +31,18 @@ def _smooth(y: np.ndarray, k: int, order: int) -> np.ndarray:
     return savgol_filter(y, w, min(order, w - 1), mode="nearest")
 
 
+def _merge_equal_x(xs: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The points sorted by X, the ones sharing an X replaced by one point at that X with the mean of
+    their Y values. Prism smooths, differentiates and integrates a curve this way (Prism 11.1, E-audit6:
+    X = 1, 2, 2, 3 with Y = 1, 2, 40, 5 gives the derivative 20 and -16 at 1.5 and 2.5, the smoothed
+    curve one point per X; X = 1, 3, 2, 4 is differentiated in X order), so two points at one X never
+    divide by a zero step (fourth external review H31)."""
+    keys, inv = np.unique(xs, return_inverse=True)
+    if len(keys) == len(xs) and np.all(np.diff(xs) > 0):
+        return xs, ys
+    return keys, np.bincount(inv, weights=ys, minlength=len(keys)) / np.bincount(inv, minlength=len(keys))
+
+
 def smooth_curve(params: dict, x: list, columns: list, titles: list[str]) -> dict:
     calc = params.get("calc", {})
     kind = calc.get("type", "CURVE")
@@ -44,13 +56,14 @@ def smooth_curve(params: dict, x: list, columns: list, titles: list[str]) -> dic
         xs = np.array([p[0] for p in pts])
         ys = np.array([p[1] for p in pts])
         if smooth and len(xs) > 2 and not np.allclose(np.diff(xs), np.diff(xs)[0]) and "NON_EQUAL_SPACING" not in warn:
-            warn.append("NON_EQUAL_SPACING")
+            warn.append("NON_EQUAL_SPACING")  # (the spacing as entered: Prism warns for X = 1, 2, 2, 3)
+        xs, ys = _merge_equal_x(xs, ys)
         if kind == "CURVE":
             vx, vy = xs, _smooth(ys, k, order)
         elif kind in ("FIRST_DERIVATIVE", "SECOND_DERIVATIVE"):
             vx, vy = xs, ys
             for _ in range(1 if kind == "FIRST_DERIVATIVE" else 2):
-                vy = np.diff(vy) / np.diff(vx)
+                vy = np.diff(vy) / np.diff(vx)  # (distinct increasing X: midpoints stay distinct)
                 vx = (vx[1:] + vx[:-1]) / 2
             if smooth:
                 vy = _smooth(vy, k, order)

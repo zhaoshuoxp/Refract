@@ -23,6 +23,10 @@ ROOTS = [
     os.path.expanduser("~/Documents"),
     "/Applications/Prism 11.app/Contents/SharedSupport",
 ]
+# REFRACT_LOCAL_DATA_ROOTS overrides where Prism documents are looked for (os.pathsep-separated);
+# an empty value means none, which is how a machine without local data (public CI) is simulated.
+if "REFRACT_LOCAL_DATA_ROOTS" in os.environ:
+    ROOTS = [r for r in os.environ["REFRACT_LOCAL_DATA_ROOTS"].split(os.pathsep) if r]
 
 
 def _find(patterns):

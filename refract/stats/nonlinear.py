@@ -16,6 +16,7 @@ import numpy as np
 from scipy import optimize, stats
 
 from .equation import Model, expression
+from .numeric import stored
 
 
 # ------------------------------------------------------------------ helpers
@@ -26,7 +27,39 @@ def inv_jtj(j: np.ndarray) -> np.ndarray:
     d = np.linalg.norm(j, axis=0)
     d = np.where(d > 0, d, 1.0)
     js = j / d
-    return np.linalg.pinv(js.T @ js) / np.outer(d, d)
+    # from the singular values of J itself, not of J'J: forming J'J squares the condition number, and
+    # nearly collinear columns (a line's intercept and slope with X on an offset of 1e8) then lose every
+    # digit (slope variance 3e-18 for the exact 1/Sxx = 0.0238, fourth external review)
+    _, s, vt = np.linalg.svd(js, full_matrices=False)
+    keep = s > np.finfo(float).eps * max(js.shape) * (s[0] if len(s) else 0.0)
+    inv = (vt[keep].T / s[keep] ** 2) @ vt[keep]
+    return inv / np.outer(d, d)
+
+
+def null_directions(j: np.ndarray) -> np.ndarray:
+    """The directions in parameter space along which the fit does not change at all (J v = 0), as
+    columns (k x m; m = 0 for a fit whose parameters are all determined). They exist when the data
+    cannot separate the parameters: a line through points that share one X, a 4PL through three
+    distinct X values (rows of J at the same X are equal, so its rank is at most the number of
+    distinct X). Same scaling and cutoff as inv_jtj."""
+    d = np.linalg.norm(j, axis=0)
+    d = np.where(d > 0, d, 1.0)
+    js = j / d
+    _, s, vt = np.linalg.svd(js, full_matrices=True)
+    s = np.concatenate([s, np.zeros(vt.shape[0] - len(s))])
+    null = s <= np.finfo(float).eps * max(js.shape) * (s[0] if len(s) else 0.0)
+    v = vt[null].T / d[:, None]  # back to the parameters' own units
+    return v / np.maximum(np.linalg.norm(v, axis=0), 1e-300)
+
+
+def undetermined(null: np.ndarray, grad: np.ndarray) -> bool:
+    """Whether a quantity with this gradient (in the free parameters) changes along a null direction:
+    it then has no unique value from the data (not estimable)."""
+    if not null.shape[1]:
+        return False
+    g = np.asarray(grad, float)
+    scale = float(np.linalg.norm(g))
+    return scale > 0 and float(np.abs(g @ null).max()) > 1e-6 * scale
 
 
 def x_limits(params: dict) -> tuple:
@@ -39,6 +72,9 @@ def x_limits(params: dict) -> tuple:
 def _points(x, subs, rng=None, individual=True, ids=None):
     """ids: a list that receives (row, subcolumn) of every point (individual)."""
     xs, ys, skipped = [], [], 0
+    # a subcolumn's length is up to its last value: blank cells below it are not skipped values
+    # (Prism, E-audit6 probe nl_too_few: [2, blank, blank] counts 1 X and 0 skipped)
+    ends = [max((r + 1 for r, v in enumerate(s) if v is not None), default=0) for s in subs]
     for r, xv in enumerate(x):
         if xv is None or not math.isfinite(xv):
             continue
@@ -46,7 +82,7 @@ def _points(x, subs, rng=None, individual=True, ids=None):
             continue
         vals = [s[r] for s in subs if r < len(s)]
         good = [v for v in vals if v is not None and math.isfinite(v)]
-        skipped += len([v for v in vals if v is None]) if individual else 0
+        skipped += sum(1 for s, e in zip(subs, ends, strict=True) if r < e and s[r] is None) if individual else 0
         if not good:
             continue
         if individual:
@@ -87,8 +123,12 @@ def _rule_value(rule: str, value: float, xs: np.ndarray, ys: np.ndarray) -> floa
         op, r = r[0], r[1:]
     names = list(env)
     f = expression(r, names)
-    v = float(f(np.array([env[k] for k in names])))
-    return value * v if op == "*" else value / v if op == "/" else v
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        v = float(f(np.array([env[k] for k in names])))
+    out = value * v if op == "*" else value / v if op == "/" else v
+    # a rule that has no value for these data (a slope rule over X values that are all equal: a
+    # division by XMAX - XMIN = 0) falls back to the rule's plain value
+    return out if math.isfinite(out) else (value if math.isfinite(value) else 1.0)
 
 
 def _initial(params: dict, eq: dict, names: list[str], ds_idx: int, xs, ys) -> list[float]:
@@ -164,17 +204,66 @@ class Fit:
             return q, float(r @ r)
         sol = optimize.least_squares(res, start, method="trf" if bounded else "lm", bounds=(lo, hi) if bounded else (-np.inf, np.inf),
                                      x_scale="jac", ftol=tol, xtol=tol, gtol=tol, max_nfev=20000)
+        sub = sol.x
+        if not bounded:
+            def jac(sub):
+                q = q0.copy()
+                q[idx] = sub
+                if hold:
+                    for k, v in hold.items():
+                        q[k] = v
+                return self.jacobian(q)[:, idx]
+            sub = self._polish(res, jac, sub)
         q = q0.copy()
-        q[idx] = sol.x
+        q[idx] = sub
         if hold:
             for k, v in hold.items():
                 q[k] = v
         r = self.resid(q)
         return q, float(r @ r)
 
+    @staticmethod
+    def _polish(res, jac, sub: np.ndarray) -> np.ndarray:
+        """Gauss-Newton steps from the optimiser's answer, each solved by least squares on J itself
+        (SVD). When parameters are nearly collinear (a line's intercept and slope with X on an offset
+        of 1e8) the optimiser's relative-reduction tests stop short of the minimum, and the fit then
+        drifts with the offset (fourth external review). There the SS no longer resolves the remaining
+        error (its rounding is eps times the equation's terms), so steps are taken while they contract
+        (each scaled step at most half the previous one); the result is kept only when its SS is not
+        worse than the optimiser's beyond that rounding."""
+        r0 = res(sub)
+        ss0 = float(r0 @ r0)
+        if not math.isfinite(ss0) or ss0 == 0:
+            return sub
+        cur, r, prev = sub.copy(), r0, math.inf
+        for _ in range(20):
+            j = jac(cur)
+            d = np.linalg.norm(j, axis=0)
+            d = np.where(d > 0, d, 1.0)
+            scaled = np.linalg.lstsq(j / d, -r, rcond=None)[0]
+            size = float(np.linalg.norm(scaled))
+            if not math.isfinite(size) or size > prev / 2:
+                break
+            cur = cur + scaled / d
+            r = res(cur)
+            prev = size
+            if size == 0:
+                break
+        ss = float(r @ r)
+        if math.isfinite(ss) and ss <= ss0 * (1 + 1e-9):
+            return cur
+        return sub
+
     def jacobian(self, q) -> np.ndarray:
+        """d residuals / d free parameters: exact complex-step derivatives of an analytic equation,
+        central differences otherwise (or where the complex step fails)."""
         j = np.empty((len(self.xs), len(q)))
+        p = self.full(q)
         for k in range(len(q)):
+            g = self.model.gradient(self.xs, p, self.free[k]) if hasattr(self.model, "gradient") else None
+            if g is not None:
+                j[:, k] = g
+                continue
             h = 1e-7 * max(abs(q[k]), 1e-8)
             a, b = q.copy(), q.copy()
             a[k] += h
@@ -339,15 +428,37 @@ def _profile_ci(fit: Fit, q: np.ndarray, ss: float, df: int, se: np.ndarray, lev
     return out
 
 
-def _perfect(fit: Fit, q, eq: dict, names: list[str], cov_u, n: int, skipped: int, df: int) -> dict:
+def _perfect(fit: Fit, q, eq: dict, names: list[str], cov_u, n: int, skipped: int, df: int, null=None) -> dict:
     """A fit with no scatter at all: Prism's PERFECT_FIT - estimates without SE or interval, the
-    parameters' correlation from the fit's shape alone, no AICc (verified, E-stats8b)."""
-    sd = np.sqrt(np.diag(cov_u))
-    corr = cov_u / np.outer(sd, sd)
+    parameters' correlation from the fit's shape alone, no AICc (verified, E-stats8b). null: the
+    undetermined directions (null_directions); a parameter that moves along one is UNSTABLE."""
+    k = len(fit.free)
+    null = np.zeros((k, 0)) if null is None else null
+    unstable = {kk for kk in range(k) if undetermined(null, np.eye(k)[kk])}
+    sd = np.sqrt(np.abs(np.diag(cov_u)))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        corr = cov_u / np.outer(sd, sd)
     free = [names[i] for i in fit.free]
+    pars = {names[i]: {"status": "UNSTABLE" if kk in unstable else "REGULAR", "estimate": float(q[kk])}
+            for kk, i in enumerate(fit.free)}
+    full = fit.full(q)
+    for tr in eq.get("transforms", []):  # derived parameters (EC50, Span): their estimates too (E-audit6)
+        g = expression(tr["definition"], names)
+        with np.errstate(all="ignore"):
+            est = stored(g(full))
+            grad = np.zeros(k)
+            for kk, i in enumerate(fit.free):
+                h = 1e-7 * max(abs(full[i]), 1e-8)
+                a, b = full.copy(), full.copy()
+                a[i] += h
+                b[i] -= h
+                grad[kk] = (float(g(a)) - float(g(b))) / (2 * h)
+        pars[tr["name"]] = {"status": "UNSTABLE" if np.all(np.isfinite(grad)) and undetermined(null, grad) else "REGULAR",
+                            "estimate": est}
     return {"status": "PERFECT_FIT", "modelDescription": eq.get("name", ""),
-            "parameters": {names[i]: {"status": "REGULAR", "estimate": float(q[k])} for k, i in enumerate(fit.free)},
-            "covariance": {a: {b: float(corr[ia, ib]) for ib, b in enumerate(free)} for ia, a in enumerate(free)},
+            "parameters": pars,
+            "covariance": {a: {b: 1.0 if ia == ib else "undefined" if ia in unstable or ib in unstable
+                               else stored(corr[ia, ib]) for ib, b in enumerate(free)} for ia, a in enumerate(free)},
             "goodnessOfFit": {"df": float(df), "r2": 1.0, "adjR2": 1.0, "ss": 0.0, "aicc": "undefined"},
             "dataSummary": {"xValuesAnalyzed": float(n + skipped), "yValuesAnalyzed": float(n),
                             "yValuesSkipped": float(skipped)}}
@@ -369,6 +480,17 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
     level = level or conf.get("confidenceLevel", 95.0)
     cons = params.get("model", {}).get("constraints") or {}
     fit = Fit(model, names, xs, ys, _initial(params, eq, names, ds_idx, xs, ys), cons)
+    if len(ys) < len(fit.free):
+        # fewer points than parameters to fit: Prism's NOT_ENOUGH_DATA, listing the parameters at their
+        # initial values (nothing is fitted) and the derived ones undefined (verified, Prism 11.1,
+        # E-audit6 probe nl_too_few: a line through one point, a 4PL through three)
+        pars = {nm: {"status": "REGULAR", "estimate": float(fit.p0[i])} for i, nm in enumerate(names)}
+        for tr in eq.get("transforms", []):
+            pars[tr["name"]] = {"status": "REGULAR", "estimate": "undefined"}
+        return {"status": "NOT_ENOUGH_DATA", "modelDescription": eq.get("name", ""), "parameters": pars,
+                "iterationCount": 0.0,
+                "dataSummary": {"xValuesAnalyzed": float(len(ys) + skipped), "yValuesAnalyzed": float(len(ys)),
+                                "yValuesSkipped": float(skipped)}}
     q, ss = fit.solve()
     # refine from the optimum (LM restarts converge more tightly), then polish
     # with Gauss-Newton steps while they lower SS and stay inside the bounds
@@ -392,14 +514,22 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
     df = n - k
     j = fit.jacobian(q)
     cov_u = inv_jtj(j)
+    null = null_directions(j)
+    # parameters the data cannot determine (they move along a direction that leaves the curve as it
+    # is): UNSTABLE, without SE or interval, as Prism marks them; the others keep the SE of the
+    # generalised inverse, which is exact for a quantity the data determine (E-audit6, nl_equal_x)
+    unstable = {kk for kk in range(k) if undetermined(null, np.eye(k)[kk])}
     sst0 = float(((ys - ys.mean()) ** 2).sum())
     if not fit.fixed and ss <= 1e-24 * max(sst0, 1e-300):  # the curve goes through every point
-        return _perfect(fit, q, eq, names, cov_u, n, skipped, df)
-    cov = cov_u * ss / df
-    se = np.sqrt(np.diag(cov))
-    tc = stats.t.ppf(1 - (1 - level / 100) / 2, df)
-    if conf.get("ciMethod", "PROFILE_LIKELIHOOD") == "PROFILE_LIKELIHOOD":
+        return _perfect(fit, q, eq, names, cov_u, n, skipped, df, null)
+    cov = cov_u * ss / df if df > 0 else np.full((k, k), np.nan)
+    se = np.sqrt(np.abs(np.diag(cov)))
+    tc = stats.t.ppf(1 - (1 - level / 100) / 2, df) if df > 0 else math.nan
+    if not unstable and conf.get("ciMethod", "PROFILE_LIKELIHOOD") == "PROFILE_LIKELIHOOD":
         cis = _profile_ci(fit, q, ss, df, se, level)
+    elif unstable:  # a profile along an undetermined parameter is flat: asymptotic intervals for the rest
+        cis = [(None, None) if kk in unstable or not math.isfinite(tc) else (q[kk] - tc * se[kk], q[kk] + tc * se[kk])
+               for kk in range(k)]
     else:
         cis = [(q[i] - tc * se[i], q[i] + tc * se[i]) for i in range(k)]
     full = fit.full(q)
@@ -415,7 +545,10 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
             hit = True
             pars[names[i]] = {"status": "HIT_CONSTRAINT", "estimate": float(q[kk]), "se": "undefined", "ci": dict(undef)}
             continue
-        pars[names[i]] = {"status": "REGULAR", "estimate": float(q[kk]), "se": float(se[kk]),
+        if kk in unstable:
+            pars[names[i]] = {"status": "UNSTABLE", "estimate": float(q[kk]), "se": "undefined", "ci": dict(undef)}
+            continue
+        pars[names[i]] = {"status": "REGULAR", "estimate": float(q[kk]), "se": stored(se[kk]),
                           "ci": {"lower": "undefined" if lo is None else float(lo), "upper": "undefined" if hi is None else float(hi),
                                  "level": level}}
     for i, v in fit.fixed.items():
@@ -433,6 +566,9 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
             b[i] -= h
             grad[kk] = (float(g(a)) - float(g(b))) / (2 * h)
         entry = {"status": "REGULAR", "estimate": est}
+        if undetermined(null, grad):  # e.g. EC50 from an undetermined LogEC50
+            pars[tr["name"]] = {"status": "UNSTABLE", "estimate": est, "se": "undefined", "ci": dict(undef)}
+            continue
         if tr.get("ciMethod") == "ASYMMETRICAL" and len(used) == 1:
             kk = fit.free.index(used[0])
             lo, hi = cis[kk]
@@ -457,10 +593,12 @@ def fit_dataset(params: dict, x, subs, ds_idx: int, level: float | None = None, 
                 ci = {"lower": est - tc * se_t, "upper": est + tc * se_t}
         entry["ci"] = {**ci, "level": level}
         pars[tr["name"]] = entry
-    sd = np.sqrt(np.diag(cov))
-    corr = cov / np.outer(sd, sd)
+    sd = np.sqrt(np.abs(np.diag(cov_u)))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        corr = cov_u / np.outer(sd, sd)
     free_names = [names[i] for i in fit.free]
-    covariance = {a: {b: float(corr[ia, ib]) for ib, b in enumerate(free_names)} for ia, a in enumerate(free_names)}
+    covariance = {a: {b: 1.0 if ia == ib else "undefined" if ia in unstable or ib in unstable else stored(corr[ia, ib])
+                      for ib, b in enumerate(free_names)} for ia, a in enumerate(free_names)}
     for i in fit.fixed:  # constants: "undefined" rows and columns (Prism)
         covariance[names[i]] = {b: "undefined" for b in names}
         for a in free_names:

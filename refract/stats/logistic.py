@@ -13,6 +13,8 @@ import math
 import numpy as np
 from scipy import optimize, special, stats
 
+from .numeric import no_spread, reference
+
 
 def _p(value: float, alpha: float = 0.05) -> dict:  # alpha = 1 - confidence level / 100
     return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
@@ -21,6 +23,18 @@ def _p(value: float, alpha: float = 0.05) -> dict:  # alpha = 1 - confidence lev
 def _loglik(beta, x, y):
     eta = beta[0] + beta[1] * x
     return float(np.sum(y * eta - np.logaddexp(0, eta)))
+
+
+WEIGHT_FLOOR = 1e-10
+
+
+def newton_weights(p):
+    """The weights p (1 - p) of a Newton step of a logistic fit, floored: a start far from the optimum
+    (a profile of the intercept of X on a large offset, fourth external review H05) can saturate every
+    probability at 0 or 1, which would make the Hessian singular although the gradient still points to
+    the optimum. The floor only scales such steps (the step halving keeps each one an ascent); at the
+    optimum the gradient is 0, so the fit is the same, and its covariance uses the true weights."""
+    return np.maximum(p * (1 - p), WEIGHT_FLOOR)
 
 
 def fit(x, y, fixed: dict | None = None, start=None):
@@ -32,9 +46,9 @@ def fit(x, y, fixed: dict | None = None, start=None):
             b[i] = v
     xm = np.column_stack([np.ones_like(x), x])
     for _ in range(200):
-        p = 1 / (1 + np.exp(-(xm @ b)))
+        p = special.expit(xm @ b)
         g = xm.T @ (y - p)
-        h = (xm * (p * (1 - p))[:, None]).T @ xm
+        h = (xm * newton_weights(p)[:, None]).T @ xm
         gf, hf = g[free], h[np.ix_(free, free)]
         step = np.linalg.solve(hf, gf)
         b_new = b.copy()
@@ -48,19 +62,22 @@ def fit(x, y, fixed: dict | None = None, start=None):
         b = b_new
         if np.abs(step).max() < 1e-13 * (1 + np.abs(b).max()):
             break
-    p = 1 / (1 + np.exp(-(xm @ b)))
+    p = special.expit(xm @ b)
     h = (xm * (p * (1 - p))[:, None]).T @ xm
     return b, _loglik(b, x, y), h
 
 
-def _profile(x, y, b, ll, j, level, crit=None):
+def _profile(x, y, b, ll, j, level, crit=None, se=None):
+    """Profile-likelihood interval of coefficient j of the fit b (log-likelihood ll) of design (1, x);
+    se: its standard error (the scale of the bracketing steps; from the fit when not given)."""
     crit = crit if crit is not None else stats.chi2.ppf(level / 100, 1)
     target = ll - crit / 2
 
     def g(v):
         return fit(x, y, {j: v}, start=b)[1] - target
 
-    se = math.sqrt(np.linalg.inv(fit(x, y)[2])[j, j])
+    if se is None:
+        se = math.sqrt(np.linalg.inv(fit(x, y)[2])[j, j])
     ends = []
     for sgn in (-1, 1):
         a, step = b[j], se
@@ -138,6 +155,16 @@ def _x50_profile(x, y, b, ll, level, ll0=None):
     return ends[0], ends[1], reenter
 
 
+EXP_MAX = math.log(np.finfo(float).max)
+
+
+def odds(v: float):
+    """exp(v) for an odds ratio, or "undefined" when it exceeds the largest double (a coefficient
+    such as the intercept of X on an offset of 2000: fourth external review H05). An exp below the
+    smallest double is 0.0, as Prism stores it (E-audit6)."""
+    return math.exp(v) if v <= EXP_MAX else "undefined"
+
+
 def roc_area(scores, y):
     """ROC area (Mann-Whitney) and Prism's SE: Hanley & McNeil (1982) with
     Q1, Q2 computed from the data, ties broken at random (verified):
@@ -175,13 +202,13 @@ def _mw_p(scores, y) -> float:
     return float(2 * stats.norm.sf(abs(u - n1 * n0 / 2) / math.sqrt(var)))
 
 
-def _not_converged(level, summary, title: str = "Y") -> dict:
+def _not_converged(level, summary, title: str = "Y", status: str = "INTERRUPTED") -> dict:
     u = "undefined"
     ci = {"lower": u, "upper": u, "level": level}
     pars = {"β0": {"estimate": u, "se": u, "ci": dict(ci)},
             "β1": {"estimate": u, "se": u, "ci": dict(ci), "significanceTest": {"status": "INVALID"}},
             "X when Y=50%": {"estimate": u, "se": u, "ci": dict(ci)}}
-    model = {"status": "INTERRUPTED", "isFitStable": False, "equation": "", "parameters": pars,
+    model = {"status": status, "isFitStable": False, "equation": "", "parameters": pars,
              "oddsRatios": {k: {"estimate": u, "ci": dict(ci)} for k in ("β0", "β1")},
              "goodnessOfFit": {"r2TJ": u, "r2CS": u, "deviance": u}}
     value = {"model": model,
@@ -213,35 +240,61 @@ def simple_logistic(params: dict, x, y, title: str = "Y") -> dict:
                "outcome1Count": k1, "outcome0Count": n - k1, "parTotal": 2,
                "observationsParRatio": n / 2, "observations1ParRatio": k1 / 2,
                "observations0ParRatio": (n - k1) / 2}
+    if n and no_spread(xa):  # one X for every row: no slope to estimate (Prism 11.1: NOT_CONVERGED, E-audit6)
+        return _not_converged(level, summary, title, "NOT_CONVERGED")
     x0, x1 = xa[ya == 0], xa[ya == 1]
     if len(x0) == 0 or len(x1) == 0 or x0.max() <= x1.min() or x1.max() <= x0.min():
         # complete separation (Prism: NOT_CONVERGED / INTERRUPTED, verified) or quasi-complete
         # separation (the groups only touch at one X; the slope still runs to infinity, so there is no
         # finite ML estimate either: reported the same way, provisional)
         return _not_converged(level, summary, title)
-    b, ll, h = fit(xa, ya)
-    cov = np.linalg.inv(h)
+    # the fit in X relative to a value of the data (x - ref): the same model, its intercept at ref; the
+    # slope, the likelihood and every prediction do not depend on an offset added to X (H05)
+    ref = reference(xa)
+    xc = xa - ref
+    bc, ll, hc = fit(xc, ya)
+    covc = np.linalg.inv(hc)
+    tr = np.array([[1.0, -ref], [0.0, 1.0]])  # (b0, b1) = tr @ (intercept at ref, slope)
+    b = tr @ bc
+    cov = tr @ covc @ tr.T
     se = np.sqrt(np.diag(cov))
     p0 = ya.mean()
     ll0 = float(n * (p0 * math.log(p0) + (1 - p0) * math.log(1 - p0)))
     g2 = 2 * (ll - ll0)
-    ci = [_profile(xa, ya, b, ll, j, level) for j in range(2)]
-    x50 = -b[0] / b[1]
-    grad = np.array([-1 / b[1], b[0] / b[1] ** 2])
-    se50 = float(math.sqrt(grad @ cov @ grad))
-    lo50, hi50, reenter = _x50_profile(xa, ya, b, ll, level, ll0)
+    # the slope profiled in the centred design; the intercept (at X = 0) in X itself, where the slope
+    # is the only free coefficient
+    ci = [_profile(xa, ya, b, ll, 0, level, se=float(se[0])), _profile(xc, ya, bc, ll, 1, level, se=float(se[1]))]
+    notes, open_ = [], []
+    if bc[1] != 0 and math.isfinite(-bc[0] / bc[1]):
+        x50c = -bc[0] / bc[1]
+        x50 = ref + x50c
+        grad = np.array([-1 / bc[1], bc[0] / bc[1] ** 2])
+        se50 = float(math.sqrt(grad @ covc @ grad))
+        lo50, hi50, reenter = _x50_profile(xc, ya, bc, ll, level, ll0)
+        lo50, hi50 = (None if e is None else ref + e for e in (lo50, hi50))
+        open_ = [side for side, e in (("lower", lo50), ("upper", hi50)) if e is None]
+    else:
+        # a slope of 0: every probability is the same, so no X gives 50% (or every X does): no unique
+        # value, estimate and SE undefined (Prism 11.1 stores -1.8e308 and an undefined SE, E-audit6)
+        x50, se50, lo50, hi50, reenter = "undefined", "undefined", None, None, []
+        notes.append("The slope is 0, so no single X gives a probability of 50%: X when Y=50% is undefined.")
 
     def c(lo, hi):
         return {"lower": "undefined" if lo is None else float(lo), "upper": "undefined" if hi is None else float(hi),
                 "level": level}
 
+    def oc(lo, hi):
+        return {"lower": odds(lo), "upper": odds(hi), "level": level}
+
     pars = {"β0": {"estimate": float(b[0]), "se": float(se[0]), "ci": c(*ci[0])},
             "β1": {"estimate": float(b[1]), "se": float(se[1]), "ci": c(*ci[1]),
                    "significanceTest": {"status": "VALID", "statistic": g2, "pValue": _p(stats.chi2.sf(g2, 1), alpha)}},
-            "X when Y=50%": {"estimate": float(x50), "se": se50, "ci": c(lo50, hi50)}}
-    ors = {k: {"estimate": math.exp(b[j]), "ci": c(math.exp(ci[j][0]), math.exp(ci[j][1]))}
-           for j, k in enumerate(("β0", "β1"))}
-    phat = 1 / (1 + np.exp(-(b[0] + b[1] * xa)))
+            "X when Y=50%": {"estimate": x50 if isinstance(x50, str) else float(x50), "se": se50, "ci": c(lo50, hi50)}}
+    ors = {k: {"estimate": odds(b[j]), "ci": oc(*ci[j])} for j, k in enumerate(("β0", "β1"))}
+    if any(isinstance(v, str) for o in ors.values() for v in (o["estimate"], o["ci"]["lower"], o["ci"]["upper"])):
+        notes.append("An odds ratio (or a limit of its interval) is larger than the largest number a computer "
+                     "can hold and is shown as undefined; its log, the coefficient, is reported.")
+    phat = special.expit(bc[0] + bc[1] * xc)
     gof = {}
     if calc.get("r2TJ", True):
         gof["r2TJ"] = float(phat[ya == 1].mean() - phat[ya == 0].mean())
@@ -265,9 +318,16 @@ def simple_logistic(params: dict, x, y, title: str = "Y") -> dict:
     value["dataSummary"] = summary
     out = {"status": {"error": "VALID", "warning": []},
            "models": {"col0": {"id": {"col": {"title": title, "idx": 0}}, "value": value}}}
+    unbounded = (f"unbounded on the {' and '.join(open_)} side (shown as undefined, as Prism reports it)"
+                 if open_ else "")
     if reenter:  # Refract's own note (not in Prism's results): the interval is one part of the region
-        out["_notes"] = [(f"The {level:g}% profile-likelihood region of X when Y=50% is disconnected: it "
-                          f"continues beyond the {' and '.join(reenter)} limit shown (that limit is the first "
-                          "crossing from the estimate, as Prism reports it) and is unbounded on that side, "
-                          "because the slope's likelihood-ratio test is not significant at this level.")]
+        notes.insert(0, f"The {level:g}% profile-likelihood region of X when Y=50% is disconnected: it "
+                        f"continues beyond the {' and '.join(reenter)} limit shown (that limit is the first "
+                        "crossing from the estimate, as Prism reports it) and is unbounded on that side, "
+                        "because the slope's likelihood-ratio test is not significant at this level."
+                        + (f" The interval is also {unbounded}." if unbounded else ""))
+    elif unbounded:
+        notes.insert(0, f"The {level:g}% profile-likelihood interval of X when Y=50% is {unbounded}.")
+    if notes:
+        out["_notes"] = notes
     return out
