@@ -10,9 +10,10 @@ Checks, each with explicit assertions:
 * parity - tools/audit_parity.py --reuse on corpus/auto/audit1 for every set present (a..g at the
   audit, more when added): every analysis must agree with Prism except the cases audit_parity.KNOWN
   lists (with KNOWN_FIELDS for single fields); documents Prism did not save must be in
-  EXPECTED_MISSING; sets a..g must still compare at least BASELINE_ANALYSES analyses.
+  EXPECTED_MISSING; sets a..g must still compare at least BASELINE_ANALYSES analyses and all sets
+  together ALL_ANALYSES.
 * flags - stored decisions (isSignificant, isDiscovery) and warning lists of the same documents
-  against a recomputation; differences only in KNOWN_FLAGS.
+  against a recomputation; differences only in the fields KNOWN_FLAGS names for that analysis.
 * models - Cox warnings and Hosmer-Lemeshow statuses of every stored multiple logistic / Cox
   analysis in the corpus agree (totals only; no path or value is printed).
 """
@@ -30,13 +31,58 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE_SETS = "abcdefg"
 BASELINE_ANALYSES = 219  # compared analyses in sets a..g at the audit (211 clean, 8 known)
+ALL_ANALYSES = 386  # compared analyses in sets a..k after the fourth review (369 clean, 17 known)
 EXPECTED_MISSING = {("a", "mw_60_2000"): "Prism takes minutes for this exact Mann-Whitney P; never saved"}
+# Accepted differences in stored decisions (isSignificant, isDiscovery) and warning lists:
+# (set, case, analysis) -> (reason, path fragments). Only paths containing a fragment are accepted, so a
+# further difference in the same analysis is still reported.
 KNOWN_FLAGS = {
-    ("b", "mw_100_1000", "mw"): "exact Mann-Whitney P at large n not reproduced (audit_parity.KNOWN)",
-    ("b", "rmc_356x4", "bc_row"): "Prism rewrites disabled post tests to NO_TESTS when saving (E-audit4)",
-    ("b", "rmr_356x4", "br_col"): "Prism rewrites disabled post tests to NO_TESTS when saving (E-audit4)",
-    ("d", "nl_molar", "nl"): "molar Bmax: Prism UNSTABLE, Refract a finite SE (audit_parity.KNOWN)",
-    ("e", "sum_col_blank_sd", "t"): "blank SD: Prism uses the largest double (audit_parity.KNOWN)",
+    ("b", "mw_100_1000", "mw"): ("exact Mann-Whitney P at large n not reproduced (audit_parity.KNOWN)",
+                                 ("/pValueExact/isSignificant",)),
+    ("b", "rmc_356x4", "bc_row"): ("Prism rewrites disabled post tests to NO_TESTS when saving (E-audit4)",
+                                   ("/status/warning",)),
+    ("b", "rmr_356x4", "br_col"): ("Prism rewrites disabled post tests to NO_TESTS when saving (E-audit4)",
+                                   ("/status/warning",)),
+    ("d", "nl_molar", "nl"): ("molar Bmax: Prism UNSTABLE, Refract a finite SE (audit_parity.KNOWN)",
+                              ("/status/warning",)),
+    ("e", "sum_col_blank_sd", "t"): ("blank SD: Prism uses the largest double (audit_parity.KNOWN)",
+                                     ("/unpairedTTest/pValue/isSignificant", "/varianceTest/pValue/isSignificant")),
+    ("h", "nt_const_sub", "nt"): (("constant subcolumns: Prism's REML stops at 1.35e-15, Refract reports the "
+                                  "boundary limit (audit_parity.KNOWN)"), ("/nestingTest/pValue/isSignificant",)),
+    ("h", "ow_levene_flat", "tukey"): (("Brown-Forsythe on absolute deviations without spread: Prism F = 1, "
+                                       "Refract undefined (H16, audit_parity.KNOWN_FIELDS)"),
+                                       ("/brownForsytheTest/pValue/isSignificant",)),
+    ("h", "pv_equal", "bh_q5"): (("q equal to Q: Prism flags no discovery but counts one, threshold 0.025; Refract "
+                                 "q <= Q throughout, the Benjamini-Hochberg rule (H24, E-audit6)"),
+                                 ("/rows/row0/pValue/isSignificant", "/rows/row0/qValue/isDiscovery")),
+    ("i", "ks_alpha20", "ks"): (("K-S at alpha 0.2: Prism decides from a P bound > 0.1, Refract from the "
+                                "Lilliefors table (H30, E-audit6)"), ("/kolmogorovSmirnovTest/pValue/isSignificant",)),
+    ("i", "ks_alpha20", "all"): (("K-S at alpha 0.2: Prism decides from a P bound > 0.1, Refract from the "
+                                 "Lilliefors table (H30, E-audit6)"), ("/kolmogorovSmirnovTest/pValue/isSignificant",)),
+    ("i", "paired_big_64", "PAIRED_T_TEST"): (("shifted data: Prism's own result changes with the shift, Refract's "
+                                              "does not (H12, audit_parity.KNOWN)"), ("/pairedTTest/pValue/isSignificant",)),
+    ("i", "paired_big_64", "WILCOXON_TEST"): (("shifted data: Prism's own result changes with the shift, Refract's "
+                                              "does not (H12, audit_parity.KNOWN)"),
+                                              ("/wilcoxonTest/pValue", "/spearmanTest/pValue")),
+    ("i", "paired_ladder", "base0"): (("differences equal as entered but not in their last bit: Prism tests them "
+                                      "(P 4e-31), Refract SD_ZERO (H10, audit_parity.KNOWN_FIELDS)"),
+                                      ("/pairedTTest/pValue/isSignificant",)),
+    ("i", "shift14", "pearson"): (("data shifted by 1e14: Prism's result changes with the shift (H12, "
+                                  "audit_parity.KNOWN)"), ("/pValue/isSignificant",)),
+    ("i", "shift14", "normality"): (("data shifted by 1e14: Prism's result changes with the shift (H12, "
+                                    "audit_parity.KNOWN)"), ("Test/pValue/isSignificant",)),
+    ("i", "spearman_big_64", "NONPARAMETRIC"): (("shifted data: Prism ties distinct values (H11/H12, "
+                                                "audit_parity.KNOWN)"), ("/spearmanTestModel/",)),
+    ("j", "sv_two_early", "sv"): (("two curves without events: Prism chi-square 0, P 1; Refract unavailable, "
+                                  "not significant (H26, audit_parity.KNOWN)"),
+                                  ("/logrankMantelCoxTest/pValue/isSignificant",
+                                   "/gehanBreslowWilcoxonTest/pValue/isSignificant")),
+    ("k", "interp_equal_x", "interp"): (("all X equal: Refract adds UNSTABLE_PARAMETERS for the undetermined "
+                                        "direction (audit_parity.KNOWN_FIELDS)"), ("/status/warning",)),
+    ("k", "nl_4pl_three_x", "4pl"): (("4PL on three X: undetermined parameters, warnings differ "
+                                     "(audit_parity.KNOWN_FIELDS)"), ("/status/warning",)),
+    ("k", "nl_equal_x", "4pl"): ("all X equal: Refract adds UNSTABLE_PARAMETERS (audit_parity.KNOWN_FIELDS)",
+                                 ("/status/warning",)),
 }
 LINE = re.compile(r"^([a-z])/([^/]+)/(.+): (\d+) fields, (\d+) differ(  \(known\))?$")
 MISSING = re.compile(r"^([a-z])/([^/:]+): no document from Prism$")
@@ -71,11 +117,21 @@ def check_corpus(corpus: Path) -> None:
                           "that holds corpus/ (or link it there locally, never committed)")
 
 
+def defined_sets() -> str:
+    """The set letters tools/audit_parity.py defines (its SETS dict), read from the source so this module
+    does not import the parity script."""
+    src = (ROOT / "tools" / "audit_parity.py").read_text(encoding="utf-8")
+    m = re.search(r"^SETS = \{(.*)\}$", src, re.MULTILINE)
+    return "".join(re.findall(r'"([a-z])":', m.group(1))) if m else BASELINE_SETS
+
+
 def sets_present(base: Path) -> tuple[str, list[str]]:
-    """The audit_parity sets (a..g) that have Prism-saved documents, and other set folders present that
-    audit_parity.py does not know yet (reported, so a new set is not silently ignored)."""
+    """The audit_parity sets that have Prism-saved documents (every set it defines: a..g at the audit,
+    h..k since the fourth review), and other set folders present that audit_parity.py does not know yet
+    (reported, so a new set is not silently ignored)."""
     names = sorted(d.name for d in base.iterdir() if d.is_dir() and (d / "prism").is_dir())
-    return "".join(n for n in names if n in BASELINE_SETS), [n for n in names if n not in BASELINE_SETS]
+    known = defined_sets()
+    return "".join(n for n in names if n in known), [n for n in names if n not in known]
 
 
 def parity(corpus: Path, log) -> list[str]:
@@ -110,6 +166,8 @@ def parity(corpus: Path, log) -> list[str]:
             known += 1
         else:
             problems.append(f"parity: new difference {m[1]}/{m[2]}/{m[3]}: {m[5]} of {m[4]} fields")
+    if compared < ALL_ANALYSES:
+        problems.append(f"parity: only {compared} analyses compared in all sets (at least {ALL_ANALYSES})")
     if baseline_compared < BASELINE_ANALYSES:
         problems.append(f"parity: only {baseline_compared} analyses compared in sets a..g (baseline {BASELINE_ANALYSES})")
     log.write(f"\nparity summary: sets {sets}, {compared} analyses, {clean} clean, {known} known differences\n")
@@ -155,8 +213,10 @@ def flags(corpus: Path, log) -> list[str]:
             diff = [(p, v, ours.get(p)) for p, v in stored.items() if v != ours.get(p)]
             if diff:
                 seen.add(key)
-                if key not in KNOWN_FLAGS:
-                    problems.append(f"flags: new decision/warning difference {'/'.join(key)}: {diff[:3]}")
+                allowed = KNOWN_FLAGS.get(key, ("", ()))[1]
+                new = [d for d in diff if not any(f in d[0] for f in allowed)]
+                if new:
+                    problems.append(f"flags: new decision/warning difference {'/'.join(key)}: {new[:3]}")
     log.write(f"flags: {count} analyses, {fields} stored decision fields, {len(seen)} with differences\n")
     for key in sorted(set(KNOWN_FLAGS) - seen):
         log.write(f"flags: known difference now agrees (update KNOWN_FLAGS): {'/'.join(key)}\n")

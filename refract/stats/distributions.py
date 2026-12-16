@@ -127,7 +127,10 @@ def _dunnett_given_s(cs: float, lam: np.ndarray, sig: np.ndarray) -> float:
     a = (cs + np.outer(_Z, lam)) / sig
     b = (np.outer(_Z, lam) - cs) / sig
     u = np.minimum(special.ndtr(-a) + special.ndtr(b), 1.0)
-    return float(np.dot(_ZW, -np.expm1(np.log1p(-u).sum(axis=1))))
+    # u == 1 (a comparison certain to exceed cs at that node): log1p(-1) = -inf, and the node's
+    # probability is exactly 1 (expm1(-inf) = -1), so the division warning carries no information
+    with np.errstate(divide="ignore"):
+        return float(np.dot(_ZW, -np.expm1(np.log1p(-u).sum(axis=1))))
 
 
 def _chi_scaled_pdf(s: float, df: float) -> float:
