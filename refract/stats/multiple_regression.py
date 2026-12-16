@@ -19,10 +19,26 @@ def _p(value: float, alpha: float = 0.05) -> dict:
     return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
 
 
+def _term_labels(titles, comps) -> list[str]:
+    """The titles used to label the model's predictors: a title shared by two predictor columns gets
+    " (2)", " (3)", ... on its later columns (the first keeps the title), so terms, coefficients and
+    the ANOVA components stay distinct (provisional: Prism's labels for duplicated titles are not
+    probed). Other titles are unchanged."""
+    labels = list(titles)
+    seen: dict[str, int] = {}
+    for c in comps:
+        i = c["variables"][0]["col"]["idx"]
+        k = seen[titles[i]] = seen.get(titles[i], 0) + 1
+        if k > 1:
+            labels[i] = f"{titles[i]} ({k})"
+    return labels
+
+
 def _matrix(params, columns, titles, extra_cols=()):
     m = params["model"]
     comps = [c for c in m["modelDef"] if c.get("componentType") != "INTERCEPT"]
     intercept = any(c.get("componentType") == "INTERCEPT" for c in m["modelDef"])
+    titles = _term_labels(titles, comps)
     xcols, names = design(columns, titles, m.get("variableInfo", []), comps)
     yi = m["dependentVariable"]["col"]["idx"]
     keep = [r for r in range(len(columns[yi])) if columns[yi][r] not in (None, "")
@@ -31,11 +47,12 @@ def _matrix(params, columns, titles, extra_cols=()):
     if intercept:
         x = np.hstack([np.ones((len(keep), 1)), x])
         names = ["Intercept", *names]
-    # one component per model term, mapped to its columns (categoricals span several)
+    # one component per model term, mapped to its design columns by the term's own variable (a
+    # categorical spans one column per non-reference level), never by matching names
     comp_cols, pos = [], 1 if intercept else 0
     for c in comps:
         i = c["variables"][0]["col"]["idx"]
-        n_c = sum(1 for nm in names[pos:] if nm == titles[i] or nm.startswith(titles[i] + "["))
+        n_c = len(design(columns, titles, m.get("variableInfo", []), [c])[0])
         comp_cols.append((titles[i], list(range(pos, pos + n_c))))
         pos += n_c
     return x, names, keep, yi, intercept, comp_cols
@@ -215,6 +232,24 @@ def _fit_logit(x, y, fixed=None, start=None):
     return b, _loglik(b, x, y), h
 
 
+def separation(x, y) -> bool:
+    """Whether the outcomes are completely or quasi-completely separated by the design x: some
+    coefficient vector b != 0 has x_i b >= 0 for every event and x_i b <= 0 for every non-event. Then
+    the likelihood keeps rising along b and there is no finite maximum-likelihood fit. Decided by a
+    linear programme (as in Konis's detection): maximise the summed signed margins with b in [-1, 1];
+    a positive optimum means separation. The columns are centred and scaled first."""
+    z = x.astype(float).copy()
+    for j in range(z.shape[1]):
+        c = z[:, j]
+        if np.ptp(c) > 0:
+            z[:, j] = (c - c.mean()) / c.std()
+    s = np.where(y > 0.5, 1.0, -1.0)
+    a = -(s[:, None] * z)  # -s_i x_i b <= 0
+    res = optimize.linprog(a.sum(axis=0), A_ub=a, b_ub=np.zeros(len(y)), bounds=[(-1, 1)] * z.shape[1],
+                           method="highs")
+    return bool(res.status == 0 and -res.fun > 1e-7 * len(y))
+
+
 def hosmer_lemeshow(p, y, groups: int = 10):
     """Hosmer-Lemeshow: groups bounded by the deciles of the predicted
     probabilities (Weibull quantiles, (n+1)p; tied probabilities stay
@@ -262,12 +297,19 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
     other = next(v for v in levels if v != ref)
     y = np.array([0.0 if v == ref else 1.0 for v in ylab])
     n, p = x.shape
+    total = len(columns[yi])
+    k1 = int(y.sum())
+    summary = {"outcome0Label": ref, "outcome1Label": other, "rowsTotal": total, "rowsSkipped": total - n,
+               "rowsAnalyzed": n, "outcome0Count": n - k1, "outcome1Count": k1, "parTotal": p,
+               "observationsParRatio": n / p, "observations0ParRatio": (n - k1) / p, "observations1ParRatio": k1 / p}
+    keys = [f"β{j}" if intercept else f"β{j + 1}" for j in range(p)]
+    if separation(x, y):
+        return _logistic_interrupted(keys, names, n, p, level, diag, summary)
     b, ll, h = _fit_logit(x, y)
     cov = np.linalg.inv(h)
     se = np.sqrt(np.diag(cov))
     p0 = y.mean()
     ll0 = float(n * (p0 * math.log(p0) + (1 - p0) * math.log(1 - p0)))
-    keys = [f"β{j}" if intercept else f"β{j + 1}" for j in range(p)]
     z = stats.norm.ppf(1 - (1 - level / 100) / 2)
     profile = conf.get("ciMethod", "PROFILE_LIKELIHOOD") == "PROFILE_LIKELIHOOD"
     crit = stats.chi2.ppf(level / 100, 1)
@@ -349,9 +391,31 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
         ht["likelihoodRatioTest"] = {"status": "VALID", "statistic": lr, "pValue": _p(stats.chi2.sf(lr, p - 1), alpha)}
     if ht:
         out["hypothesisTests"] = ht
-    total = len(columns[yi])
-    k1 = int(y.sum())
-    summary = {"outcome0Label": ref, "outcome1Label": other, "rowsTotal": total, "rowsSkipped": total - n,
-               "rowsAnalyzed": n, "outcome0Count": n - k1, "outcome1Count": k1, "parTotal": p,
-               "observationsParRatio": n / p, "observations0ParRatio": (n - k1) / p, "observations1ParRatio": k1 / p}
+    return {"status": {"error": "VALID", "warning": []}, "models": {"Model 1": out}, "dataSummary": summary}
+
+
+def _logistic_interrupted(keys, names, n, p, level, diag, summary) -> dict:
+    """Prism's results when the outcomes are separated (no finite maximum-likelihood fit): the fit
+    INTERRUPTED, every estimate and model statistic "undefined", the ROC and Hosmer-Lemeshow tests
+    INVALID, no classification table (verified, Prism 11.1, third external review probe: complete
+    separation by one continuous predictor). The likelihood-ratio test, when asked for, is taken as
+    INVALID too (not probed)."""
+    u = "undefined"
+
+    def coef(j):
+        return {"variableName": names[j], "estimate": u, "se": u, "ci": {"lower": u, "upper": u, "level": level}}
+
+    model = {"status": "INTERRUPTED", "fitStatus": "INTERRUPTED", "isFitStable": False,
+             "parameters": {k: coef(j) for j, k in enumerate(keys)}}
+    out = {"equation": "", "model": model}
+    if diag.get("oddsRatio", True):
+        out["oddsRatios"] = {k: coef(j) for j, k in enumerate(keys)}
+    out["modelDiagnostics"] = {m: {"df": float(df), "aicc": u, "logLikelihood": u, "deviance": u}
+                               for m, df in (("nullModel", n - 1), ("selectedModel", n - p))}
+    if diag.get("roc", True):
+        out["rocAnalysis"] = {"status": "INVALID"}
+    out["r2"] = {"r2TJ": u, "r2MF": u, "r2CS": u, "r2NA": u}
+    ht = {t: {"status": "INVALID"} for t in ("hlTest", "likelihoodRatioTest") if diag.get(t)}
+    if ht:
+        out["hypothesisTests"] = ht
     return {"status": {"error": "VALID", "warning": []}, "models": {"Model 1": out}, "dataSummary": summary}

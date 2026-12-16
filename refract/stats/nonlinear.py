@@ -61,6 +61,16 @@ def _points(x, subs, rng=None, individual=True, ids=None):
     return np.array(xs), np.array(ys), skipped
 
 
+def has_points(params: dict, x, subs, data_format: str = "y_replicates") -> bool:
+    """Whether a data set has a point to fit (a finite X inside the fitted range with a finite Y).
+    Prism leaves a data set without one out of the models (verified, Prism 11.1, third external review
+    probe: an empty data set beside a straight line and a 4PL fit); a table with none at all reports
+    INVALID_DATA (verified: 17 Prism-saved corpus analyses whose cells hold no numbers)."""
+    if data_format not in ("y_single", "y_replicates"):
+        subs = subs[:1]
+    return len(_points(x, subs, x_limits(params), False)[0]) > 0
+
+
 def _rule_value(rule: str, value: float, xs: np.ndarray, ys: np.ndarray) -> float:
     """Prism initial-value rules: "*YMAX" = value * YMAX, "/X_AT_YMID" =
     value / X_AT_YMID, "VALUE", or an expression in YMIN, YMAX, XMIN, XMAX,

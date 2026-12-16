@@ -554,12 +554,14 @@ def _outcome_rows(content: dict) -> list[Row]:
 def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]] | None = None) -> list[Page]:
     """Pages for a results `content`. meta: rows put first on the summary
     (what was analysed)."""
+    notes = [str(n) for n in content.get("_notes") or []]  # Refract's own notes on the results
     content = {k: v for k, v in content.items() if not str(k).startswith("_")}  # "_tables": shown on their own
     ci_level = ((params or {}).get("calc") or {}).get("ciLevel", 95.0) if params is not None else None
     content = _display(content, ci_level)
     s = Style.of(params)
     pages: list[Page] = []
-    summary = Table("", ["Value"], [Row(k, [v]) for k, v in (meta or [])] + _outcome_rows(content))
+    summary = Table("", ["Value"], [Row(k, [v]) for k, v in (meta or [])] + _outcome_rows(content)
+                    + [Row("Note", [n]) for n in notes])
     extra: list[Page] = []
     clusters = "optimalClustering" in content  # k-means: its models are keyed by the number of clusters
 

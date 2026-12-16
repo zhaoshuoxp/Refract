@@ -74,7 +74,7 @@ def _profile(x, y, b, ll, j, level, crit=None):
     return ends[0], ends[1]
 
 
-def _x50_profile(x, y, b, ll, level):
+def _x50_profile(x, y, b, ll, level, ll0=None):
     """Profile interval of X at 50 % = -b0/b1: reparametrise b0 = -x50 * b1.
 
     The profile log-likelihood at a candidate v is the maximum over b1 of the
@@ -84,6 +84,14 @@ def _x50_profile(x, y, b, ll, level):
     region reaches infinity on a side and there is no crossing to find.
     Prism reports such a side as "undefined" (None here; verified on a
     balanced sample with a non-significant slope: both ends undefined).
+    Each end is the first crossing from the estimate outward, as Prism reports
+    it (verified on Prism 11.1's fit of the third external review's table:
+    X = 0..9 with events at 1 and 2 gives lower undefined, upper 3.81544).  The region can be disconnected: when the
+    intercept-only log-likelihood ll0 is above the cut, the profile, which
+    tends to ll0 on both sides, re-enters the region beyond a finite end, so
+    the region is unbounded there although the end is finite.  Returns
+    (lower, upper, sides re-entering) with ll0; the caller notes the
+    re-entering sides.
     The maximum over b1 is taken from two starts (the estimate and 0) so a
     Newton run that stalls far from the estimate cannot fake a crossing."""
     crit = stats.chi2.ppf(level / 100, 1)
@@ -125,7 +133,9 @@ def _x50_profile(x, y, b, ll, level):
             a, step = bb, step * 1.6
         else:
             ends.append(None)  # no crossing: the region is unbounded on this side
-    return ends
+    reenter = [side for side, e in zip(("lower", "upper"), ends, strict=True)
+               if e is not None and ll0 is not None and ll0 >= target]
+    return ends[0], ends[1], reenter
 
 
 def roc_area(scores, y):
@@ -165,7 +175,7 @@ def _mw_p(scores, y) -> float:
     return float(2 * stats.norm.sf(abs(u - n1 * n0 / 2) / math.sqrt(var)))
 
 
-def _not_converged(level, summary) -> dict:
+def _not_converged(level, summary, title: str = "Y") -> dict:
     u = "undefined"
     ci = {"lower": u, "upper": u, "level": level}
     pars = {"β0": {"estimate": u, "se": u, "ci": dict(ci)},
@@ -179,10 +189,11 @@ def _not_converged(level, summary) -> dict:
                              "pValue": {"value": u, "level": 0.05, "isSignificant": False, "state": "P_VALUE_EQUAL"}},
              "hypothesisTests": {"likelihoodRatioTest": {"status": "INVALID"}}, "dataSummary": summary}
     return {"status": {"error": "VALID", "warning": ["NOT_CONVERGED"]},
-            "models": {"col0": {"id": {"col": {"title": "Y", "idx": 0}}, "value": value}}}
+            "models": {"col0": {"id": {"col": {"title": title, "idx": 0}}, "value": value}}}
 
 
-def simple_logistic(params: dict, x, y) -> dict:
+def simple_logistic(params: dict, x, y, title: str = "Y") -> dict:
+    """title: the outcome data set's name (Prism's id of the model)."""
     opt = params.get("options", {})
     calc = params.get("calc", {})
     level = opt.get("confidenceLevel", 95.0)
@@ -203,8 +214,11 @@ def simple_logistic(params: dict, x, y) -> dict:
                "observationsParRatio": n / 2, "observations1ParRatio": k1 / 2,
                "observations0ParRatio": (n - k1) / 2}
     x0, x1 = xa[ya == 0], xa[ya == 1]
-    if len(x0) == 0 or len(x1) == 0 or x0.max() < x1.min() or x1.max() < x0.min():
-        return _not_converged(level, summary)  # complete separation: the ML estimate does not exist
+    if len(x0) == 0 or len(x1) == 0 or x0.max() <= x1.min() or x1.max() <= x0.min():
+        # complete separation (Prism: NOT_CONVERGED / INTERRUPTED, verified) or quasi-complete
+        # separation (the groups only touch at one X; the slope still runs to infinity, so there is no
+        # finite ML estimate either: reported the same way, provisional)
+        return _not_converged(level, summary, title)
     b, ll, h = fit(xa, ya)
     cov = np.linalg.inv(h)
     se = np.sqrt(np.diag(cov))
@@ -215,7 +229,7 @@ def simple_logistic(params: dict, x, y) -> dict:
     x50 = -b[0] / b[1]
     grad = np.array([-1 / b[1], b[0] / b[1] ** 2])
     se50 = float(math.sqrt(grad @ cov @ grad))
-    lo50, hi50 = _x50_profile(xa, ya, b, ll, level)
+    lo50, hi50, reenter = _x50_profile(xa, ya, b, ll, level, ll0)
 
     def c(lo, hi):
         return {"lower": "undefined" if lo is None else float(lo), "upper": "undefined" if hi is None else float(hi),
@@ -249,5 +263,11 @@ def simple_logistic(params: dict, x, y) -> dict:
         value["hypothesisTests"] = {"likelihoodRatioTest": {"status": "VALID", "statistic": g2,
                                                             "pValue": _p(stats.chi2.sf(g2, 1), alpha)}}
     value["dataSummary"] = summary
-    return {"status": {"error": "VALID", "warning": []},
-            "models": {"col0": {"id": {"col": {"title": "Y", "idx": 0}}, "value": value}}}
+    out = {"status": {"error": "VALID", "warning": []},
+           "models": {"col0": {"id": {"col": {"title": title, "idx": 0}}, "value": value}}}
+    if reenter:  # Refract's own note (not in Prism's results): the interval is one part of the region
+        out["_notes"] = [(f"The {level:g}% profile-likelihood region of X when Y=50% is disconnected: it "
+                          f"continues beyond the {' and '.join(reenter)} limit shown (that limit is the first "
+                          "crossing from the estimate, as Prism reports it) and is unbounded on that side, "
+                          "because the slope's likelihood-ratio test is not significant at this level.")]
+    return out

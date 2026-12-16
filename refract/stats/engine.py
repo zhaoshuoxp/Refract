@@ -607,26 +607,36 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
         eq = params["model"]["equation"]
         fmt = "y_replicates" if any(len(c) > 1 for c in columns) else "y_single"
         _plain_least_squares(params.get("method"), "nonlinear regression")
+        # data sets without a point are left out of the models, and with none at all the analysis is
+        # INVALID_DATA (both verified: Prism 11.1, third external review probe and corpus files)
+        kept = [i for i, subs in enumerate(columns) if NL.has_points(params, x_values or [], subs, fmt)]
+        if not kept:
+            return {"status": {"error": "INVALID_DATA", "warning": []}}
         if (params.get("modelComparison") or {}).get("type", "NO_COMPARISON") != "NO_COMPARISON" or \
                 NLG._shared(params["model"].get("constraints")):
+            if len(kept) < len(columns):
+                raise ValueError("a global fit or model comparison needs data in every data set; data set "
+                                 + ", ".join(titles[i] for i in range(len(columns)) if i not in kept)
+                                 + " has no point to fit (leave it out of the analysis)")
             return NLG.analysis(params, x_values or [], columns, titles, fmt)
         models = {f"col{i}": {"id": {"col": {"title": titles[i], "idx": i},
                                      "model": {"name": "Model 1", "title": eq.get("name", "")}},
-                              "value": NL.fit_dataset(params, x_values or [], subs, i, data_format=fmt)}
-                  for i, subs in enumerate(columns)}
+                              "value": NL.fit_dataset(params, x_values or [], columns[i], i, data_format=fmt)}
+                  for i in kept}
         out = {"status": {"error": "VALID", "warning": []}, "models": models}
         outl = {k: m["value"].pop("_outliers") for k, m in models.items() if "_outliers" in m["value"]}
         fits = [m["value"] for m in models.values()]
         if all(isinstance(f.get("parameters", {}).get(p, {}).get("estimate"), float) for f in fits
                for p in eq.get("parameters", [])):
-            out["_tables"] = {"Curve": NL.curve_table(params, x_values or [], columns, titles, fits, data_format=fmt)}
+            out["_tables"] = {"Curve": NL.curve_table(params, x_values or [], [columns[i] for i in kept],
+                                                      [titles[i] for i in kept], fits, data_format=fmt)}
         if outl:  # ROUT elimination: Prism's top-level outliers entry per data set
             out["outliers"] = {k: {"id": {"col": dict(models[k]["id"]["col"])}, "value": v} for k, v in outl.items()}
         return out
     if analysis_class == "SIMPLE_LOGISTIC_REGRESSION":  # columns: [Y outcomes]; x_values: X
         y = columns[0][0] if columns and isinstance(columns[0], list) and columns[0] and isinstance(columns[0][0], list) \
             else columns[0]
-        return LG.simple_logistic(params, x_values or [], y)
+        return LG.simple_logistic(params, x_values or [], y, titles[0] if titles else "Y")
     if analysis_class == "IDENTIFY_OUTLIERS":
         return OL.identify_outliers(params, columns)["results"]
     if analysis_class == "BLAND_ALTMAN":
@@ -634,7 +644,7 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
     if analysis_class == "ROC_CURVE":  # columns: one list of values per data set
         return RC.roc_curve(params, columns)
     if analysis_class == "AREA_UNDER_CURVE":  # columns: Y data sets; x_values: X (None: row numbers)
-        return RC.area_under_curve(params, x_values, columns)
+        return RC.area_under_curve(params, x_values, columns, titles)
     if analysis_class == "NESTED_T_TEST":  # columns: per group, its subcolumns (lists of values)
         return NSD.nested_t(params, columns)
     if analysis_class == "ONE_WAY_NESTED_ANOVA":

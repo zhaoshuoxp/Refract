@@ -426,7 +426,11 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
     if analysis_class in TABLE_OUT:
         from . import transforms as TR
 
-        return table_results(TR.ANALYSES[analysis_class](content, table_dict(t, sets)))
+        # Select and Transform's letters and Extract and Rearrange's variable references name the table's
+        # own variables (catalog.build resolves them in the whole table), so those two read every data
+        # set whatever the selection; a subset would shift every letter and index
+        whole = analysis_class in ("SELECT_TRANSFORM", "EXTRACT_REARRANGE")
+        return table_results(TR.ANALYSES[analysis_class](content, table_dict(t, None if whole else sets)))
     i = gather(analysis_class, t, sets)
     if i.summary:
         allowed = SUMMARY_DESIGNS[analysis_class]

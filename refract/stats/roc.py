@@ -131,9 +131,24 @@ def _area_ci(area: float, se: float) -> dict:
     return {"lower": max(0.0, area - z * se), "upper": area + z * se, "level": 95.0}
 
 
-def area_under_curve(params: dict, x, sets) -> dict:
-    """x: X values (None: row numbers 1, 2, ...); sets: Y columns; params["_sds"] (optional): each
-    data set's SD per row (replicates or entered SD/SEM and N), for the SE of the areas."""
+def _curve_points(x, ys, sds) -> list[tuple]:
+    """The complete records (X, Y, SD) of one data set, sorted by X (stable, so tied X keep their row
+    order). Sorting the records together makes the areas, their SEs and the peak bounds independent of
+    the row order: trapezoids between rows taken in table order have negative widths where X falls,
+    which cancels terms of the SE. Prism does the same (verified, Prism 11.1, third external review
+    probe: X = 2, 1, 0 gives the area, SE, interval and peak bounds of X = 0, 1, 2)."""
+    pts = [((x[r] if x is not None else r + 1.0), float(v), sds[r] if sds is not None and r < len(sds) else None)
+           for r, v in enumerate(ys)
+           if v is not None and math.isfinite(v) and (x is None or (x[r] is not None and math.isfinite(x[r])))]
+    return sorted(pts, key=lambda p: p[0])
+
+
+def area_under_curve(params: dict, x, sets, titles: list[str] | None = None) -> dict:
+    """x: X values (None: row numbers 1, 2, ...); sets: Y columns; titles: their names (default A, B,
+    ...); params["_sds"] (optional): each data set's SD per row (replicates or entered SD/SEM and N),
+    for the SE of the areas. A data set without a complete (X, Y) record reports TOO_FEW_POINTS and
+    the others are computed (verified, Prism 11.1, third external review probe: an empty second data
+    set)."""
     calc = params.get("calc", {})
     base, peak = calc.get("baseline", {}), calc.get("peak", {})
     pos_only = peak.get("calcPositivePeaksOnly", True)
@@ -147,9 +162,11 @@ def area_under_curve(params: dict, x, sets) -> dict:
     all_sds = params.get("_sds")
     for si, ys in enumerate(sets):
         sds = all_sds[si] if all_sds is not None and si < len(all_sds) else None
-        pts = [((x[r] if x is not None else r + 1.0), float(v), sds[r] if sds is not None and r < len(sds) else None)
-               for r, v in enumerate(ys)
-               if v is not None and math.isfinite(v) and (x is None or (x[r] is not None and math.isfinite(x[r])))]
+        pts = _curve_points(x, ys, sds)
+        title = titles[si] if titles is not None and si < len(titles) else chr(65 + si)
+        if not pts:
+            samples[f"col{si}"] = {"id": {"col": {"title": title, "idx": si}}, "value": {"status": "TOO_FEW_POINTS"}}
+            continue
         xs = np.array([p[0] for p in pts])
         yv = np.array([p[1] for p in pts])
         # the SE of the areas: only when every point has an SD
@@ -197,7 +214,7 @@ def area_under_curve(params: dict, x, sets) -> dict:
         for p in peaks:
             p.pop("_sign")
             p["areaPercentage"] = 100 * p["area"] / tpa if tpa else math.nan
-        samples[f"col{si}"] = {"id": {"col": {"title": chr(65 + si), "idx": si}},
+        samples[f"col{si}"] = {"id": {"col": {"title": title, "idx": si}},
                                "value": {"status": "VALID", "summary": summary,
                                          "peaks": {f"Peak {k + 1}": p for k, p in enumerate(peaks)}}}
     if x is None:
