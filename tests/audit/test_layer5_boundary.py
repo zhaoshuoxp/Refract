@@ -91,3 +91,37 @@ def test_r14_equidistant_cluster_metrics_are_unavailable():
     model = result["models"]["2"]
     assert model["cIndex"] == model["ptbiserial"] == "undefined"
     assert not {"C index", "Ptbiserial"} & result["optimalClustering"]["metrics"].keys()
+
+
+def test_survival_imbalanced_hazard_limits():
+    import json
+    import math
+
+    from refract.stats.survival import survival
+
+    for n in (680, 1000):
+        result = survival({}, [1] + [2] * n, [[1] + [None] * n, [None] + [0] * n], ["A", "B"])
+        json.dumps(result, allow_nan=False)
+        assert result["curveComparison"]["logrankMantelCoxTest"]["chiSquared"] == pytest.approx(n)
+        forward = result["ratios"]["ratio"]["value"]
+        reverse = result["ratios"]["ratioReciprocal"]["value"]
+        assert forward["mantelHaenszelHazardRatioConfidenceInterval"]["upper"] == "+inf"
+        if n == 680:
+            assert forward["mantelHaenszelHazardRatio"] == pytest.approx(math.exp(n + 1))
+            assert forward["mantelHaenszelHazardRatio"] * reverse["mantelHaenszelHazardRatio"] == pytest.approx(1)
+        else:
+            assert forward["mantelHaenszelHazardRatio"] == "+inf"
+            assert reverse["mantelHaenszelHazardRatio"] == 0
+
+
+def test_survival_extreme_median_ratio():
+    import json
+
+    from refract.stats.survival import survival
+
+    result = survival({}, [0.1, 1e308, 1.2e308], [[None, 1, 1], [1, None, None]], ["A", "B"])
+    json.dumps(result, allow_nan=False)
+    assert result["dataSummary"]["col0"]["value"]["medianSurvival"] == pytest.approx(1.1e308)
+    ratios = result["ratios"]["ratio"]["value"]
+    assert ratios["medianSurvivalRatio"] == "+inf"
+    assert 0 < ratios["medianSurvivalRatioConfidenceInterval"]["lower"] < 1.1e308

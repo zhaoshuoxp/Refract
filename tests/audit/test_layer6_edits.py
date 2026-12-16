@@ -270,3 +270,47 @@ def test_r15_select_transform_defaults_past_z():
     assert dlg.value("defs").endswith("Z, AA")
     output = run(t, "select", **dlg.values())["_tables"]["Result"]
     assert output["rows"] == [list(range(1, 28))]
+
+
+def test_analysis_undo_releases_cached_results(tmp_path):
+    from .support import normalize, same
+
+    choice, source, sets, options = case("column_stats")
+    doc = Document.new()
+    t = doc.add_table(source, with_graph=False)
+    path = str(tmp_path / "analyses.prism")
+    first = doc.add_analysis(t, choice, options, sets)
+    old = doc.results(first)
+    doc.save(path)
+    doc.undo.undo()
+    assert id(first) not in doc.created and id(first) not in doc._results
+    doc.undo.redo()
+    same(old, doc.results(first))
+    doc.undo.undo()
+    doc.set_cell(t, t.datasets[0], 0, 0, "999")
+    new = doc.add_analysis(t, choice, options, sets)
+    assert doc.results(new) != old
+    doc.save()
+    assert len(doc.written) == 1 and first.uid != new.uid
+    reopened = Document.open(path)
+    only, = reopened.project.analyses
+    assert only.uid == new.uid
+    same(normalize(doc.results(new)), normalize(reopened.results(only)))
+
+
+def test_table_undo_releases_storage_and_restores_on_redo(tmp_path):
+    doc = Document.new()
+    t = doc.add_table(table([5, 6]), with_graph=False)
+    doc.undo.undo()
+    assert not doc.new_tables
+    doc.undo.redo()
+    path = str(tmp_path / "table.prism")
+    doc.save(path)
+    doc.undo.undo()
+    doc.save()
+    assert not doc.new_tables and not doc.tables_written
+    assert not Document.open(path).project.tables
+    doc.undo.redo()
+    doc.save()
+    again, = Document.open(path).project.tables
+    assert again.datasets[0].subcolumns == t.datasets[0].subcolumns

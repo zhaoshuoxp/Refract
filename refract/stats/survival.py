@@ -13,6 +13,16 @@ import math
 import numpy as np
 from scipy import stats
 
+from .numeric import stored
+
+
+def _ratio_exp(log_value: float) -> float | str:
+    """An extreme imbalance can put an estimate or a single CI limit outside float range."""
+    try:
+        return math.exp(log_value)
+    except OverflowError:
+        return "+inf"
+
 
 def _p(value: float, alpha: float) -> dict:
     return {"value": float(value), "level": alpha, "isSignificant": bool(value < alpha), "state": "P_VALUE_EQUAL"}
@@ -74,7 +84,7 @@ def median_survival(km, z: float):
                 # the midpoint with the next event time, or with the last time on the curve when only
                 # censored subjects follow (verified, Prism stores that average)
                 nxt = next((q[0] for q in km[i + 1:] if q[2] > 0), km[-1][0])
-                med = (r[0] + nxt) / 2
+                med = r[0] + (nxt - r[0]) / 2
             break
     band = [(r[0], *_ci_loglog(r[4], r[5], z)) for r in km if r[4] > 0]
     lo = next((t for t, lower, _ in band if lower <= 0.5), math.inf)
@@ -187,22 +197,29 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
             ma, mb = meds[a][0], meds[b][0]
             if math.isfinite(ma) and math.isfinite(mb) and ma > 0 and mb > 0 and events[a] and events[b]:
                 mr = ma / mb
-                f = math.exp(zr * math.sqrt(1 / events[a] + 1 / events[b]))
-                r["medianSurvivalRatio"] = mr
-                r["medianSurvivalRatioConfidenceInterval"] = {"lower": mr / f, "upper": mr * f, "level": level}
+                margin = zr * math.sqrt(1 / events[a] + 1 / events[b])
+                log_ratio = math.log(ma) - math.log(mb)
+                r["medianSurvivalRatio"] = stored(mr)
+                r["medianSurvivalRatioConfidenceInterval"] = {
+                    "lower": _ratio_exp(log_ratio - margin), "upper": _ratio_exp(log_ratio + margin), "level": level
+                }
             # Mantel-Haenszel: exp((O-E)/V), CI exp(... +- z / sqrt(V)) for group a vs b
             va = v[0, 0]
             lmh = sign * oe[0] / va
-            r["mantelHaenszelHazardRatio"] = math.exp(lmh)
-            r["mantelHaenszelHazardRatioConfidenceInterval"] = {"lower": math.exp(lmh - zr / math.sqrt(va)),
-                                                                "upper": math.exp(lmh + zr / math.sqrt(va)), "level": level}
+            r["mantelHaenszelHazardRatio"] = _ratio_exp(lmh)
+            margin = zr / math.sqrt(va)
+            r["mantelHaenszelHazardRatioConfidenceInterval"] = {
+                "lower": _ratio_exp(lmh - margin), "upper": _ratio_exp(lmh + margin), "level": level
+            }
             if not (ex[a] > 0 and ex[b] > 0 and o[a] > 0 and o[b] > 0):
                 return r
             hr = (o[a] / ex[a]) / (o[b] / ex[b])
             se = math.sqrt(1 / ex[a] + 1 / ex[b])
             r["logrankHazardRatio"] = hr
-            r["logrankHazardRatioConfidenceInterval"] = {"lower": hr * math.exp(-zr * se), "upper": hr * math.exp(zr * se),
-                                                         "level": level}
+            log_hr = math.log(hr)
+            r["logrankHazardRatioConfidenceInterval"] = {
+                "lower": _ratio_exp(log_hr - zr * se), "upper": _ratio_exp(log_hr + zr * se), "level": level
+            }
             return r
 
         ids = [{"col": {"title": titles[i], "idx": i}} for i in range(2)]

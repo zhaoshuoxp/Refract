@@ -59,10 +59,11 @@ class Document(QObject):
         self.edited: set[int] = set()  # id() of the tables edited since opening (graphs then autoscale)
         self._edit_count: dict[int, int] = {}  # id(table) -> changes made to it (edits, undo, redo)
         self._changed_cache: dict[int, tuple] = {}  # id(table) -> (archive, edit count, differs from the file)
-        self.created: dict[int, tuple[DataTable, list[int] | None]] = {}  # id(analysis) -> its data, for new ones
+        self.created: dict[int, tuple[DataTable, list[DataSet] | None]] = {}  # id(analysis) -> its data, for new ones
         self.new_tables: dict[int, DataTable] = {}  # id -> tables created here
         self.tables_written: dict[int, str] = {}  # id(new table) -> its sheet uid in self.source
-        self.written: dict[int, str] = {}  # id(new analysis) -> its uid in self.source once saved
+        # Keep the object alive until its saved sheet is removed, even if undo history is discarded.
+        self.written: dict[int, Analysis] = {}
         self.written_content: dict[str, dict] = {}  # uid -> parameter content saved under it
         self._results: dict[int, dict] = {}  # id(analysis) -> results computed here
         # Refract graph uid -> its Prism copy in the bundle (removed when the graph goes)
@@ -300,7 +301,7 @@ class Document(QObject):
         touched: list[str] = []
         for k in drop:
             BB.remove_table(arc, self.tables_written.pop(k))
-            PW.forget(self.new_tables[k])
+            PW.forget(self.new_tables.pop(k))
             touched.append("data/")
         for t in add:
             uid = PW.insert_new_table(arc, t, getattr(self, "_table_notes", None))  # told what the bundle cannot hold
@@ -316,7 +317,6 @@ class Document(QObject):
         base, n = table.title, 2
         while table.title in names:
             table.title, n = f"{base} ({n})", n + 1
-        self.new_tables[id(table)] = table
         ng = native.default_for(table) if with_graph else None
         if ng is not None and graph_style is not None:
             ng.style = graph_style
@@ -824,7 +824,7 @@ class Document(QObject):
         live = {id(a): a for a in self.project.analyses if id(a) in self.created}
         todo_add = [a for k, a in live.items() if k not in self.written]
         todo_set = [a for k, a in live.items() if k in self.written
-                    and self.written_content.get(self.written[k]) != a.parameters["content"]]
+                    and self.written_content.get(a.uid) != a.parameters["content"]]
         todo_del = [k for k in self.written if k not in live]
         todo_set += [a for a in self.project.analyses if id(a) not in self.created and a.uid in self.saved_params
                      and a.parameters.get("content") != self.saved_params[a.uid]]
@@ -840,7 +840,7 @@ class Document(QObject):
             return []
         touched: list[str] = []
         for k in todo_del:
-            uid = self.written.pop(k)
+            uid = self.written.pop(k).uid
             AW.remove_analysis(arc, uid)
             self.written_content.pop(uid, None)
             touched.append(f"analyses/{uid}/")
@@ -848,7 +848,7 @@ class Document(QObject):
             src = self.source_of(a)
             if src is not None:
                 _fill_variable_uids(a, src[0])
-            uid = self.written.get(id(a), a.uid)
+            uid = a.uid
             AW.set_parameters(arc, uid, copy.deepcopy(a.parameters["content"]))
             if id(a) in self.written:
                 self.written_content[uid] = copy.deepcopy(a.parameters["content"])
@@ -862,12 +862,12 @@ class Document(QObject):
             uid = AW.add_analysis(arc, a.analysis_class, copy.deepcopy(a.parameters["content"]), t.sheet_uid,
                                   uids, a.title)
             a.uid = uid
-            self.written[id(a)] = uid
+            self.written[id(a)] = a
             self.written_content[uid] = copy.deepcopy(a.parameters["content"])
             touched.append(f"analyses/{uid}/")
         touched += self._empty_stale_results(arc, stored, stale + [a for a in todo_set if id(a) not in self.created])
         for a in [*all_data, *fixed]:
-            uid = self.written.get(id(a), a.uid)
+            uid = a.uid
             if uid and (not a.all_data or INP.fixed_single_input(a)):
                 t, selected = self.source_of(a)
                 if selected is None:
@@ -1036,8 +1036,8 @@ class Document(QObject):
             title, n = f"{base} ({n})", n + 1
         a = Analysis(title, cls, params, {}, [table.sheet_uid] if table.sheet_uid else [],
                      [table.datasets[i].uid for i in idx if table.datasets[i].uid], all_data=sets is None)
-        self.created[id(a)] = (table, None if sets is None else [table.datasets[i] for i in sets])
-        self.undo.push(_AddAnalysis(self, a))
+        selected = None if sets is None else [table.datasets[i] for i in sets]
+        self.undo.push(_AddAnalysis(self, a, table, selected))
         return a
 
     def set_parameters(self, a: Analysis, choice: catalog.Choice, values: dict, before: dict | None = None) -> None:
@@ -1687,6 +1687,7 @@ class _AddTable(QUndoCommand):
         self.doc, self.t = doc, t
 
     def redo(self) -> None:
+        self.doc.new_tables[id(self.t)] = self.t
         tables = self.doc.project.tables
         last = max((i for i, x in enumerate(tables) if not x.is_result), default=-1)
         tables.insert(last + 1, self.t)  # after the other data tables (result tables stay last)
@@ -1694,20 +1695,30 @@ class _AddTable(QUndoCommand):
 
     def undo(self) -> None:
         _drop(self.doc.project.tables, self.t)
+        key = id(self.t)
+        if key not in self.doc.tables_written:
+            self.doc.new_tables.pop(key, None)
+        self.doc._changed_cache.pop(key, None)
+        self.doc._edit_count.pop(key, None)
+        self.doc.edited.discard(key)
         self.doc.sheetsChanged.emit()
 
 
 class _AddAnalysis(QUndoCommand):
-    def __init__(self, doc: Document, a: Analysis):
+    def __init__(self, doc: Document, a: Analysis, table: DataTable, selected: list[DataSet] | None):
         super().__init__(f"Analyze: {a.title}")
         self.doc, self.a = doc, a
+        self.source = table, selected
 
     def redo(self) -> None:
+        self.doc.created[id(self.a)] = self.source
         self.doc.project.analyses.append(self.a)
         self.doc.sheetsChanged.emit()
 
     def undo(self) -> None:
         _drop(self.doc.project.analyses, self.a)
+        self.doc.created.pop(id(self.a), None)
+        self.doc._results.pop(id(self.a), None)
         self.doc.sheetsChanged.emit()
 
 
