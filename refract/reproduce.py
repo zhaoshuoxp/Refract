@@ -54,10 +54,14 @@ def _same_cell(a: str, b: str) -> bool:
 
 def _anchored_rows(spec: dict, rows: list[list[str]]) -> dict[int, int]:
     """Where each row holding excluded values (spec["row_anchors"]: the row as
-    exported) is in the edited CSV: in place when it still holds the same
-    cells, else the one row that does (rows deleted, inserted or moved above
-    it). Raises ValueError when no row or several rows do: the exclusions
-    cannot be placed with certainty."""
+    exported, with how many exported rows had the same cells and which of
+    them it was) is in the edited CSV: the same one of the rows that hold
+    those cells, found again where rows were deleted, inserted or moved
+    above it. Raises ValueError when no row holds them, or not as many rows
+    as at export (the row repeated, or a twin of it gone or edited): the
+    exclusions cannot be placed with certainty. An anchor of an older export
+    (row and cells only): in place when the row still holds the same cells,
+    else the one row that does."""
     width = len(spec["columns"])
 
     def same(r: int, cells: list[str]) -> bool:
@@ -66,20 +70,25 @@ def _anchored_rows(spec: dict, rows: list[list[str]]) -> dict[int, int]:
                    for j in range(width))
 
     moved: dict[int, int] = {}
-    for r, cells in spec.get("row_anchors", []):
-        if same(r, cells):
+    for anchor in spec.get("row_anchors", []):
+        r, cells = anchor[0], anchor[1]
+        copies = anchor[2] if len(anchor) > 2 else None
+        if copies is None and same(r, cells):
             continue
         found = [k for k in range(len(rows)) if same(k, cells)]
-        if len(found) != 1:
+        if (len(found) != 1) if copies is None else (len(found) != copies):
             shown = ", ".join(c for c in cells if c.strip()) or "blank"
             raise ValueError(
                 f"row {r + 1} of the exported table holds excluded values ({shown}) and the CSV "
                 + ("no longer has that row" if not found else f"has it {len(found)} times")
-                + ": rows were deleted, inserted or edited, so the exclusions cannot be placed. Restore that "
-                "row, or remove its entries from \"attributes\" in table.py (exclude again in the app and "
-                "export anew)")
-        moved[r] = found[0]
-    placed = [moved.get(r, r) for r, _ in spec.get("row_anchors", [])]
+                + (f" (exported: {copies})" if copies is not None and copies > 1 else "")
+                + ": rows were deleted, inserted, repeated or edited, so the exclusions cannot be placed. "
+                "Restore that row, or remove its entries from \"attributes\" in table.py (exclude again in the "
+                "app and export anew)")
+        k = found[anchor[3] if copies is not None and len(anchor) > 3 and 0 <= anchor[3] < len(found) else 0]
+        if k != r:
+            moved[r] = k
+    placed = [moved.get(a[0], a[0]) for a in spec.get("row_anchors", [])]
     if len(set(placed)) != len(placed):  # two exported rows found in one: one of them is gone
         raise ValueError("rows holding excluded values were deleted or repeated in the CSV, so the exclusions "
                          "cannot be placed: restore them, or remove their entries from \"attributes\" in table.py")

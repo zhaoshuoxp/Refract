@@ -494,15 +494,20 @@ def _design(choice: Choice, v: dict, table) -> dict:
     return vd
 
 
-def _build_mv(choice: Choice, v: dict, table) -> dict[str, Any]:
+def _build_mv(choice: Choice, v: dict, table, strict: bool = True) -> dict[str, Any]:
     """A Multiple-variables table's t test, curve fit or survival analysis (Prism's variableDesign):
     the parameters of the same analysis of the table Prism builds from the variables."""
     from .inputs import mv_design
 
     inner = by_key(MV_OF[choice.key])
     vd = _design(choice, v, table)
-    shaped = mv_design(choice.analysis_class, {"variableDesign": vd, "experimentalDesign": v.get("design")}, table) \
-        if table is not None else None
+    try:
+        shaped = mv_design(choice.analysis_class, {"variableDesign": vd, "experimentalDesign": v.get("design")},
+                           table) if table is not None else None
+    except ValueError:
+        if strict:
+            raise
+        shaped = None
     c = build(inner, {f.key: v[f.key] for f in inner.fields if f.key in v}, shaped)
     if choice.key == "mv_t":  # Prism's own sample reports them
         c["report"] = {**(c.get("report") or {}), "effectSizes": True}
@@ -521,10 +526,16 @@ def _build_mv(choice: Choice, v: dict, table) -> dict[str, Any]:
     return {"variableDesign": vd, **c}
 
 
-def _expected_values(text, count: int) -> list[float] | None:
+def _expected_values(text, count: int, strict: bool = True) -> list[float] | None:
     """The expected values typed for an observed-vs-expected analysis: None for a blank field (equal
     shares); otherwise one number per observed category, separated by commas or semicolons. Anything
-    else is refused instead of being replaced by equal shares silently."""
+    else is refused instead of being replaced by equal shares silently. strict=False (what a dialog
+    showed before a change, no longer fitting the data): NaN per category instead of an error."""
+    if not strict:
+        try:
+            return _expected_values(text, count)
+        except ValueError:
+            return [math.nan] * count
     text = str(text or "").strip()
     if not text:
         return None
@@ -545,14 +556,17 @@ def _expected_values(text, count: int) -> list[float] | None:
     return nums
 
 
-def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | None = None) -> dict[str, Any]:
+def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | None = None,
+          strict: bool = True) -> dict[str, Any]:
     """Parameter content for a new analysis with these option values;
     table and sets (data-set indices; None: all): the data analysed, which
-    the analyses naming data sets or variables need."""
+    the analyses naming data sets or variables need. strict=False: values
+    that no longer fit the data (what a dialog showed before the data
+    changed) are built without being refused, for comparing with new ones."""
     v = {**initial(choice), **values}
     k = choice.key
     if k in MV_OF:
-        return _build_mv(choice, v, table)
+        return _build_mv(choice, v, table, strict)
     c = copy.deepcopy(DEFAULTS[choice.analysis_class])
     alpha = float(v.get("alpha") or 0.05)
     sets = list(range(len(table.datasets))) if table is not None and sets is None else (sets or [])
@@ -688,7 +702,7 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         calc = c.setdefault("calc", {})
         calc["test"], calc["ciMethod"] = v["test"], v["ci"]
         obs = [x for x in (table.values(i, 0) if table is not None else []) if x is not None]
-        nums = _expected_values(v.get("expected"), len(obs))
+        nums = _expected_values(v.get("expected"), len(obs), strict)
         if nums is None:  # not given: equal shares
             nums = [100 / len(obs) if v["as"] == "PERCENTAGES" else sum(obs) / len(obs)] * len(obs) if obs else []
         tot = sum(obs) or 1.0
@@ -842,7 +856,18 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
 
 def options_of(choice: Choice, content: dict) -> dict[str, Any]:
     """The dialog's option values read back from parameter content (to edit
-    an existing analysis)."""
+    an existing analysis). A data set the parameters left unresolved (it was
+    deleted: {"col": {"idx": None}}) shows the dialog's default choice."""
+    v = _options_of(choice, content)
+    init = initial(choice)
+    for key, x in v.items():
+        d = init.get(key)
+        if x is None and isinstance(d, int) and not isinstance(d, bool):
+            v[key] = d
+    return v
+
+
+def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
     v = initial(choice)
     k = choice.key
     if k in MV_OF:

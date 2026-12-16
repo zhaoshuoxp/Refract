@@ -221,7 +221,7 @@ CASES = [
     ("hclust", "multivariable", [0, 2, 3, 5], {"linkage": "COMPLETE", "transform": "ROW_CENTER", "clusters": 2.0,
                                                "columns": True}),
     ("kmeans", "multivariable", [0, 2, 3], {"min": 2.0, "max": 5.0, "transform": "NONE"}),
-    ("nway", "multivariable", [3, 4, 5], {"y": 3}),
+    ("nway", "multivariable", [4, 5, 3], {"y": 3}),  # default: the first chosen variable
     ("transform", "column", None, {"y": "Y*K", "k": 3.0}),
     ("transform", "xy", None, {"y": "Y*K", "x": "LOG10(X)", "k": 3.0}),
     ("transform", "xy", None, {"y": "", "x": "X*K", "k": 2.0}),

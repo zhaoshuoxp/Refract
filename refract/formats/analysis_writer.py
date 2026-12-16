@@ -92,7 +92,7 @@ def _fill_control(content: dict, inputs: list[dict]) -> None:
     except (KeyError, TypeError):
         return
     i = col.get("idx", 0)
-    if 0 <= i < len(inputs):
+    if isinstance(i, int) and 0 <= i < len(inputs):  # None: a deleted control, left unresolved
         col.update(idx=i, title=inputs[i]["title"], uid=inputs[i]["uid"])
 
 

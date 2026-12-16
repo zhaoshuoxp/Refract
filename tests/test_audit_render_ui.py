@@ -206,8 +206,8 @@ def test_control_group_follows_its_data_set():
     assert _control(a) == 3
     doc.delete_datasets(t, [t.datasets[0], t.datasets[1]])  # New and Vehicle go
     assert t.datasets[_control(a)].title == "High dose" and _control(a) == 1
-    doc.delete_datasets(t, [t.datasets[1]])  # the control itself: the dialog's default, the first data set
-    assert _control(a) == 0
+    doc.delete_datasets(t, [t.datasets[1]])  # the control itself: unresolved, never another data set
+    assert _control(a) is None and "High dose" in doc.results(a)["error"]
     doc.undo.undo()
     assert t.datasets[_control(a)].title == "High dose"
 
@@ -224,8 +224,14 @@ def test_chosen_pairs_follow_their_data_sets():
     assert [[r["col"]["idx"] for r in p] for p in pw["selectedPairIDList"]] == [[1, 2], [2, 3]]
     gone = _remap_refs(content, {0: 0, 1: None, 2: 1}, ["A", "C"])
     pw = gone["multipleComparisons"]["pairwiseDesign"]
-    assert pw["controlID"] == {"col": {"idx": 0, "title": "A"}}  # the deleted control: the first data set
-    assert [[r["col"]["idx"] for r in p] for p in pw["selectedPairIDList"]] == [[0, 1]]  # none left: the default
+    assert pw["controlID"] == {"col": {"idx": None, "title": "B"}}  # the deleted control: unresolved
+    # every pair lost a member: kept, unresolved (never replaced by other data sets)
+    assert [[r["col"]["idx"] for r in p] for p in pw["selectedPairIDList"]] == [[0, None], [None, 1]]
+    content["multipleComparisons"]["pairwiseDesign"]["selectedPairIDList"].append(
+        [{"col": {"idx": 0}}, {"col": {"idx": 2}}])
+    pw = _remap_refs(content, {0: 0, 1: None, 2: 1}, ["A", "C"])["multipleComparisons"]["pairwiseDesign"]
+    assert [[r["col"]["idx"] for r in p] for p in pw["selectedPairIDList"]] == [[0, 1]]  # the pair that remains
+    content["multipleComparisons"]["pairwiseDesign"]["selectedPairIDList"].pop()
     assert gone["x"] == {"col": {"idx": -1}} and content["multipleComparisons"]["pairwiseDesign"]["controlID"]["col"]["idx"] == 1
 
 

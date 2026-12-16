@@ -120,7 +120,22 @@ def table_spec(t: DataTable) -> tuple[dict, list[str], list[list[str]]]:
     marked = sorted({r for d in (t.row_titles, t.x, *t.datasets) if d is not None
                      for (_s, r), v in d.cell_attributes.items() if v})
     if marked:
-        spec["row_anchors"] = [[r, [c[r] if r < len(c) else "" for c in cells]] for r in marked]
+        from .reproduce import _same_cell
+
+        def row(r: int) -> list[str]:
+            return [c[r] if r < len(c) else "" for c in cells]
+
+        def same(a: list[str], b: list[str]) -> bool:
+            return all(_same_cell(x, y) for x, y in zip(a, b, strict=True))
+
+        n = max([len(c) for c in cells] + [0])
+        anchors = []
+        for r in marked:
+            twins = [k for k in range(n) if same(row(k), row(r))]  # rows with the same cells (r among them)
+            # [row, its cells, how many rows had them at export, which of those it is]: an edited CSV with
+            # that row repeated (or a twin gone) is told from an unchanged one with genuine duplicates
+            anchors.append([r, row(r), len(twins), twins.index(r) if r in twins else 0])
+        spec["row_anchors"] = anchors
     return spec, titles, cells
 
 
@@ -310,8 +325,9 @@ Changing the data
   graphs are made from the new values with the same settings. Rows can be
   appended, inserted, deleted or moved. Excluded values (table.py, "attributes")
   stay with their rows: table.py keeps each row that holds one ("row_anchors")
-  and finds it again by its cells. If that row was deleted, edited or appears
-  twice, the scripts stop and say so rather than exclude a different value.
+  and finds it again by its cells. If that row was deleted or edited, or its
+  cells appear in more (or fewer) rows than at export, the scripts stop and say
+  so rather than exclude a different value.
   Settings can be
   changed in ANALYSES and GRAPHS; their names are those of the analysis and
   format dictionaries of refract (refract/stats/catalog.py,

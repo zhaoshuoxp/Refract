@@ -55,6 +55,8 @@ class Document(QObject):
         self.undo = QUndoStack(self)
         self.undo.cleanChanged.connect(self._clean_changed)
         self.edited: set[int] = set()  # id() of the tables edited since opening (graphs then autoscale)
+        self._edit_count: dict[int, int] = {}  # id(table) -> changes made to it (edits, undo, redo)
+        self._changed_cache: dict[int, tuple] = {}  # id(table) -> (archive, edit count, differs from the file)
         self.created: dict[int, tuple[DataTable, list[int] | None]] = {}  # id(analysis) -> its data, for new ones
         self.new_tables: dict[int, DataTable] = {}  # id -> tables created here
         self.tables_written: dict[int, str] = {}  # id(new table) -> its sheet uid in self.source
@@ -809,7 +811,27 @@ class Document(QObject):
 
     def _table_edited(self, a: Analysis) -> bool:
         src = self.source_of(a)
-        return src is not None and id(src[0]) in self.edited
+        return src is not None and self._differs_from_saved(src[0])
+
+    def _differs_from_saved(self, t: DataTable) -> bool:
+        """The table's content differs from the file as last saved (an edit
+        undone, or typed back as it was, leaves it as saved: the analyses'
+        stored results still describe it)."""
+        if id(t) not in self.edited:
+            return False
+        if self.archive is None or not t.sheet_uid or t.is_result or \
+                not self.archive.has(f"data/sheets/{t.sheet_uid}/sheet.json"):
+            return True
+        n = self._edit_count.get(id(t), 0)
+        hit = self._changed_cache.get(id(t))
+        if hit is not None and hit[0] is self.archive and hit[1] == n:
+            return hit[2]
+        try:
+            differs = PW.table_changed(self.archive, t)
+        except Exception:  # noqa: BLE001 - not comparable: taken as changed
+            differs = True
+        self._changed_cache[id(t)] = (self.archive, n, differs)
+        return differs
 
     @staticmethod
     def _empty_stale_results(arc: ZipArchive, stored: list[Analysis], seeds: list[Analysis]) -> list[str]:
@@ -841,7 +863,7 @@ class Document(QObject):
         if self.is_new(a):
             return True
         src = self.source_of(a)
-        if src is not None and id(src[0]) in self.edited:
+        if src is not None and self._differs_from_saved(src[0]):
             return True
         if a.parameters.get("content") != self.saved_params.get(a.uid):
             return True
@@ -954,9 +976,17 @@ class Document(QObject):
         if before is None:
             shown = catalog.options_of(choice, content)
             before = {f.key: shown.get(f.key) for f in choice.fields}
-        if values == before:
+        unresolved = bool(INP.deleted_refs(content))  # a data set it uses was deleted: OK chooses what is shown
+        if values == before and not unresolved:
             return
-        changed = _merge(content, catalog.build(choice, before, table, sets), catalog.build(choice, values, table, sets))
+        new = catalog.build(choice, values, table, sets)  # the proposed values: checked against the data
+        try:
+            old = catalog.build(choice, before, table, sets)
+        except ValueError:  # what was shown no longer fits the data (rows added since): compared, never refused
+            old = catalog.build(choice, before, table, sets, strict=False)
+        changed = _merge(content, old, new)
+        if unresolved:
+            changed = _resolve_from(changed, new)
         if changed != content:
             self.undo.push(_SetParameters(self, a, changed))
 
@@ -970,12 +1000,54 @@ class Document(QObject):
     # count are captured before and after it (docs/ui-spec.md §4).
     def change(self, table: DataTable, label: str, fn) -> bool:
         before = _state(table)
+        numeric = [_numeric(d) for d in table.datasets] if table.kind == "multivariable" else None
         fn()
         after = _state(table)
         if _same(before, after):
             return False
-        self.undo.push(_Change(self, table, label, before, after))
+        follow = self._follow_variable_types(table, numeric) if numeric is not None and \
+            [id(d) for d in before[2]] == [id(d) for d in after[2]] else []  # added or removed: _follow_datasets
+        if not follow:
+            self.undo.push(_Change(self, table, label, before, after))
+            return True
+        self.undo.beginMacro(label)
+        try:
+            self.undo.push(_Change(self, table, label, before, after))
+            for a, content in follow:
+                self.undo.push(_SetParameters(self, a, content))
+        finally:
+            self.undo.endMacro()
         return True
+
+    def _follow_variable_types(self, table: DataTable, numeric: list[bool]) -> list[tuple[Analysis, dict]]:
+        """A cell edit made a variable text (or numbers again): the PCA or
+        clustering analyses of all data sets that used every numeric variable
+        of the table use every numeric variable still, as a new analysis would
+        (a text label column drops out of their list, and a new, empty column
+        typed into with text never stays in it). [(analysis, new parameters)]."""
+        now = [_numeric(d) for d in table.datasets]
+        if now == numeric:
+            return []
+        out = []
+        for a in self.project.analyses:
+            content = a.parameters.get("content")
+            data = content.get("data") if isinstance(content, dict) else None
+            refs = data.get("variables") if a.analysis_class in VARIABLE_LISTS and isinstance(data, dict) else None
+            if not isinstance(refs, list) or not all(_is_ref(r) for r in refs):
+                continue
+            src = self.source_of(a)
+            if src is None or src[0] is not table or src[1] is not None:
+                continue
+            if sorted(r["col"]["idx"] for r in refs) != [i for i, n in enumerate(numeric) if n]:
+                continue  # a list of its own: kept as chosen
+            have = {r["col"]["idx"]: r for r in refs}
+            variables = [have.get(i) or {"col": {"idx": i, "title": d.title or "", **({"uid": d.uid} if d.uid else {})}}
+                         for i, d in enumerate(table.datasets) if now[i]]
+            if variables != refs:
+                changed = copy.deepcopy(content)
+                changed["data"]["variables"] = copy.deepcopy(variables)
+                out.append((a, changed))
+        return out
 
     def set_cell(self, table: DataTable, ds: DataSet, sub: int, row: int, text: str) -> None:
         self.set_cells(table, [(ds, sub, row, text)], f"Edit {table.title} row {row + 1}")
@@ -1053,6 +1125,7 @@ class Document(QObject):
             for name, v in zip(META, meta, strict=True):
                 setattr(ds, name, copy.deepcopy(v))
         self.edited.add(id(table))
+        self._edit_count[id(table)] = self._edit_count.get(id(table), 0) + 1
         self.tableEdited.emit(table)
         if renamed:
             self.sheetsChanged.emit()
@@ -1106,15 +1179,16 @@ class Document(QObject):
             cls = a.analysis_class
             if before[1] is None or cls in INP.WHOLE_TABLE | INP.VARIABLES or "variableDesign" in content \
                     or (cls == "CORRELATION" and table.x is None):
-                m, now = by_table, new  # the parameters name data sets by their index in the table
+                m, now, was = by_table, new, old  # the parameters name data sets by their index in the table
             else:  # by their index among the analysed data sets
                 after = self.source_of(a)
                 now = [new[i] for i in ((after[1] if after is not None else None) or range(len(new)))]
                 m = {k: place(now, old[i]) for k, i in enumerate(before[1])}
+                was = [old[i] for i in before[1]]
             variables = _variable_list(a, content, old, new, by_table, before[1] is None)
             if variables is None and all(v == k for k, v in m.items()):
                 continue
-            changed = _remap_refs(content, m, [d.title or "" for d in now])
+            changed = _remap_refs(content, m, [d.title or "" for d in now], [d.title or "" for d in was])
             if variables is not None:
                 changed["data"]["variables"] = variables
             if changed != content:
@@ -1200,6 +1274,23 @@ def _merge(content: dict, old: dict, new: dict) -> dict:
 _MISSING = object()
 
 
+def _resolve_from(content, built):
+    """content with each data-set reference left unresolved (its data set
+    deleted: {"col": {"idx": None}}) replaced by the reference at the same
+    place in `built` (the parameters the dialog's values build), where it
+    has one: accepting Change Parameters chooses the data set it showed."""
+    if isinstance(content, dict):
+        c = content.get("col")
+        if isinstance(c, dict) and "idx" in c and c["idx"] is None:
+            return copy.deepcopy(built) if _is_ref(built) else content
+        b = built if isinstance(built, dict) else {}
+        return {k: _resolve_from(v, b.get(k)) for k, v in content.items()}
+    if isinstance(content, list):
+        b = built if isinstance(built, list) and len(built) == len(content) else [None] * len(content)
+        return [_resolve_from(v, x) for v, x in zip(content, b, strict=True)]
+    return content
+
+
 # analyses of a Multiple-variables table that list the variables they use (data.variables)
 VARIABLE_LISTS = {"PCA", "HIERARCHICAL_CLUSTERING", "K_MEANS_CLUSTERING"}
 
@@ -1251,12 +1342,20 @@ def _is_ref(o) -> bool:
     return isinstance(c, dict) and isinstance(c.get("idx"), int) and not isinstance(c["idx"], bool)
 
 
-def _remap_refs(content: dict, m: dict[int, int | None], titles: list[str]) -> dict:
+def _remap_refs(content: dict, m: dict[int, int | None], titles: list[str],
+                old_titles: list[str] | None = None) -> dict:
     """Analysis parameters with every data-set reference moved to the data
     set's new position (m: old index -> new index, None: deleted). A
-    reference to a deleted data set falls back to the first one, as a new
-    dialog would choose; a chosen pair with a deleted data set is dropped
-    (none left: the first two, the dialog's default)."""
+    reference to a deleted data set the analysis uses is never moved to
+    another data set: it stays unresolved ({"col": {"idx": None, "title":
+    ...}}), and the analysis asks for a new choice (inputs.deleted_refs).
+    A chosen pair with a deleted data set is dropped while other pairs
+    remain (the remaining ones keep their data sets); when none would
+    remain, the pairs stay, unresolved. A reference that does not matter
+    to the analysis (the control of a design without one) falls back to
+    the first data set, as a new dialog would choose. old_titles: the
+    titles of the data sets the old indices name (an unresolved reference
+    keeps its data set's title, to say which one to choose again)."""
     gone = object()
 
     def walk(o, key=None):
@@ -1265,29 +1364,37 @@ def _remap_refs(content: dict, m: dict[int, int | None], titles: list[str]) -> d
             if _is_ref(o) and o["col"]["idx"] in m:
                 j = m[o["col"]["idx"]]
                 out["col"] = {**o["col"], "idx": gone if j is None else j}
+                i = o["col"]["idx"]
+                if j is None and "title" not in o["col"] and old_titles is not None and 0 <= i < len(old_titles):
+                    out["col"]["title"] = old_titles[i]
             return out
         if isinstance(o, list):
-            items = [walk(v) for v in o]
+            items = [walk(v, key) for v in o]
             if key == "selectedPairIDList":
-                items = [p for p in items if not (isinstance(p, list) and any(_dead(x) for x in p))]
-                if not items and o and len(titles) > 1:
-                    items = [[{"col": {"idx": 0}}, {"col": {"idx": 1}}]]
+                alive = [p for p in items if not (isinstance(p, list) and any(_dead(x) for x in p))]
+                if alive:
+                    items = alive
             return items
         return o
 
     def _dead(x) -> bool:
         return isinstance(x, dict) and isinstance(x.get("col"), dict) and x["col"].get("idx") is gone
 
-    def settle(o):
+    def settle(o, key=None, design=None):
         if isinstance(o, dict):
             if _dead(o):
-                c = {**o["col"], "idx": 0}
-                if "title" in c:
-                    c["title"] = titles[0] if titles else ""
-                o = {**o, "col": c}
-            return {k: settle(v) for k, v in o.items()}
+                c = {k: v for k, v in o["col"].items() if k != "uid"}
+                if INP.ref_in_use(key, design):
+                    c["idx"] = None  # unresolved: its title says which data set it was
+                else:
+                    c["idx"] = 0
+                    if "title" in c:
+                        c["title"] = titles[0] if titles else ""
+                return {**o, "col": c}
+            inner = o.get("type") if key == "pairwiseDesign" else design
+            return {k: settle(v, k, inner) for k, v in o.items()}
         if isinstance(o, list):
-            return [settle(v) for v in o]
+            return [settle(v, key, design) for v in o]
         return o
 
     return settle(walk(content))

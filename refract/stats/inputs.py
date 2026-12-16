@@ -283,6 +283,15 @@ def mv_design(analysis_class: str, content: dict, t: DataTable) -> DataTable | N
     xv, subj = ix(vd.get("x")), ix(vd.get("subject"))
     if resp is None:
         return None
+    paired = subj is not None and analysis_class == "T_TESTS_AND_NONPARAMETRIC" and \
+        str(content.get("experimentalDesign", "")).startswith(("PAIRED", "RATIO_PAIRED", "WILCOXON"))
+    roles = [("response", resp), ("factor", fac), ("X", xv)] + ([("subject", subj)] if paired else [])
+    used = [(name, i) for name, i in roles if i is not None]
+    for k, (name, i) in enumerate(used):  # one variable in two roles: no meaningful design
+        twin = next((n for n, j in used[:k] if j == i), None)
+        if twin is not None:
+            raise ValueError(f"the {twin} and the {name} are the same variable ({t.datasets[i].title or i}): "
+                             "choose a different variable for each")
     rv, fv = _variable(t, resp, rows), _variable(t, fac, rows) if fac is not None else ["" for _ in range(rows)]
     xs = _variable(t, xv, rows) if xv is not None else None
     keep = [r for r in range(rows) if rv[r] is not None and fv[r] is not None and (xs is None or xs[r] is not None)]
@@ -391,12 +400,58 @@ NO_SETS = ("the data sets this analysis was set up for have been deleted: analyz
            "the data sets to analyze")
 
 
+def ref_in_use(key: str | None, design: str | None) -> bool:
+    """Whether a data-set reference under `key` matters to the analysis: a pairwise design's
+    control only when comparing with a control, its chosen pairs only when comparing chosen pairs
+    (design: the enclosing pairwiseDesign's type; None: not inside one). Every other reference
+    names data the analysis reads."""
+    if not isinstance(design, str):
+        return True
+    if key == "controlID":
+        return "CONTROL" in design
+    if key in ("selectedPairIDList", "selectedPairID"):
+        return design.startswith("SELECTED")
+    return True
+
+
+def deleted_refs(content) -> list[str]:
+    """The titles of data sets the parameters still use but which were deleted: references left
+    unresolved ({"col": {"idx": None, "title": ...}}) by refract.ui.document when their data set
+    went, so that the analysis asks for a new choice instead of reading another data set."""
+    out: list[str] = []
+
+    def walk(o, key=None, design=None):
+        if isinstance(o, dict):
+            c = o.get("col")
+            if isinstance(c, dict) and "idx" in c and c["idx"] is None:
+                if ref_in_use(key, design):
+                    out.append(str(c.get("title") or "?"))
+                return
+            if key == "postTests" and o.get("type") == "NO_TESTS":
+                return
+            inner = o.get("type") if key == "pairwiseDesign" else design
+            for k, v in o.items():
+                walk(v, k, inner)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, key, design)
+
+    walk(content)
+    return list(dict.fromkeys(out))
+
+
 def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None = None,
         as_stored: bool = False) -> dict[str, Any]:
     """Compute an analysis of table t: the `content` of a results.json. as_stored: exactly as Prism
     stores it, for comparing with a file's own results (see _real_discoveries)."""
     if sets is not None and not sets:
         raise ValueError(NO_SETS)
+    gone = deleted_refs(content)
+    if gone:
+        one = len(gone) == 1
+        raise ValueError(f"{'data set' if one else 'data sets'} {', '.join(gone)}, used by this analysis, "
+                         f"{'has' if one else 'have'} been deleted: change the parameters to choose again, or "
+                         "analyze the table again")
     shaped = mv_design(analysis_class, content, t)
     if shaped is not None:
         inner = _mv_refs({k: v for k, v in content.items() if k != "variableDesign"}, shaped.mv_design)
@@ -471,8 +526,10 @@ def source(project: Project, a: Analysis) -> tuple[DataTable, list[int]] | None:
     uids = [d.uid for d in t.datasets]
     sets = [uids.index(u) for u in a.input_datasets if u in uids]
     # data sets chosen and all deleted since: an empty selection (an error asking to choose again), never
-    # every data set; no list at all (an analysis of a result sheet): the whole table
-    return t, (sets if a.input_datasets else None)
+    # every data set. That holds too for a data table's analysis saved with an empty list (its data sets
+    # deleted before the first save): not isAllDataAnalyzed, so not the whole table. No list at all for
+    # an analysis of a result sheet: the whole table
+    return t, (sets if a.input_datasets or not t.is_result else None)
 
 
 def recompute(project: Project, a: Analysis) -> dict[str, Any]:

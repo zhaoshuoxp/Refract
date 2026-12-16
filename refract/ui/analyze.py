@@ -32,8 +32,9 @@ KIND_NAMES = {"column": "Column", "grouped": "Grouped", "xy": "XY", "survival": 
               "contingency": "Contingency", "parts_of_whole": "Parts of whole", "multivariable": "Multiple variables",
               "nested": "Nested"}
 COMPARISON_TAB = {"compare", "test", "control", "pairs"}  # fields shown on the "Multiple comparisons" tab
-# models of the chosen variables: their role fields (outcome, time, event) pick among the chosen data sets
-MODEL_OF_SETS = {"MULTIPLE_LINEAR_REGRESSION", "MULTIPLE_LOGISTIC_REGRESSION", "MULTIPLE_COX_REGRESSION"}
+# analyses of the chosen variables (by choice key): their role fields (outcome, time, event, response,
+# factor, X, subject) pick among the chosen data sets
+MODEL_OF_SETS = {"mv_linear", "mv_logistic", "cox", "mv_t", "mv_nonlinear", "mv_survival", "nway"}
 XY_EACH_Y_COMPLETE = ("Prism ignores this option when X is correlated with each Y data set: each pair uses "
                       "every row with both values. The setting is kept and saved, and applies to every pair "
                       "of Y data sets.")
@@ -166,6 +167,7 @@ class ParametersDialog(QDialog):
                 tabs.addTab(page, name)
             return forms[name]
 
+        self._roles = self._role_defaults()
         main = form("Options")
         if not choice.fields:
             main.addRow(QLabel("This analysis has no options here yet; Prism's defaults are used."))
@@ -223,14 +225,13 @@ class ParametersDialog(QDialog):
         if f.kind == "variable":  # a variable of the table, by its index
             w = QComboBox()
             opts = list(range(len(self.table.datasets)))
-            if self.choice.analysis_class in MODEL_OF_SETS and self.sets:
-                # a model of the chosen variables: its outcome (time, event) is one of them; a stored
-                # analysis' own choice outside them stays shown, never silently replaced
+            if self.choice.key in MODEL_OF_SETS and self.sets:
+                # an analysis of the chosen variables: its outcome (time, event, response, factor...) is
+                # one of them; a stored analysis' own choice outside them stays shown, never silently replaced
                 keep = f.key in self._given and isinstance(value, int) and 0 <= value < len(opts)
                 opts = sorted(set(self.sets) | ({value} if keep else set()))
-                if not keep:  # the catalog's default (first, second... variable): the first, second... chosen
-                    d = f.default if isinstance(f.default, int) else 0
-                    value = self.sets[d] if 0 <= d < len(self.sets) else self.sets[0]
+                if not keep:
+                    value = self._roles[f.key]
             for i in opts:
                 w.addItem(_set_label(self.table, i), i)
             w.setCurrentIndex(max(0, w.findData(value)))
@@ -257,6 +258,23 @@ class ParametersDialog(QDialog):
             value = (min(xs) if f.key == "from" else max(xs)) if xs else 0.0
         w.setValue(float(value if value is not None else 0))
         return w
+
+    def _role_defaults(self) -> dict[str, int]:
+        """The variable each role field starts on when the analysis reads the chosen variables: the
+        catalog's default (first, second... variable) as the first, second... chosen one; a default past
+        the chosen ones takes a chosen variable no other role has, so that the roles differ where they can."""
+        if self.choice.key not in MODEL_OF_SETS or not self.sets:
+            return {}
+        fields = [f for f in self.choice.fields if f.kind == "variable"]
+        out: dict[str, int] = {}
+        for f in fields:
+            d = f.default if isinstance(f.default, int) else 0
+            if 0 <= d < len(self.sets):
+                out[f.key] = self.sets[d]
+        for f in fields:
+            if f.key not in out:
+                out[f.key] = next((i for i in self.sets if i not in out.values()), self.sets[0])
+        return out
 
     def _refill_tests(self, *_a, selected: str | None = None) -> None:
         w = self.widgets.get("test")
