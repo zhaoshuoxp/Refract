@@ -32,6 +32,11 @@ KIND_NAMES = {"column": "Column", "grouped": "Grouped", "xy": "XY", "survival": 
               "contingency": "Contingency", "parts_of_whole": "Parts of whole", "multivariable": "Multiple variables",
               "nested": "Nested"}
 COMPARISON_TAB = {"compare", "test", "control", "pairs"}  # fields shown on the "Multiple comparisons" tab
+# models of the chosen variables: their role fields (outcome, time, event) pick among the chosen data sets
+MODEL_OF_SETS = {"MULTIPLE_LINEAR_REGRESSION", "MULTIPLE_LOGISTIC_REGRESSION", "MULTIPLE_COX_REGRESSION"}
+XY_EACH_Y_COMPLETE = ("Prism ignores this option when X is correlated with each Y data set: each pair uses "
+                      "every row with both values. The setting is kept and saved, and applies to every pair "
+                      "of Y data sets.")
 
 
 def _set_label(t: DataTable, i: int) -> str:
@@ -148,6 +153,7 @@ class ParametersDialog(QDialog):
         self.choice, self.table, self.sets = choice, table, sets
         self.setWindowTitle(f"Parameters: {choice.short or choice.label}")
         self.widgets: dict[str, QWidget] = {}
+        self._given = set(values or {})  # options the caller set (the others: the catalog's defaults)
         v = {**catalog.initial(choice), **(values or {})}
         tabs = QTabWidget()
         forms: dict[str, QFormLayout] = {}
@@ -173,6 +179,9 @@ class ParametersDialog(QDialog):
             if isinstance(w, QComboBox):
                 w.currentIndexChanged.connect(self._refill_tests)
         self._refill_tests(selected=v.get("test"))
+        if choice.key == "correlation" and isinstance(self.widgets.get("pairs"), QComboBox):
+            self.widgets["pairs"].currentIndexChanged.connect(self._complete_rows_state)
+            self._complete_rows_state()
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -213,7 +222,16 @@ class ParametersDialog(QDialog):
             return w
         if f.kind == "variable":  # a variable of the table, by its index
             w = QComboBox()
-            for i in range(len(self.table.datasets)):
+            opts = list(range(len(self.table.datasets)))
+            if self.choice.analysis_class in MODEL_OF_SETS and self.sets:
+                # a model of the chosen variables: its outcome (time, event) is one of them; a stored
+                # analysis' own choice outside them stays shown, never silently replaced
+                keep = f.key in self._given and isinstance(value, int) and 0 <= value < len(opts)
+                opts = sorted(set(self.sets) | ({value} if keep else set()))
+                if not keep:  # the catalog's default (first, second... variable): the first, second... chosen
+                    d = f.default if isinstance(f.default, int) else 0
+                    value = self.sets[d] if 0 <= d < len(self.sets) else self.sets[0]
+            for i in opts:
                 w.addItem(_set_label(self.table, i), i)
             w.setCurrentIndex(max(0, w.findData(value)))
             return w
@@ -261,6 +279,18 @@ class ParametersDialog(QDialog):
         pairs = self.widgets.get("pairs")
         if pairs is not None:
             pairs.setEnabled(compare == "SELECTED_VS_SELECTED")
+
+    def _complete_rows_state(self, *_a) -> None:
+        """Correlation of X with each Y: "Only rows with every value" has no effect (Prism 11.1 ignores it
+        there, probe of 2026-12-15, stats.xy_basic): disabled and explained, its value kept as stored."""
+        from ..stats.xy_basic import XY_EACH_Y_COMPLETE_ROWS
+
+        w = self.widgets.get("complete")
+        if not isinstance(w, QCheckBox):
+            return
+        each_y = self.value("pairs") == "CONTROL_VS_ALL" and not XY_EACH_Y_COMPLETE_ROWS
+        w.setEnabled(not each_y)
+        w.setToolTip(XY_EACH_Y_COMPLETE if each_y else "")
 
     def value(self, key: str):
         w = self.widgets.get(key)

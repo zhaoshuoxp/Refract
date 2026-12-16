@@ -444,7 +444,10 @@ def kept_cells(t: DataTable, keep_empty: bool = False) -> tuple[list[str], list[
                 c = build.cell(t, j, r)[0]
                 row.append([] if c is None else Entered(t, j, r, c))
         vals.append(row)
-    keep = [r for r in range(n) if keep_empty or any(vals[r])]
+    # an excluded X excludes its whole row (as Prism plots it): left out even with keep_empty
+    gone = {r for r in range(n) if t.kind == "xy" and t.x is not None and t.x.generated is None
+            and t.x.is_excluded(0, r)}
+    keep = [r for r in range(n) if r not in gone and (keep_empty or any(vals[r]))]
     return [rows[r] for r in keep], [ds.title or "" for ds in t.datasets], [vals[r] for r in keep], keep
 
 

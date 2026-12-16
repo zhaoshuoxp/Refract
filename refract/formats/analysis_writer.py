@@ -185,6 +185,52 @@ def empty_results(arc: ZipArchive, uid: str) -> None:
     B.put_json(arc, f"analyses/{uid}/results.json", {"@class": "AnalysisResults"})
 
 
+def _sheets(arc: ZipArchive) -> dict[str, dict]:
+    """Every analysis sheet of the bundle: uid -> sheet.json."""
+    out = {}
+    for n in arc.names():
+        parts = n.split("/")
+        if len(parts) == 3 and parts[0] == "analyses" and parts[2] == "sheet.json":
+            out[parts[1]] = B.get_json(arc, n)
+    return out
+
+
+def readers_of(arc: ZipArchive, sheet_uids: set[str]) -> list[str]:
+    """The analyses reading any of these sheets (data tables or result sheets)."""
+    return [uid for uid, s in _sheets(arc).items()
+            if any(isinstance(i, dict) and i.get("uid") in sheet_uids for i in s.get("inputSheets") or [])]
+
+
+def empty_stale(arc: ZipArchive, seeds: list[str]) -> tuple[set[str], list[str]]:
+    """Empty the stored results of analyses `seeds` (their data or parameters
+    changed) and of every analysis chained off their result sheets, at any
+    depth: Prism recomputes them on open, and no reader of the file shows the
+    old values as current. Returns the uids of all those analyses and the
+    entries rewritten (results that held values)."""
+    sheets = _sheets(arc)
+    readers: dict[str, list[str]] = {}
+    for uid, s in sheets.items():
+        for i in s.get("inputSheets") or []:
+            if isinstance(i, dict) and "uid" in i:
+                readers.setdefault(i["uid"], []).append(uid)
+    seen: set[str] = set()
+    touched: list[str] = []
+    todo = list(seeds)
+    while todo:
+        uid = todo.pop()
+        if uid in seen:
+            continue
+        seen.add(uid)
+        name = f"analyses/{uid}/results.json"
+        if arc.has(name) and "content" in B.get_json(arc, name):
+            empty_results(arc, uid)
+            touched.append(name)
+        for r in sheets.get(uid, {}).get("resultSheets") or []:
+            if isinstance(r, dict) and "uid" in r:
+                todo += readers.get(r["uid"], [])
+    return seen, touched
+
+
 def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet_uid: str,
                  dataset_uids: list[str] | None = None, title: str | None = None,
                  schema_id: str | None = None) -> str:

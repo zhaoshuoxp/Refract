@@ -775,6 +775,9 @@ class Document(QObject):
             self.written_content.pop(uid, None)
             touched.append(f"analyses/{uid}/")
         for a in todo_set:
+            src = self.source_of(a)
+            if src is not None:
+                _fill_variable_uids(a, src[0])
             uid = self.written.get(id(a), a.uid)
             AW.set_parameters(arc, uid, copy.deepcopy(a.parameters["content"]))
             if id(a) in self.written:
@@ -812,24 +815,12 @@ class Document(QObject):
     def _empty_stale_results(arc: ZipArchive, stored: list[Analysis], seeds: list[Analysis]) -> list[str]:
         """Empty the stored results of `seeds` (their data or parameters
         changed) and of every analysis chained off their result sheets, at
-        any depth, as a parameter change does: Prism recomputes them on open,
-        and Refract never shows the old values as current."""
-        readers: dict[str, list[Analysis]] = {}
+        any depth, as a parameter change does (analysis_writer.empty_stale,
+        also what prism_writer.save_project does for a changed table)."""
+        stale, touched = AW.empty_stale(arc, [a.uid for a in seeds if a.uid])
         for a in stored:
-            for u in a.input_sheets:
-                readers.setdefault(u, []).append(a)
-        touched, seen, todo = [], set(), list(seeds)
-        while todo:
-            a = todo.pop()
-            if a.uid in seen:
-                continue
-            seen.add(a.uid)
-            if "content" in a.results:
-                AW.empty_results(arc, a.uid)
+            if a.uid in stale:
                 a.results = {}
-                touched.append(f"analyses/{a.uid}/results.json")
-            for r in AW.result_sheets(arc, a.uid):
-                todo += readers.get(r, [])
         return touched
 
     # ----------------------------------------------------------- analyses
@@ -838,13 +829,61 @@ class Document(QObject):
         return id(a) in self.created
 
     def stored_is_current(self, a: Analysis) -> bool:
-        """Prism's stored results still describe the data and parameters."""
+        """Prism's stored results still describe the data and parameters: of
+        this analysis and, for one chained off another's results, of every
+        analysis up the chain (an edit to the first table makes them all stale)."""
         if self.is_new(a) or not a.results.get("content"):
             return False
+        return not self._changed_since_save(a, set())
+
+    def _changed_since_save(self, a: Analysis, seen: set[int]) -> bool:
+        seen.add(id(a))
+        if self.is_new(a):
+            return True
         src = self.source_of(a)
         if src is not None and id(src[0]) in self.edited:
-            return False
-        return a.parameters.get("content") == self.saved_params.get(a.uid)
+            return True
+        if a.parameters.get("content") != self.saved_params.get(a.uid):
+            return True
+        owners = self._result_owners()
+        return any(self._changed_since_save(p, seen) for u in a.input_sheets
+                   for p in owners.get(u, []) if id(p) not in seen)
+
+    def _result_sheets(self, a: Analysis) -> list[str]:
+        """The result sheets of a stored analysis in the file as last saved (what chained analyses read)."""
+        if self.archive is None or not a.uid:
+            return []
+        cache = getattr(self, "_sheets_cache", None)
+        if cache is None or cache[0] is not self.archive:
+            cache = self._sheets_cache = (self.archive, {})
+        if a.uid not in cache[1]:
+            cache[1][a.uid] = AW.result_sheets(self.archive, a.uid)
+        return cache[1][a.uid]
+
+    def _result_owners(self) -> dict[str, list[Analysis]]:
+        """Result sheet uid -> the analysis whose results it is."""
+        out: dict[str, list[Analysis]] = {}
+        for p in self.project.analyses:
+            for r in self._result_sheets(p):
+                out.setdefault(r, []).append(p)
+        return out
+
+    def _with_chained(self, seeds: list[Analysis]) -> list[Analysis]:
+        """`seeds` and every analysis chained off their results, at any depth."""
+        readers: dict[str, list[Analysis]] = {}
+        for a in self.project.analyses:
+            for u in a.input_sheets:
+                readers.setdefault(u, []).append(a)
+        out, seen, todo = [], set(), list(seeds)
+        while todo:
+            a = todo.pop(0)
+            if id(a) in seen:
+                continue
+            seen.add(id(a))
+            out.append(a)
+            for r in self._result_sheets(a):
+                todo += readers.get(r, [])
+        return out
 
     def source_of(self, a: Analysis) -> tuple[DataTable, list[int] | None] | None:
         """The table an analysis reads and its data sets' current indices (None: all)."""
@@ -872,11 +911,13 @@ class Document(QObject):
         return r
 
     def _recompute_for(self, table: DataTable) -> None:
-        for a in self.project.analyses:
-            src = self.source_of(a)
-            if src is not None and src[0] is table:
-                self._results.pop(id(a), None)
-                self.analysisChanged.emit(a)
+        """The table changed: its analyses, and those chained off their
+        results, are computed anew and their views told (stale at once)."""
+        seeds = [a for a in self.project.analyses
+                 if (src := self.source_of(a)) is not None and src[0] is table]
+        for a in self._with_chained(seeds):
+            self._results.pop(id(a), None)
+            self.analysisChanged.emit(a)
 
     def add_analysis(self, table: DataTable, choice: catalog.Choice, values: dict,
                      sets: list[int] | None = None) -> Analysis:
@@ -920,8 +961,9 @@ class Document(QObject):
             self.undo.push(_SetParameters(self, a, changed))
 
     def _parameters_changed(self, a: Analysis) -> None:
-        self._results.pop(id(a), None)
-        self.analysisChanged.emit(a)
+        for x in self._with_chained([a]):
+            self._results.pop(id(x), None)
+            self.analysisChanged.emit(x)
 
     # ------------------------------------------------------------ editing
     # Every change is one undo step: the table's cells, cell metadata and row
@@ -1069,9 +1111,12 @@ class Document(QObject):
                 after = self.source_of(a)
                 now = [new[i] for i in ((after[1] if after is not None else None) or range(len(new)))]
                 m = {k: place(now, old[i]) for k, i in enumerate(before[1])}
-            if all(v == k for k, v in m.items()):
+            variables = _variable_list(a, content, old, new, by_table, before[1] is None)
+            if variables is None and all(v == k for k, v in m.items()):
                 continue
             changed = _remap_refs(content, m, [d.title or "" for d in now])
+            if variables is not None:
+                changed["data"]["variables"] = variables
             if changed != content:
                 self.undo.push(_SetParameters(self, a, changed))
         for ng in self.project.native_graphs:
@@ -1153,6 +1198,51 @@ def _merge(content: dict, old: dict, new: dict) -> dict:
 
 
 _MISSING = object()
+
+
+# analyses of a Multiple-variables table that list the variables they use (data.variables)
+VARIABLE_LISTS = {"PCA", "HIERARCHICAL_CLUSTERING", "K_MEANS_CLUSTERING"}
+
+
+def _numeric(ds: DataSet) -> bool:
+    """A variable of numbers only (a text cell makes it categorical; excluded cells do not count)."""
+    return not any(c.strip() and to_number(c) is None and not ds.is_excluded(0, r)
+                   for r, c in enumerate(ds.subcolumns[0] if ds.subcolumns else []))
+
+
+def _variable_list(a: Analysis, content: dict, old: list[DataSet], new: list[DataSet],
+                   m: dict[int, int | None], all_data: bool) -> list | None:
+    """The data.variables list of a PCA or clustering after the table's data
+    sets changed (old -> new, m: old index -> new index). An analysis of all
+    data sets that used every numeric variable uses every numeric variable of
+    the table still (one added is used too), as a new analysis would; any
+    other list keeps its variables, at their new places, without the deleted
+    ones (a deleted variable is not replaced by another). None: no such list,
+    or nothing to change."""
+    data = content.get("data")
+    refs = data.get("variables") if a.analysis_class in VARIABLE_LISTS and isinstance(data, dict) else None
+    if not isinstance(refs, list) or not all(_is_ref(r) for r in refs):
+        return None
+    was = [r["col"]["idx"] for r in refs]
+    if all_data and sorted(was) == [i for i, d in enumerate(old) if _numeric(d)]:
+        out = [{"col": {"idx": i, "title": d.title or "", **({"uid": d.uid} if d.uid else {})}}
+               for i, d in enumerate(new) if _numeric(d)]
+    else:
+        out = [{**r, "col": {**r["col"], "idx": m[r["col"]["idx"]]}} for r in refs
+               if m.get(r["col"]["idx"]) is not None]
+    return None if out == refs else out
+
+
+def _fill_variable_uids(a: Analysis, t: DataTable) -> None:
+    """Complete data.variables entries without a uid (a variable added since:
+    its data set got its uid when the table was written), as Prism needs."""
+    content = a.parameters.get("content")
+    data = content.get("data") if isinstance(content, dict) else None
+    refs = data.get("variables") if a.analysis_class in VARIABLE_LISTS and isinstance(data, dict) else None
+    for r in refs if isinstance(refs, list) else []:
+        i = r["col"]["idx"] if _is_ref(r) else None
+        if i is not None and 0 <= i < len(t.datasets) and "uid" not in r["col"] and t.datasets[i].uid:
+            r["col"].update(title=t.datasets[i].title or "", uid=t.datasets[i].uid)
 
 
 def _is_ref(o) -> bool:

@@ -125,10 +125,9 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
     if t.row_titles is not None:
         cells = t.row_titles.subcolumns[0] if t.row_titles.subcolumns else []
         row_titles = [(cells[r] if r < len(cells) else "") or f"Row {r + 1}" for r in range(rows)]
-    x = t.x_values() if t.x is not None else None
+    x = t.x_values() if t.x is not None else None  # an excluded X: None (its row is left out)
     if x is not None:
-        x = [(v if not (t.x.is_excluded(0, r) if t.x.generated is None else False) else None)
-             for r, v in enumerate((x + [None] * rows)[:rows])]
+        x = (x + [None] * rows)[:rows]
     return Inputs(columns, titles, row_titles, x, summary, row_means)
 
 
@@ -361,10 +360,16 @@ def _real_discoveries(out, content: dict) -> None:
     walk(out)
 
 
+NO_SETS = ("the data sets this analysis was set up for have been deleted: analyze the table again and choose "
+           "the data sets to analyze")
+
+
 def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None = None,
         as_stored: bool = False) -> dict[str, Any]:
     """Compute an analysis of table t: the `content` of a results.json. as_stored: exactly as Prism
     stores it, for comparing with a file's own results (see _real_discoveries)."""
+    if sets is not None and not sets:
+        raise ValueError(NO_SETS)
     shaped = mv_design(analysis_class, content, t)
     if shaped is not None:
         inner = _mv_refs({k: v for k, v in content.items() if k != "variableDesign"}, shaped.mv_design)
@@ -426,9 +431,13 @@ def source(project: Project, a: Analysis) -> tuple[DataTable, list[int]] | None:
     t = next((t for t in project.tables if t.sheet_uid and t.sheet_uid in a.input_sheets), None)
     if t is None:
         return None
+    if a.all_data:
+        return t, None  # isAllDataAnalyzed: data sets added later too
     uids = [d.uid for d in t.datasets]
     sets = [uids.index(u) for u in a.input_datasets if u in uids]
-    return t, (None if a.all_data else sets or None)  # isAllDataAnalyzed: data sets added later too
+    # data sets chosen and all deleted since: an empty selection (an error asking to choose again), never
+    # every data set; no list at all (an analysis of a result sheet): the whole table
+    return t, (sets if a.input_datasets else None)
 
 
 def recompute(project: Project, a: Analysis) -> dict[str, Any]:

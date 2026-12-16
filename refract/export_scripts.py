@@ -115,6 +115,12 @@ def table_spec(t: DataTable) -> tuple[dict, list[str], list[list[str]]]:
         for s, col in enumerate(d.subcolumns):
             add("set", i, s, col, _label(t, d, s, len(d.subcolumns)))
     spec["columns"] = columns
+    # excluded values (and other cell attributes) are bound to rows: each such row as the CSV holds it,
+    # so loading an edited CSV finds the row again where rows were deleted, inserted or moved
+    marked = sorted({r for d in (t.row_titles, t.x, *t.datasets) if d is not None
+                     for (_s, r), v in d.cell_attributes.items() if v})
+    if marked:
+        spec["row_anchors"] = [[r, [c[r] if r < len(c) else "" for c in cells]] for r in marked]
     return spec, titles, cells
 
 
@@ -301,7 +307,12 @@ Running the scripts
 
 Changing the data
   Edit the CSV (keep its columns), run the scripts again: the analyses and
-  graphs are made from the new values with the same settings. Settings can be
+  graphs are made from the new values with the same settings. Rows can be
+  appended, inserted, deleted or moved. Excluded values (table.py, "attributes")
+  stay with their rows: table.py keeps each row that holds one ("row_anchors")
+  and finds it again by its cells. If that row was deleted, edited or appears
+  twice, the scripts stop and say so rather than exclude a different value.
+  Settings can be
   changed in ANALYSES and GRAPHS; their names are those of the analysis and
   format dictionaries of refract (refract/stats/catalog.py,
   refract/render/formatting.py).

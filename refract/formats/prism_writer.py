@@ -239,12 +239,25 @@ def write_table(arc: ZipArchive, t: DataTable) -> list[str]:
 
 
 def save_project(src: str | bytes, project: Project, out_path: str | None = None) -> tuple[bytes, list[str]]:
-    """Apply the project's table edits onto the source bundle."""
+    """Apply the project's table edits onto the source bundle. The stored
+    results of the analyses of a changed table, and of those chained off
+    theirs, are emptied (Prism recomputes them on open; nothing reads the old
+    values as current), in the file and in `project`."""
+    from . import analysis_writer as AW
+
     arc = ZipArchive.from_bytes(src) if isinstance(src, bytes) else ZipArchive.open(src)
     touched: list[str] = []
+    changed: set[str] = set()
     for t in project.tables:
         if t.sheet_uid and not t.is_result and table_changed(arc, t):
             touched += write_table(arc, t)
+            changed.add(t.sheet_uid)
+    if changed:
+        stale, more = AW.empty_stale(arc, AW.readers_of(arc, changed))
+        touched += more
+        for a in project.analyses:
+            if a.uid in stale and "content" in a.results:
+                a.results = {}
     out = arc.to_bytes()
     if out_path:
         write_atomic(out_path, out)

@@ -19,7 +19,14 @@ import math
 import os
 from typing import Any
 
-from .model.document import Analysis, DataSet, DataTable, NativeGraph, Project
+from .model.document import (
+    Analysis,
+    DataSet,
+    DataTable,
+    NativeGraph,
+    Project,
+    to_number,
+)
 
 ENCODING = "utf-8-sig"  # a BOM, so spreadsheet apps read non-ASCII titles right
 
@@ -30,10 +37,53 @@ def _attributes(items: list) -> dict[tuple[int, int], set[str]]:
     return {(int(s), int(r)): set(names) for s, r, names in items}
 
 
-def _dataset(d: dict, subcolumns: list[list[str]]) -> DataSet:
+def _dataset(d: dict, subcolumns: list[list[str]], moved: dict[int, int] | None = None) -> DataSet:
+    attrs = _attributes(d.get("attributes", []))
+    if moved:
+        attrs = {(s, moved.get(r, r)): v for (s, r), v in attrs.items()}
     return DataSet(d["title"], subcolumns, role=d.get("role", "Y"), format=d.get("format"), uid=d.get("uid"),
-                   cell_attributes=_attributes(d.get("attributes", [])), generated=d.get("generated"),
+                   cell_attributes=attrs, generated=d.get("generated"),
                    formula=d.get("formula"), decimals=d.get("decimals"), variable=d.get("variable"))
+
+
+def _same_cell(a: str, b: str) -> bool:
+    """The same cell, also where a spreadsheet rewrote a number ("1.50" for "1.5")."""
+    x, y = to_number(a), to_number(b)
+    return x == y if x is not None and y is not None else a.strip() == b.strip()
+
+
+def _anchored_rows(spec: dict, rows: list[list[str]]) -> dict[int, int]:
+    """Where each row holding excluded values (spec["row_anchors"]: the row as
+    exported) is in the edited CSV: in place when it still holds the same
+    cells, else the one row that does (rows deleted, inserted or moved above
+    it). Raises ValueError when no row or several rows do: the exclusions
+    cannot be placed with certainty."""
+    width = len(spec["columns"])
+
+    def same(r: int, cells: list[str]) -> bool:
+        row = rows[r] if r < len(rows) else []
+        return all(_same_cell(row[j] if j < len(row) else "", cells[j] if j < len(cells) else "")
+                   for j in range(width))
+
+    moved: dict[int, int] = {}
+    for r, cells in spec.get("row_anchors", []):
+        if same(r, cells):
+            continue
+        found = [k for k in range(len(rows)) if same(k, cells)]
+        if len(found) != 1:
+            shown = ", ".join(c for c in cells if c.strip()) or "blank"
+            raise ValueError(
+                f"row {r + 1} of the exported table holds excluded values ({shown}) and the CSV "
+                + ("no longer has that row" if not found else f"has it {len(found)} times")
+                + ": rows were deleted, inserted or edited, so the exclusions cannot be placed. Restore that "
+                "row, or remove its entries from \"attributes\" in table.py (exclude again in the app and "
+                "export anew)")
+        moved[r] = found[0]
+    placed = [moved.get(r, r) for r, _ in spec.get("row_anchors", [])]
+    if len(set(placed)) != len(placed):  # two exported rows found in one: one of them is gone
+        raise ValueError("rows holding excluded values were deleted or repeated in the CSV, so the exclusions "
+                         "cannot be placed: restore them, or remove their entries from \"attributes\" in table.py")
+    return moved
 
 
 def load_table(spec: dict, csv_path: str) -> DataTable:
@@ -44,7 +94,10 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
     edited: values typed below a column's exported length and rows appended
     or deleted are taken as they are (a column keeps its exported length
     unless it has values further down; the table's row count follows the
-    CSV's)."""
+    CSV's). Excluded values follow their rows: a row holding one is found
+    again by its cells where rows above it were deleted, inserted or moved,
+    and loading stops with a ValueError when that row is gone, edited or
+    repeated (_anchored_rows)."""
     with open(csv_path, newline="", encoding=ENCODING) as f:
         rows = list(csv.reader(f))[1:]  # the first row: column titles
     cols: dict[tuple, list[str]] = {}
@@ -54,6 +107,7 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
         filled = max((r + 1 for r, c in enumerate(cells) if c.strip()), default=0)
         cols[(part, ds, sub)] = cells[:max(length, filled)]
     n_rows = max([spec["n_rows"] + len(rows) - exported] + [len(c) for c in cols.values()] + [0])
+    moved = _anchored_rows(spec, rows)
 
     def subcolumns(part: str, ds: int, n: int) -> list[list[str]]:
         return [cols.get((part, ds, s), []) for s in range(n)]
@@ -64,9 +118,9 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
             return None
         if name == "subcolumn_titles":
             return _dataset(d, d["cells"])
-        return _dataset(d, subcolumns(name, 0, d["subcolumns"]))
+        return _dataset(d, subcolumns(name, 0, d["subcolumns"]), moved)
 
-    sets = [_dataset(d, subcolumns("set", i, d["subcolumns"])) for i, d in enumerate(spec["datasets"])]
+    sets = [_dataset(d, subcolumns("set", i, d["subcolumns"]), moved) for i, d in enumerate(spec["datasets"])]
     return DataTable(spec["title"], spec["kind"], spec["data_format"], sets, n_rows,
                      replicates=spec["replicates"], row_titles=part("row_titles"), x=part("x"),
                      subcolumn_titles=part("subcolumn_titles"), sheet_uid=spec.get("sheet_uid"),

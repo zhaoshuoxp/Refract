@@ -105,13 +105,17 @@ class DataTable:
             n += len(self.x.subcolumns)
         return n
 
-    def x_values(self) -> list[float | None]:
+    def x_values(self, include_excluded: bool = False) -> list[float | None]:
+        """The X of each row (None: blank). An excluded X value is None too
+        unless include_excluded: Prism treats an excluded X as excluding the
+        whole point, so analyses, transforms and graphs all leave that row out."""
         if self.x is None:
             return []
         if self.x.generated is not None:
             g = self.x.generated
             return [g["start"] + i * g["interval"] for i in range(self.n_rows)]
-        return [to_number(c) for c in self.x.subcolumns[0]]
+        return [None if (not include_excluded and self.x.is_excluded(0, r)) else to_number(c)
+                for r, c in enumerate(self.x.subcolumns[0])]
 
     def values(self, ds: int, sub: int = 0, include_excluded: bool = False) -> list[float | None]:
         d = self.datasets[ds]

@@ -210,7 +210,7 @@ CASES = [
     ("mv_corr", "multivariable", [0, 2, 3], {"design": "NONPARAMETRIC", "one_tailed": True, "complete": True,
                                              "level": 90.0}),
     ("mv_linear", "multivariable", [2, 3, 0], {"y": 3}),
-    ("mv_logistic", "multivariable", [1, 2, 3], {"y": 1}),
+    ("mv_logistic", "multivariable", [1, 2, 3], {"y": 2}),  # default: the first chosen variable
     ("cox", "multivariable", [0, 1, 2, 3], {"time": 2}),
     ("pca", "multivariable", [0, 2, 3], {"method": "SPECIFIC_NUMBER", "components": 3.0}),
     ("mv_desc", "multivariable", None, {"level": 90.0, "more": True}),
