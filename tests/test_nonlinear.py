@@ -74,7 +74,8 @@ def test_rout_eliminates_a_planted_outlier():
     o = r["outliers"]["col0"]["value"]
     assert o["outliersCount"] == 1 and o["outliersList"][0]["id"] == [0, 5, 0]
     fit = r["models"]["col0"]["value"]
-    assert fit["dataSummary"]["yValuesAnalyzed"] == 12 and fit["dataSummary"]["outliersCount"] == 1
+    summary = r["dataSummary"]["col0"]["value"]  # beside the models, as Prism stores it
+    assert "dataSummary" not in fit and summary["yValuesAnalyzed"] == 12 and summary["outliersCount"] == 1
     clean = [v for i, v in enumerate(y) if i != 5]
     slope, _ = np.polyfit([v for i, v in enumerate(x) if i != 5], clean, 1)
     assert math.isclose(fit["parameters"]["Slope"]["estimate"], slope, rel_tol=1e-9)

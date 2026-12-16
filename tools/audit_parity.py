@@ -67,6 +67,10 @@ KNOWN_FIELDS = {
     # Y = [0, 1, 2, 0, 1, 2] + 1e13: Prism calls the fit PERFECT_FIT (no SE, no test) next to its own R2 of
     # 0.2286 and Sy.x of 0.878, a perfect-fit test relative to the baseline; Refract fits it (E-audit5)
     ("g", "lin_big_y"): ("model/status", "Slope/significanceTest/status"),
+    # the number of steps Prism's optimiser took (4 for the line, 9 for the 4PL): an implementation
+    # detail of its fitting loop that Refract does not reproduce (every estimate agrees)
+    ("g", "nl_empty_line"): ("iterationCount",),
+    ("g", "nl_empty_log_4p"): ("iterationCount",),
 }
 
 
@@ -681,7 +685,11 @@ def statuses(d, path: str = "") -> dict[str, str]:
             if (k == "id" and path) or str(k).startswith("_"):
                 continue
             if isinstance(v, dict) and "value" in v and isinstance(v.get("id"), dict):
-                k, v = INP._sig(v["id"]) or k, v["value"]
+                sig = INP._sig(v["id"])
+                if not sig:  # an entry with an empty identity (a fit's parameter per data set): no level,
+                    out.update(statuses(v["value"], path))  # as in INP.leaves
+                    continue
+                k, v = sig, v["value"]
             p = f"{path}/{k}" if path else str(k)
             if k in ("status", "error") and isinstance(v, str):
                 out[p] = v

@@ -107,6 +107,12 @@ def test_nonlinear_fits_ignore_empty_data_sets_anywhere(equation):
         assert m["value"]["status"] == "COMPLETED"
         for name, par in alone["parameters"].items():
             assert m["value"]["parameters"][name]["estimate"] == pytest.approx(par["estimate"], rel=1e-6)
+            assert m["value"]["parameters"][name]["dsList"] == [pos]  # Prism: the data set's own index
+        # Prism's form: each data set's counts beside the models, keyed like them, ids kept
+        assert set(out["dataSummary"]) == set(models) and "dataSummary" not in m["value"]
+        assert out["dataSummary"][f"col{pos}"] == {"id": {"col": {"title": chr(65 + pos), "idx": pos}},
+                                                   "value": {"xValuesAnalyzed": 8.0, "yValuesAnalyzed": 8.0,
+                                                             "yValuesSkipped": 0.0}}
         curve = out["_tables"]["Curve"]
         assert curve["columns"][1:] == [m["id"]["col"]["title"] for m in models.values()]
     # no data set with a point: Prism's INVALID_DATA (its own results for such tables); an empty data

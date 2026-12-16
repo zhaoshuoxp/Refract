@@ -474,19 +474,21 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
             desc = out["descriptiveStatistics"]  # Prism: sample1 the second level, sample2 the first
             out["descriptiveStatistics"] = {"sample1": desc.pop("col1"), "sample2": desc.pop("col0"), **desc}
         if analysis_class == "NONLINEAR_REGRESSION":  # Prism: each group's data summary beside the models
-            summ = {}
+            summ = dict(out.get("dataSummary") or {})  # the plain fits' (engine), or each fit's own
             for key, m in (out.get("models") or {}).items():
                 v = m.get("value") if isinstance(m, dict) else None
                 if isinstance(v, dict) and "dataSummary" in v:
                     ident = m.get("id") or {}
-                    ds = dict(v.pop("dataSummary"))
-                    j = (ident.get("col") or {}).get("idx")
-                    if isinstance(j, int) and 0 <= j < len(shaped.datasets):  # not the other groups' rows
-                        other = sum(1 for c in shaped.datasets[j].subcolumns[0] if c == "")
-                        for f in ("xValuesAnalyzed", "yValuesSkipped"):
-                            if isinstance(ds.get(f), (int, float)):
-                                ds[f] = max(0, ds[f] - other)
-                    summ[key] = {"id": {k: x for k, x in ident.items() if k != "model"}, "value": ds}
+                    summ[key] = {"id": {k: x for k, x in ident.items() if k != "model"},
+                                 "value": dict(v.pop("dataSummary"))}
+            for e in summ.values():
+                ds = e["value"]
+                j = ((e.get("id") or {}).get("col") or {}).get("idx")
+                if isinstance(j, int) and 0 <= j < len(shaped.datasets):  # not the other groups' rows
+                    other = sum(1 for c in shaped.datasets[j].subcolumns[0] if c == "")
+                    for f in ("xValuesAnalyzed", "yValuesSkipped"):
+                        if isinstance(ds.get(f), (int, float)):
+                            ds[f] = max(0, ds[f] - other)
             if summ:
                 out["dataSummary"] = summ
         return _mv_ids(out, shaped.mv_design)

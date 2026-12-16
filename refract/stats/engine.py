@@ -522,6 +522,24 @@ def two_group_descriptives(out: dict, columns: list, titles: list[str], params: 
     return {**out, "descriptiveStatistics": desc}
 
 
+def _nl_stored_form(out: dict) -> None:
+    """Per-data-set nonlinear fits in the form Prism stores them (verified on every Prism-saved
+    nonlinear result in the corpus, also with an empty data set left out): each parameter names the
+    data set it belongs to (dsList: the data set's index in the analysis, kept when empty data sets
+    are left out), and each data set's counts sit in a top-level dataSummary beside the models, not
+    inside the fit. Prism's iterationCount (its optimiser's step count) is not reproduced."""
+    summary = {}
+    for key, m in out["models"].items():
+        v, col = m["value"], m["id"]["col"]
+        for par in (v.get("parameters") or {}).values():
+            if isinstance(par, dict) and "estimate" in par:
+                par["dsList"] = [col["idx"]]
+        if isinstance(v.get("dataSummary"), dict):
+            summary[key] = {"id": {"col": dict(col)}, "value": v.pop("dataSummary")}
+    if summary:
+        out["dataSummary"] = summary
+
+
 def compute(analysis_class: str, params: dict[str, Any], columns: list,
             titles: list[str] | None = None, row_titles: list[str] | None = None,
             x_values: list | None = None) -> dict[str, Any]:
@@ -626,6 +644,7 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
                               "value": NL.fit_dataset(params, x_values or [], columns[i], i, data_format=fmt)}
                   for i in kept}
         out = {"status": {"error": "VALID", "warning": []}, "models": models}
+        _nl_stored_form(out)
         outl = {k: m["value"].pop("_outliers") for k, m in models.items() if "_outliers" in m["value"]}
         fits = [m["value"] for m in models.values()]
         if all(isinstance(f.get("parameters", {}).get(p, {}).get("estimate"), float) for f in fits
