@@ -49,10 +49,7 @@ KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
          ("d", "pca_pa_0"), ("d", "pca_pa_1"), ("d", "pca_pa_2"),
          # Mean/SD/N with a blank SD (N > 1): Prism takes the SD as the largest double (SE 5.7e307) and
          # reports t = 0, P = 1 next to a variance test with P = 0; Refract has no data for that group
-         ("e", "sum_col_blank_sd"),
-         # open when this set was recorded (E-audit4), fixed separately: Cox regression with a third event
-         # code (Prism skips the row), AICc with no residual degrees of freedom (Prism: "undefined")
-         ("f", "cox_codes"), ("f", "cox_codes_swap"), ("f", "mvlin_n4"), ("f", "mvlog_n3")}
+         ("e", "sum_col_blank_sd")}
 # Accepted differences in single fields: (set, case) -> path fragments
 KNOWN_FIELDS = {
     # the status strings only (every number agrees): a Mann-Whitney test of two constant groups is

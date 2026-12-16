@@ -158,12 +158,13 @@ def multiple_linear(params: dict, columns, titles) -> dict:
            "rmse": math.sqrt(ss / (n - 1)), "aicc": _aicc(n * math.log(ss / n) if ss > 0 else None, n, k)}
     out = {"equation": "", "anovaTable": anova, "model": model, "goodnessOfFit": gof}
     nt = {}
+    fewest = {name: nmin for _, name, _, nmin in NT.TESTS}  # the residuals: the same minimum sizes (E-audit4)
     for flag, key, fn in (("normalityTestDP", "dAgostinoPearsonTest", NT.dagostino_pearson),
                           ("normalityTestAD", "andersonDarlingTest", NT.anderson_darling),
                           ("normalityTestSW", "shapiroWilkTest", NT.shapiro_wilk),
                           ("normalityTestKS", "kolmogorovSmirnovTest", NT.kolmogorov_smirnov)):
         if diag.get(flag):
-            nt[key] = fn(res, alpha)
+            nt[key] = {"status": "TOO_FEW_POINTS"} if len(res) < fewest[key] else fn(res, alpha)
     if nt:
         out["normalityTests"] = nt
     total = len(columns[yi])
@@ -221,14 +222,17 @@ def hosmer_lemeshow(p, y, groups: int = 10):
     (verified on a Prism sample with ties and 4 Prism runs without: only this
     quantile rule fits all)."""
     q = np.quantile(p, np.linspace(0, 1, groups + 1), method="weibull")
-    chi = 0.0
+    chi, used = 0.0, 0
     for i in range(groups):
         sel = (p > q[i]) if i else (p >= q[0])
         idx = np.where(sel & (p <= q[i + 1]))[0]
         if not len(idx):
             continue
+        used += 1
         o, e, m = y[idx].sum(), p[idx].sum(), len(idx)
         chi += (o - e) ** 2 / (e * (1 - e / m)) if 0 < e < m else 0.0
+    if used < 3:  # fewer than three groups of predicted probabilities: Prism's INVALID (E-audit4)
+        return None, groups - 2
     return float(chi), groups - 2
 
 
@@ -339,7 +343,8 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
     ht = {}
     if diag.get("hlTest"):
         chi, dfh = hosmer_lemeshow(pr, y)
-        ht["hlTest"] = {"status": "VALID", "statistic": chi, "pValue": _p(stats.chi2.sf(chi, dfh), alpha)}
+        ht["hlTest"] = {"status": "INVALID"} if chi is None else \
+            {"status": "VALID", "statistic": chi, "pValue": _p(stats.chi2.sf(chi, dfh), alpha)}
     if diag.get("likelihoodRatioTest"):
         ht["likelihoodRatioTest"] = {"status": "VALID", "statistic": lr, "pValue": _p(stats.chi2.sf(lr, p - 1), alpha)}
     if ht:

@@ -563,7 +563,11 @@ class MainWindow(QMainWindow):
         choice, sets = d.choice(), d.selected_sets()
         p = ParametersDialog(choice, table, sets, parent=self)
         if p.exec():
-            self.analyze(table, choice.key, p.values(), sets)
+            try:
+                self.analyze(table, choice.key, p.values(), sets)
+            except ValueError as e:  # parameters that cannot be used (e.g. expected values that are not numbers)
+                self._select_after = None
+                QMessageBox.warning(self, APP_NAME, f"The analysis was not created: {e}")
 
     def rename_table_dialog(self) -> None:
         from PySide6.QtWidgets import QInputDialog
@@ -583,7 +587,10 @@ class MainWindow(QMainWindow):
         a = analysis or (v.analysis if isinstance(v, ResultView) else None)
         p = parameters_dialog(self.doc, a, self)
         if p is not None and p.exec():
-            self.doc.set_parameters(a, p.choice, p.values(), p.shown)
+            try:
+                self.doc.set_parameters(a, p.choice, p.values(), p.shown)
+            except ValueError as e:
+                QMessageBox.warning(self, APP_NAME, f"The parameters were not changed: {e}")
 
     def _sheets_changed(self) -> None:
         cur = self.nav.currentItem()

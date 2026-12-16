@@ -148,7 +148,7 @@ LABELS = {
     "colsACBDRows": "(AC vs BD) by row", "colsABCDColsACBD": "(AB vs CD) by (AC vs BD)",
     "ordinaryAnovaModel": "ANOVA",
     # clustering
-    "models": "Number of clusters", "iterationCount": "Iterations", "wcss": "WCSS (within-cluster sum of squares)",
+    "models": "Models", "iterationCount": "Iterations", "wcss": "WCSS (within-cluster sum of squares)",
     "percentOfTotalVariation": "% of total variation within clusters",
     "percentOfExplainedVariation": "% of variation explained", "silhouetteScore": "Silhouette score",
     "gap": "Gap statistic", "logWObserved": "log(W) observed", "logWExpected": "log(W) expected",
@@ -561,6 +561,7 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
     pages: list[Page] = []
     summary = Table("", ["Value"], [Row(k, [v]) for k, v in (meta or [])] + _outcome_rows(content))
     extra: list[Page] = []
+    clusters = "optimalClustering" in content  # k-means: its models are keyed by the number of clusters
 
     def visit(d: dict, level: int, into: Table, page_name: str | None = None) -> None:
         combos, used = _combined(d, s)
@@ -615,8 +616,9 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
                 into.rows.append(Row(ci_label(k, v), [ci_text(v, s)], level))
             elif isinstance(v, dict):
                 n0 = len(into.rows)
-                into.rows.append(Row(label(k), [""], level, head=True))
-                visit(_collapse(label(k), v), level + 1, into)
+                name = "Number of clusters" if k == "models" and clusters else label(k)
+                into.rows.append(Row(name, [""], level, head=True))
+                visit(_collapse(name, v), level + 1, into)
                 if len(into.rows) == n0 + 1:
                     into.rows.pop()
             else:

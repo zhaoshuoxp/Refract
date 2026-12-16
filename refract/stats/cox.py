@@ -272,5 +272,9 @@ def cox_from_params(params: dict, columns, titles) -> dict:
                "censoredCount": n - events, "eventsCount": events, "parTotal": p,
                "censoredEventsRatio": (n - events) / events if events else math.inf,
                "censoredObservationsRatio": (n - events) / n, "eventsParRatio": events / p}
-    return {"status": {"error": "VALID", "warning": ["INTERPOLATION_UNDEFINED_VARIABLE"]},
+    # rows with every covariate but no usable time/outcome are what Prism interpolates; without any, it
+    # warns (25 stored analyses; a row skipped for a third outcome code counts as one: E-audit4)
+    candidates = [r for r in range(n_total) if r not in keep and all(r < len(c) and c[r] is not None for c in xcols)]
+    warn = [] if candidates else ["INTERPOLATION_UNDEFINED_VARIABLE"]
+    return {"status": {"error": "VALID", "warning": warn},
             "models": {"Model 1": out_model}, "dataSummary": summary}
