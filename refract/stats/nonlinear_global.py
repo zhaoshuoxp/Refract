@@ -183,7 +183,8 @@ def fit_global(params: dict, x, datasets, titles=None, data_format: str = "y_rep
         pars[tr["name"]] = layer
     # covariance: the correlation matrix of each data set's parameters (shared ones included)
     sd = np.sqrt(np.diag(cov))
-    corr = cov / np.outer(sd, sd)
+    with np.errstate(divide="ignore", invalid="ignore"):  # SD 0 (exact fit): the cell is "undefined" below
+        corr = cov / np.outer(sd, sd)
     covariance: dict = {}
     for a in names:
         covariance[a] = {}
