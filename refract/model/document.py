@@ -73,6 +73,10 @@ class DataSet:
     variable: dict[str, Any] | None = None
     raw: dict[str, Any] | None = None  # source JSON (bundle) for lossless writing
 
+    def included_text(self, sub: int = 0) -> list[str]:
+        cells = self.subcolumns[sub] if sub < len(self.subcolumns) else []
+        return ["" if self.is_excluded(sub, r) else c for r, c in enumerate(cells)]
+
     def is_excluded(self, sub: int, row: int) -> bool:
         return "EXCLUDED" in self.cell_attributes.get((sub, row), set())
 
@@ -121,7 +125,8 @@ class DataTable:
         d = self.datasets[ds]
         out = []
         for r, cell in enumerate(d.subcolumns[sub]):
-            out.append(None if (not include_excluded and d.is_excluded(sub, r)) else to_number(cell))
+            excluded = d.is_excluded(sub, r) or (self.x is not None and self.x.is_excluded(0, r))
+            out.append(None if excluded and not include_excluded else to_number(cell))
         return out
 
 

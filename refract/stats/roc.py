@@ -37,6 +37,8 @@ def roc_curve(params: dict, columns) -> dict:
     specificity = controls below it (verified)."""
     data, opt = params.get("data", {}), params.get("options", {})
     ci_, pi_ = data.get("controlID", {}).get("col", {}).get("idx", 0), data.get("patientID", {}).get("col", {}).get("idx", 1)
+    if ci_ == pi_ or not all(isinstance(i, int) and 0 <= i < len(columns) for i in (ci_, pi_)):
+        raise ValueError("ROC requires distinct control and patient data sets")
     ctrl, pat = np.array(_clean(columns[ci_])), np.array(_clean(columns[pi_]))
     level = opt.get("confidenceLevel", 95.0)
     alpha = 1 - level / 100

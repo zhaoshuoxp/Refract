@@ -147,9 +147,24 @@ def multiple_linear(params: dict, columns, titles) -> dict:
     x, names, keep, yi, intercept, comp_cols = _matrix(params, columns, titles)
     y = np.array([float(columns[yi][r]) for r in keep])
     n, p = x.shape
+    # Keep the same response origin for QR, total SS and every reduced model.
+    # Subtract an observed value first so a large offset cannot round away the mean.
+    origin = y[0] if intercept and n else 0.0
+    y = y - origin
+    if p <= int(intercept):
+        raise ValueError("regression needs at least one predictor")
     z, b, res, unscaled_cov, stable = _least_squares(x, y, intercept)
+    if intercept:
+        b[0] += origin
     ss = float(res @ res)
     df = n - p
+    if df <= 0:
+        raise ValueError("regression needs more complete observations than parameters for residual degrees of freedom")
+    if not np.any(y):
+        raise ValueError("the response has no variation. Regression significance and R squared are undefined.")
+    if ss <= (np.finfo(float).eps * max(n, p)) ** 2 * float(y @ y):
+        raise ValueError("the fit is exact within numerical precision. Residual variance and significance tests "
+                         "cannot be estimated reliably.")
     ms = ss / df
     cov = unscaled_cov * ms
     se = np.sqrt(np.diag(cov))
@@ -173,7 +188,7 @@ def multiple_linear(params: dict, columns, titles) -> dict:
         model["covariance"] = {a: {c: float(corr[ia, ic]) for ic, c in enumerate(keys)} for ia, a in enumerate(keys)}
     ybar = y.mean() if intercept else 0.0
     sst = float(((y - ybar) ** 2).sum())
-    ssr = sst - ss
+    ssr = max(0.0, sst - ss)
     df_reg = p - (1 if intercept else 0)
     f = (ssr / df_reg) / ms
     comps = {}
@@ -181,7 +196,7 @@ def multiple_linear(params: dict, columns, titles) -> dict:
         xr = np.delete(z, cols_, axis=1)  # spans the same space as the reduced design
         br, *_ = np.linalg.lstsq(xr, y, rcond=None)
         rr = y - xr @ br
-        ssc = float(rr @ rr) - ss
+        ssc = max(0.0, float(rr @ rr) - ss)
         dfc = len(cols_)
         fc = (ssc / dfc) / ms
         comps[name] = {"ss": ssc, "ms": ssc / dfc,
@@ -192,7 +207,7 @@ def multiple_linear(params: dict, columns, titles) -> dict:
                                            "pValue": _p(stats.f.sf(f, df_reg, df), alpha)}},
              "componentList": comps, "residual": {"ss": ss, "df": float(df), "ms": ms},
              "total": {"ss": sst, "df": float(n - (1 if intercept else 0))}}
-    r2 = 1 - ss / sst
+    r2 = max(0.0, 1 - ss / sst)
     k = p + 1
     gof = {"df": float(df), "multipleR": math.sqrt(max(r2, 0.0)), "r2": r2,
            "adjR2": 1 - (1 - r2) * (n - (1 if intercept else 0)) / df, "ss": ss, "syx": math.sqrt(ms),

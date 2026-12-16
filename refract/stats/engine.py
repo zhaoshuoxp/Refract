@@ -569,6 +569,8 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
     for CONTINGENCY_TABLE, one list of row counts per outcome column. XY
     analyses take the X column as x_values."""
     titles = titles or [chr(65 + i) for i in range(len(columns))]
+    if analysis_class in ("SIMPLE_LOGISTIC_REGRESSION", "MULTIPLE_COMPARISONS") and len(columns) != 1:
+        raise ValueError("this analysis needs exactly one data set")
     if analysis_class == "COLUMN_STATISTICS":
         opt = params.get("options", {})
         samples = {}

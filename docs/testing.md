@@ -10,7 +10,7 @@ input is synthetic and every expected value is reviewed and committed.
 
 | Command | What it runs | When |
 |---|---|---|
-| `python -m tools.audit` | quick: ruff, the 49 finding reproductions, the earlier external checks (194) and controls (276), deterministic references, layers 1, 2, 3 (20 examples), 5, 6-light and 7, then the mandatory-case manifest check | every change, push and PR (about 1 minute) |
+| `python -m tools.audit` | quick: ruff, the 49 original reproductions and R01–R16, the earlier external checks (194) and controls (276), deterministic references, layers 1, 2, 3 (20 examples), 4-light, 5, 6-light and 7, then the mandatory-case manifest check | every change, push and PR (about 1 minute) |
 | `python -m tools.audit --full` | everything: the whole project suite (`tests/`), all 98 exported-script reruns, layer-4 stress (4,000 shifted matrices, mixed models, seed 812), 200 randomized examples per test | nightly, on dispatch, before every package build |
 | `python -m tools.audit --local-prism` | adds the private Prism reference checks (below) | only on the licensed development machine |
 | `pytest tests/audit` | the same tests without the manifest check | while developing |
@@ -108,6 +108,14 @@ settings file (`tests/audit/conftest.py` sets the same defaults for a plain `pyt
 
    The golden comparison reports added and removed fields, status, decision and warning
    changes, and numbers that drift beyond 1e-6 relative.
+
+The follow-up review at `2aea9d2` added R01–R16. Each reproduction runs in quick and full mode.
+The manifest records its finding ID under `review-2aea9d2`. Layer 7 verifies the register.
+Layer 1 checks fixed selection counts throughout the catalog. Layer 2 checks regression, histogram
+and confidence interval results against SciPy or hand calculations. Layer 3 generates half-bin ties.
+Layer 4 shifts responses and outlier samples. Layer 5 checks thresholds, degenerate fits and undefined
+cluster metrics. Layer 6 exercises file conversion, input selection, graph edits, exclusions, wide
+tables and CLI comparisons through the application.
 
 The 49 reproductions of the fourth audit are in `test_findings.py`, under their original names.
 `cases.csv` maps each finding id to its permanent test. They are ordinary tests: they are never

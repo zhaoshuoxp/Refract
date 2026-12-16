@@ -95,3 +95,20 @@ def test_independently_verified_share():
     verified = [r for r in rows if r["reference_tests"].strip()]
     # 36 of 49 at the audit had a reference; the share must not fall
     assert len(verified) >= 36, f"only {len(verified)} entries have an independent reference"
+
+
+@pytest.mark.parametrize("key", [c.key for _, group in catalog.CATALOG for c in group if c.max_sets is not None])
+def test_r05_fixed_selection_dialog_contract(key):
+    from refract.ui.analyze import AnalyzeDialog
+
+    c, t, sets, _ = case(key)
+    dlg = AnalyzeDialog(t)
+    dlg.select(key)
+    valid = sets if sets is not None else list(range(len(t.datasets)))
+    assert c.min_sets <= len(valid) <= c.max_sets
+    dlg.set_checked(valid[:c.min_sets - 1])
+    dlg.accept()
+    assert not dlg.result()
+    dlg.set_checked(valid)
+    dlg.accept()
+    assert dlg.result()

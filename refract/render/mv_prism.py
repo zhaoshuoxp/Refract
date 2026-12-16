@@ -77,7 +77,9 @@ def read_table(t, mv: dict, title: str) -> Graph:
     cmap, sizes = settings.get("colormap") or {}, settings.get("sizeEvaluator") or {}
     xs, ys = t.values(xi, 0), t.values(yi, 0)
     n = min(len(xs), len(ys))
-    text = (lambda j: [c.strip() for c in (t.datasets[j].subcolumns[0] if t.datasets[j].subcolumns else [])])
+    def text(j):
+        return [c.strip() for c in t.datasets[j].included_text()]
+
     g = Graph(title=title, family="xy")
     g.x_axis = Axis(title=_text(mv.get("axisX", {}).get("title")) or (t.datasets[xi].title or ""))
     g.y_axis = Axis(title=_text(mv.get("axisY", {}).get("title")) or (t.datasets[yi].title or ""))

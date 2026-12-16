@@ -252,7 +252,7 @@ class TableSheet(QTableView):
     def exclude(self, flag: bool) -> None:
         cols = self.model_.cols
         cells = [(cols[c].ds, cols[c].sub, r) for r, c in self.selected_cells()
-                 if cols[c].ds.role == "Y" and r < self.table.n_rows]
+                 if cols[c].ds.role in ("X", "Y") and cols[c].ds.generated is None and r < self.table.n_rows]
         self.doc.set_excluded(self.table, cells, flag)
 
     def keyPressEvent(self, e) -> None:

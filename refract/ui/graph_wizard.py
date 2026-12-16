@@ -285,6 +285,13 @@ class GraphTypeDialog(QDialog):
         self.mv_boxes["color"].setEnabled(gt.key in ("mv_bubble", "mv_scatter"))
         self.mv_boxes["lines"].setEnabled(gt.key.startswith("mv_before_after"))
         cat = gt.key in GT.MV_AS_COLUMN  # X: a category there
+        if gt.family == "multivariable" and cat != getattr(self, "_category_axis", None):
+            info = GT.variables(self.ng.table)
+            if hasattr(self, "_category_axis") or not self.options.get("x"):
+                x = next((i for i, (_, numeric) in enumerate(info) if numeric != cat), None)
+                if x is not None:
+                    self.mv_boxes["x"].setCurrentIndex(x)
+            self._category_axis = cat
         mf = self.mv.layout()
         mf.labelForField(self.mv_boxes["x"]).setText("X axis variable (categories):" if cat else "X axis variable:")
         self.default.setText(f"Make “{gt.label}” the default for {GT.FAMILY_NAMES[gt.family]} tables")

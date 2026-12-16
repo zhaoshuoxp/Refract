@@ -211,9 +211,11 @@ class Document(QObject):
             self.sheetsChanged.emit()
 
     def _save(self, target: str) -> list[str]:
+        converted = []
         if self.is_pzfx:
             if target.lower().endswith(".pzfx"):
                 return self._save_pzfx(target)
+            converted = [t for t in self.project.tables if not t.is_result and PW.x_error_dropped(t)]
             self._convert_to_prism()
         out, touched = save_project(self.source, self.project, None)
         self._table_notes: list[str] = []
@@ -232,6 +234,8 @@ class Document(QObject):
         write_atomic(target, out)  # whole or not at all: the file that was there survives a failed write
         self.source, self.path = out, target
         self.archive = ZipArchive.from_bytes(out)
+        for t in converted:
+            self.tableEdited.emit(t)  # refresh the grid's cached X/Y column mapping
         self.undo.setClean()
         return touched
 
@@ -336,11 +340,61 @@ class Document(QObject):
         self.undo.push(_AddNative(self, ng))
         return ng
 
+    def _comparisons(self, ng, row_map=None):
+        """Identify a bracket by source analysis, column objects and original table row."""
+        try:
+            graph = native.graph(self.project, ng, self.results, self.source_of)
+        except NotImplementedError:
+            return []
+        found = native.star_source(self.project, ng, self.results, self.source_of)
+        if not found:
+            return []
+        sets = ng.table.datasets
+        keys = []
+        for bracket in graph.significance:
+            i, j, row = bracket["comparison"]
+            if row_map and row is not None:
+                row = row_map(row)
+            keys.append((id(found[0]), id(sets[i]), id(sets[j]), row))
+        return keys
+
+    def _bracket_edits(self, table, row_map=None):
+        return [(ng, self._comparisons(ng, row_map)) for ng in self.project.native_graphs
+                if ng.table is table and any(k.startswith(("sig.", "bracket."))
+                                             for k in ng.format.get("texts", {}))]
+
+    def _follow_brackets(self, edits):
+        for ng, old in edits:
+            now = {pair: i for i, pair in enumerate(self._comparisons(ng))}
+            texts = {}
+            for key, style in ng.format["texts"].items():
+                kind, _, index = key.partition(".")
+                if kind in ("sig", "bracket") and index.isdigit():
+                    i = int(index)
+                    if i >= len(old) or old[i] not in now:
+                        continue
+                    key = f"{kind}.{now[old[i]]}"
+                texts[key] = style
+            if texts != ng.format["texts"]:
+                self.set_native_options(ng, format={**ng.format, "texts": texts})
+
+    def _push_with_brackets(self, command, edits):
+        if not edits:
+            self.undo.push(command)
+            return
+        self.undo.beginMacro(command.text())
+        try:
+            self.undo.push(command)
+            self._follow_brackets(edits)
+        finally:
+            self.undo.endMacro()
+
     def set_native_options(self, ng: NativeGraph, **options) -> bool:
         before = {k: getattr(ng, k) for k in options}
         if before == options:
             return False
-        self.undo.push(_NativeOptions(self, ng, before, dict(options)))
+        edits = self._bracket_edits(ng.table) if options.keys() & {"show_ns", "style"} else []
+        self._push_with_brackets(_NativeOptions(self, ng, before, dict(options)), edits)
         return True
 
     def _prism_signature(self, ng: NativeGraph, source: str | None = None) -> str:
@@ -351,6 +405,8 @@ class Document(QObject):
         t = ng.table
         d = {"title": ng.format.get("title", ng.title), "style": ng.style, "error": ng.error,
              "format": ng.format, "table": t.sheet_uid, "sets": [d.uid for d in t.datasets]}
+        if t.kind == "multivariable":
+            d["options"] = ng.options
         if source:
             d["analysis"] = source
         return _json.dumps(d, sort_keys=True)
@@ -401,19 +457,16 @@ class Document(QObject):
             report.append(f"{ng.title}: graph type \u201c{gtype.label}\u201d is not written as a Prism graph "
                           "(Prism's graphs of a Multiple-variables table are bubble and scatter graphs); Refract keeps it")
             return None
+        try:
+            x, y, color, size = GTY.scatter_variables(ng.table, ng.options, gtype.key == "mv_bubble")
+        except NotImplementedError as e:
+            report.append(f"{ng.title}: {e}")
+            if exists:
+                GT.remove_graph(arc, ng.prism_uid)
+                self.prism_copies.pop(ng.uid, None)
+                ng.prism_uid = ng.prism_sig = None
+            return None
         g = native.graph(self.project, ng, self.results, self.source_of)
-        names = [n for n, _ in GTY.variables(ng.table)]
-        nums = [i for i, (_, numeric) in enumerate(GTY.variables(ng.table)) if numeric]
-        opts = ng.options or {}
-
-        def pick(key, default):
-            v = opts.get(key)
-            return names.index(v) if v in names else default
-
-        x = pick("x", nums[0] if nums else 0)
-        y = pick("y", nums[1] if len(nums) > 1 else x)
-        color = pick("color", None) if opts.get("color") else None
-        size = pick("size", None) if opts.get("size") and gtype.key == "mv_bubble" else None
         shown = [s for s in g.series if s.xs]
         colors = {s.title: s.fill for s in shown} if color is not None else {}
         single = shown[0].fill if shown else (0, 0, 0, 255)
@@ -494,7 +547,10 @@ class Document(QObject):
             if exists and ng.prism_sig == sig:
                 continue
             if ng.table.kind == "multivariable":  # Prism's MV graphs are JSON, not a PCFF blob (E-mv)
+                previous = ng.prism_uid
                 uid = self._write_mv_graph(arc, ng, gtype, exists, report)
+                if exists and ng.prism_uid is None:
+                    touched.append(f"graphs/{previous}/")
                 if uid is not None:
                     ng.prism_uid, ng.prism_sig = uid, sig
                     self.prism_copies[ng.uid] = uid
@@ -768,7 +824,10 @@ class Document(QObject):
         stale = [a for a in stored if self._table_edited(a)]
         # analyses of all data sets: their sheets list the table's data sets, which may have changed
         all_data = [a for a in self.project.analyses if a.all_data and self._table_edited(a)]
-        if not (todo_add or todo_set or todo_del or stale or all_data):
+        # Refresh pinned inputs after undoing a deletion saved with an empty selection.
+        fixed = [a for a in self.project.analyses if not a.all_data and a.analysis_class in INP.SINGLE_SERIES
+                 and (id(a) not in live or id(a) in self.written) and self._table_edited(a)]
+        if not (todo_add or todo_set or todo_del or stale or all_data or fixed):
             return out, []
         arc = ZipArchive.from_bytes(out)
         touched: list[str] = []
@@ -799,8 +858,17 @@ class Document(QObject):
             self.written_content[uid] = copy.deepcopy(a.parameters["content"])
             touched.append(f"analyses/{uid}/")
         touched += self._empty_stale_results(arc, stored, stale + [a for a in todo_set if id(a) not in self.created])
-        for a in all_data:
+        for a in [*all_data, *fixed]:
             uid = self.written.get(id(a), a.uid)
+            if uid and (not a.all_data or INP.fixed_single_input(a)):
+                t, selected = self.source_of(a)
+                if selected is None:
+                    continue  # a chained analysis of an entire result table
+                sets = [t.datasets[i].uid for i in selected]
+                AW.set_inputs(arc, uid, sets, fixed=True)
+                a.all_data = False
+                touched.append(f"analyses/{uid}/sheet.json")
+                continue
             sets = AW.all_data_inputs(arc, uid) if uid else None
             if sets is not None:
                 AW.set_inputs(arc, uid, sets)
@@ -945,6 +1013,9 @@ class Document(QObject):
     def add_analysis(self, table: DataTable, choice: catalog.Choice, values: dict,
                      sets: list[int] | None = None) -> Analysis:
         """A new analysis of data sets `sets` (None: all) of table; one undo step."""
+        if choice.max_sets is not None and sets is None:
+            # A fixed-size selection must not expand to future data sets.
+            sets = list(range(len(table.datasets)))
         content = catalog.build(choice, values, table, sets)
         cls = choice.analysis_class
         params = {"@class": "AnalysisParameters", "$id": AW.SCHEMA[cls], "version": AW.VERSION.get(cls, "0.0.0"),
@@ -989,7 +1060,7 @@ class Document(QObject):
         if unresolved:
             changed = _resolve_from(changed, new)
         if changed != content:
-            self.undo.push(_SetParameters(self, a, changed))
+            self._push_with_brackets(_SetParameters(self, a, changed), self._bracket_edits(table))
 
     def _parameters_changed(self, a: Analysis) -> None:
         for x in self._with_chained([a]):
@@ -999,23 +1070,35 @@ class Document(QObject):
     # ------------------------------------------------------------ editing
     # Every change is one undo step: the table's cells, cell metadata and row
     # count are captured before and after it (docs/ui-spec.md §4).
-    def change(self, table: DataTable, label: str, fn) -> bool:
+    def change(self, table: DataTable, label: str, fn, *, row_map=None, structural=False) -> bool:
+        brackets = [] if structural else self._bracket_edits(table, row_map)
         before = _state(table)
         numeric = [_numeric(d) for d in table.datasets] if table.kind == "multivariable" else None
+        names = _variable_names(table) if numeric is not None else []
         fn()
         after = _state(table)
         if _same(before, after):
             return False
         follow = self._follow_variable_types(table, numeric) if numeric is not None and \
             [id(d) for d in before[2]] == [id(d) for d in after[2]] else []  # added or removed: _follow_datasets
-        if not follow:
-            self.undo.push(_Change(self, table, label, before, after))
+        graphs = []
+        if names and names != _variable_names(table):
+            for ng in self.project.native_graphs:
+                if ng.table is table and ng.options:
+                    options = _follow_graph_variables(ng.options, names, before[2], table)
+                    if options != ng.options:
+                        graphs.append((ng, options))
+        if not follow and not graphs:
+            self._push_with_brackets(_Change(self, table, label, before, after), brackets)
             return True
         self.undo.beginMacro(label)
         try:
             self.undo.push(_Change(self, table, label, before, after))
+            for ng, options in graphs:
+                self.set_native_options(ng, options=options)
             for a, content in follow:
                 self.undo.push(_SetParameters(self, a, content))
+            self._follow_brackets(brackets)
         finally:
             self.undo.endMacro()
         return True
@@ -1084,7 +1167,7 @@ class Document(QObject):
             if at < table.n_rows:
                 table.n_rows += n
 
-        return self.change(table, f"Insert {n} row(s)", fn)
+        return self.change(table, f"Insert {n} row(s)", fn, row_map=lambda r: r + n if r >= at else r)
 
     def delete_rows(self, table: DataTable, rows: set[int]) -> bool:
         gone = sorted(r for r in rows if r < table.n_rows)
@@ -1098,7 +1181,10 @@ class Document(QObject):
                                        for (s, r), v in getattr(ds, name).items() if r not in rows})
             table.n_rows -= len(gone)
 
-        return self.change(table, f"Delete {len(gone)} row(s)", fn) if gone else False
+        def remap(r):
+            return -1 if r in rows else r - sum(g < r for g in gone)
+
+        return self.change(table, f"Delete {len(gone)} row(s)", fn, row_map=remap) if gone else False
 
     def set_excluded(self, table: DataTable, cells: list[tuple[DataSet, int, int]], excluded: bool) -> bool:
         """Exclude (or include again) values: kept in the table, left out of
@@ -1122,6 +1208,11 @@ class Document(QObject):
         table.n_rows, table.title, table.datasets = n_rows, title, list(datasets)
         for ds, ds_title, subs, *meta in sets:
             ds.title = ds_title
+            # An undo snapshot can predate Save As .prism, which removed PZFX X errors.
+            if ds is table.x and len(subs) > len(ds.subcolumns):
+                width = len(ds.subcolumns)
+                subs = subs[:width]
+                meta = [{k: v for k, v in m.items() if k[0] < width} for m in meta]
             ds.subcolumns = copy.deepcopy(subs)
             for name, v in zip(META, meta, strict=True):
                 setattr(ds, name, copy.deepcopy(v))
@@ -1156,11 +1247,13 @@ class Document(QObject):
         per-data-set formatting of Refract's graphs. One undo step."""
         old = list(table.datasets)
         analysed = {id(a): self.source_of(a) for a in self.project.analyses}
+        brackets = self._bracket_edits(table)
         self.undo.beginMacro(label)
         try:
-            done = self.change(table, label, fn)
+            done = self.change(table, label, fn, structural=True)
             if done:
                 self._follow_datasets(table, old, analysed)
+                self._follow_brackets(brackets)
         finally:
             self.undo.endMacro()
         return done
@@ -1428,6 +1521,30 @@ def _rename_variables(content: dict, m: dict[int, int | None], titles: list[str]
             if tr.get("title") == was and was.strip().upper() not in {TR.variable_letter(i) for i in range(len(titles))} \
                     and not TR.deleted_variables(tr["definition"]):
                 tr["title"] = tr["definition"]
+
+
+def _variable_names(table):
+    return [ds.title or f"Variable {i + 1}" for i, ds in enumerate(table.datasets)]
+
+
+def _follow_graph_variables(options, names, old, table):
+    """Follow the actual column across a rename, insertion or deletion, including untitled columns."""
+    updated = dict(options)
+    deleted = list(options.get("deletedVariables", []))
+    now = _variable_names(table)
+    for role in ("x", "y", "color", "size", "lines"):
+        name = options.get(role)
+        if not name or names.count(name) != 1 or role in deleted:
+            continue
+        source = old[names.index(name)]
+        index = next((i for i, ds in enumerate(table.datasets) if ds is source), None)
+        if index is None:
+            deleted.append(role)
+        else:
+            updated[role] = now[index]
+    if deleted:
+        updated["deletedVariables"] = deleted
+    return updated
 
 
 def _remap_format(fmt: dict, m: dict[int, int | None]) -> dict:

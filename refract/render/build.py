@@ -275,7 +275,8 @@ def _top_near(g: Graph, x1: float, x2: float) -> float | None:
     return max(vals) if vals else None
 
 
-def add_significance(g: Graph, pairs: list[tuple[float, float, str]], label_room: float = BRACKET_LABEL) -> Graph:
+def add_significance(g: Graph, pairs: list[tuple[float, float, str] | tuple[float, float, str, tuple]],
+                     label_room: float = BRACKET_LABEL) -> Graph:
     """Brackets with labels (stars) between pairs of positions, over the data:
     narrow pairs first, each above everything it spans and above the brackets
     it overlaps. label_room: the room kept past a bracket for its label, as a
@@ -292,7 +293,7 @@ def add_significance(g: Graph, pairs: list[tuple[float, float, str]], label_room
     else:
         span = (ext[3] - min(ext[2], 0.0)) or 1.0
     placed: list[dict] = []
-    for x1, x2, label in sorted(pairs, key=lambda p: (abs(p[1] - p[0]), min(p[0], p[1]))):
+    for x1, x2, label, *identity in sorted(pairs, key=lambda p: (abs(p[1] - p[0]), min(p[0], p[1]))):
         base = _top_near(g, x1, x2)
         if base is None or (log and base <= 0):
             continue
@@ -307,6 +308,8 @@ def add_significance(g: Graph, pairs: list[tuple[float, float, str]], label_room
             y = base + BRACKET_STEP * span * 0.8
             top = y + label_room * span
         b = {"x1": lo, "x2": hi, "y": y, "top": top, "label": label}
+        if identity:
+            b["comparison"] = identity[0]
         placed.append(b)
     g.significance = placed
     return g

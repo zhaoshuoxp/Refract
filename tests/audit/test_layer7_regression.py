@@ -45,6 +45,17 @@ def test_case_register_identities():
         assert callable(getattr(test_findings, func, None)), pid
 
 
+def test_review_regressions_are_mandatory():
+    from tools.audit import manifest
+
+    rows = [r for r in manifest.load() if r["original_suite"] == "review-2aea9d2"]
+    assert {r["finding"] for r in rows} == {f"R{i:02d}" for i in range(1, 17)}
+    assert len({r["permanent_id"] for r in rows}) == len(rows)
+    for row in rows:
+        assert row["scope"] == "quick" and row["layer"] == manifest.layer_of(row["permanent_id"])
+        assert f"::test_{row['finding'].lower()}_" in row["permanent_id"]
+
+
 def test_formerly_passing_cases_kept():
     rows = {r["finding"]: r for r in case_rows()}
     for f in ("H08", "H10", "H11"):

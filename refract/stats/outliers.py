@@ -65,6 +65,9 @@ def rout(vals, q: float) -> list[int]:
     if n < 3:
         return []
 
+    # The bounded solver's stopping tolerance depends on the coordinate.
+    a = a - np.partition(a, n // 2)[n // 2]
+
     def rsdr(c):
         return float(np.percentile(np.abs(a - c), 68.27, method="linear") * n / (n - 1))
 
@@ -92,6 +95,10 @@ def identify_outliers(params: dict, columns) -> dict:
     calc = params.get("calc", {})
     method = calc.get("method", "GRUBBS_SINGLE")
     alpha, q = calc.get("alpha", 0.05), calc.get("q", 1.0)
+    if method in ("GRUBBS_SINGLE", "GRUBBS_MULTIPLE") and not 0 < alpha < 1:
+        raise ValueError("Grubbs alpha must be greater than 0 and less than 1")
+    if method == "ROUT" and not 0 < q < 100:
+        raise ValueError("ROUT Q must be greater than 0% and less than 100%")
     titles = [chr(65 + i) for i in range(len(columns))]
     samples, cleaned, outl = {}, [], []
     total = 0

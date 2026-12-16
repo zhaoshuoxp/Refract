@@ -161,3 +161,15 @@ def _node(request):
 def test_seed_is_reported():
     assert isinstance(SEED, int)
     assert EXAMPLES >= 1
+
+
+def test_r09_random_half_bin_endpoints(request):
+    rng = _rng(909)
+    for k in range(EXAMPLES):
+        width = float(rng.choice([0.001, 0.01, 0.05, 0.1, 0.2, 0.3, 0.5, 1.5]))
+        values = (rng.integers(-50, 51, rng.integers(2, 50)) + 0.5) * width
+        record(request.node.nodeid, example=k, values=values, width=width)
+        result = run(table(values), "frequency", bin=width)
+        rows = result["_tables"]["Frequency distribution"]["rows"]
+        assert sum(r[1] for r in rows) == len(values)
+        assert result["samples"]["col0"]["value"]["binsSummary"]["excludedValuesCount"] == 0

@@ -165,11 +165,13 @@ def all_data_inputs(arc: ZipArchive, uid: str) -> list[str] | None:
     return None if s.get("inputDataSets") == want else sets
 
 
-def set_inputs(arc: ZipArchive, uid: str, sets: list[str]) -> None:
-    """Rewrite an all-data analysis's inputDataSets to the table's current data sets."""
+def set_inputs(arc: ZipArchive, uid: str, sets: list[str], *, fixed: bool = False) -> None:
+    """Refresh the input data sets, optionally pinning a legacy single-series selection."""
     def upd(s):
         t = B.get_json(arc, f"data/sheets/{s['inputSheets'][0]['uid']}/sheet.json")["table"]
         s["inputDataSets"] = _inputs(arc, list(t.get("dataSets", [])), sets)
+        if fixed:
+            s["isAllDataAnalyzed"] = False
     B.edit_json(arc, f"analyses/{uid}/sheet.json", upd)
 
 

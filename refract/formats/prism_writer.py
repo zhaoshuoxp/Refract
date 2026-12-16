@@ -18,7 +18,7 @@ import csv
 import io
 import json
 
-from ..model.document import DataSet, DataTable, Project, to_number
+from ..model.document import DataSet, DataTable, Project, subcolumns_for, to_number
 from . import bundle as B
 from . import bundle_builder as BB
 from . import cellmeta
@@ -206,6 +206,10 @@ def write_table(arc: ZipArchive, t: DataTable) -> list[str]:
     """Write one table into the archive. Returns the entries touched."""
     if t.table_uid is None or t.sheet_uid is None:
         raise ValueError("table has no bundle identity; new tables go through BundleBuilder")
+    if t.x is not None and t.x.generated is None and t.raw_sheet:
+        fmt = t.raw_sheet["table"].get("xDataSetFormat") or (t.x.raw or {}).get("format") or "y_single"
+        if len(t.x.subcolumns) != subcolumns_for(fmt):
+            raise ValueError(f"{t.title}: X column count does not match the saved table format")
     touched = _structure(arc, t)
     grid = table_grid(t)
     base = f"data/tables/{t.table_uid}"

@@ -475,6 +475,21 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
         raise ValueError(f"{'data set' if one else 'data sets'} {', '.join(gone)}, used by this analysis, "
                          f"{'has' if one else 'have'} been deleted: change the parameters to choose again, or "
                          "analyze the table again")
+    from .catalog import for_class
+
+    choice = for_class(analysis_class, content, t.kind)
+    # Ordinary t tests already return Prism's status for too few samples.
+    if choice and choice.max_sets is not None and choice.key != "t_test":
+        selected = list(range(len(t.datasets))) if sets is None else sets
+        if len(selected) != choice.max_sets or len(set(selected)) != len(selected) or any(
+                i < 0 or i >= len(t.datasets) for i in selected):
+            raise ValueError(f"{choice.label} needs exactly {choice.max_sets} distinct data set(s)")
+        if analysis_class in ("ROC_CURVE", "BLAND_ALTMAN"):
+            keys = ("controlID", "patientID") if analysis_class == "ROC_CURVE" else ("methodAID", "methodBID")
+            data = content.get("data", {})
+            used = {data.get(key, {}).get("col", {}).get("idx", i) for i, key in enumerate(keys)}
+            if used != set(selected):
+                raise ValueError("the two variables must match the selected data sets")
     shaped = mv_design(analysis_class, content, t)
     if shaped is not None:
         inner = _mv_refs({k: v for k, v in content.items() if k != "variableDesign"}, shaped.mv_design)
@@ -550,12 +565,20 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
     return out
 
 
-def source(project: Project, a: Analysis) -> tuple[DataTable, list[int]] | None:
+SINGLE_SERIES = {"MULTIPLE_COMPARISONS", "SIMPLE_LOGISTIC_REGRESSION"}
+
+
+def fixed_single_input(a: Analysis) -> bool:
+    """Older documents marked a single chosen series as all data."""
+    return a.analysis_class in SINGLE_SERIES and len(a.input_datasets) == 1
+
+
+def source(project: Project, a: Analysis) -> tuple[DataTable, list[int] | None] | None:
     """The table and data-set indices a stored analysis reads."""
     t = next((t for t in project.tables if t.sheet_uid and t.sheet_uid in a.input_sheets), None)
     if t is None:
         return None
-    if a.all_data:
+    if a.all_data and not fixed_single_input(a):
         return t, None  # isAllDataAnalyzed: data sets added later too
     uids = [d.uid for d in t.datasets]
     sets = [uids.index(u) for u in a.input_datasets if u in uids]

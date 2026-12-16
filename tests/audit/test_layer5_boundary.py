@@ -52,3 +52,42 @@ def test_boundary(key, name):
     assert got["status"] == exp["status"], f"status {exp['status']} -> {got['status']}"
     warnings = " | ".join(got["warnings"])
     assert warnings == exp["warnings"], f"warnings {exp['warnings']!r} -> {warnings!r}"
+
+
+@pytest.mark.parametrize("method,option,bound", [("GRUBBS_MULTIPLE", "grubbs_alpha", 1),
+                                                 ("GRUBBS_SINGLE", "grubbs_alpha", 1), ("ROUT", "q", 100)])
+def test_r11_invalid_thresholds(method, option, bound):
+    from refract.ui.analyze import ParametersDialog
+
+    from .support import catalog, run, table
+
+    t = table([1, 2, 3, 4, 5])
+    dlg = ParametersDialog(catalog.by_key("outliers"), t, [0])
+    widget = dlg.widgets[option]
+    assert 0 < widget.minimum() < widget.maximum() < bound
+    for value in (-1, 0, bound, bound + 1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="Grubbs alpha|ROUT Q"):
+            run(t, "outliers", method=method, **{option: value})
+    assert run(t, "outliers", method=method)["summary"]["totalOutlierCount"] == 0
+
+
+@pytest.mark.parametrize("y,reason", [([2 * x + 2 for x in range(8)], "exact"), ([1] * 8, "variation"),
+                                      ([1, 2], "degrees of freedom")])
+def test_r12_regression_explains_unavailable_inference(y, reason):
+    from .support import run, table
+
+    with pytest.raises(ValueError, match=reason):
+        run(table(y, range(len(y)), kind="multivariable"), "mv_linear", y=0)
+
+
+def test_r14_equidistant_cluster_metrics_are_unavailable():
+    import numpy as np
+
+    from .support import nonfinite_in_valid, run, table
+
+    with np.errstate(divide="raise", invalid="raise"):
+        result = run(table(*np.eye(3), kind="multivariable"), "kmeans")
+    assert not nonfinite_in_valid(result)
+    model = result["models"]["2"]
+    assert model["cIndex"] == model["ptbiserial"] == "undefined"
+    assert not {"C index", "Ptbiserial"} & result["optimalClustering"]["metrics"].keys()

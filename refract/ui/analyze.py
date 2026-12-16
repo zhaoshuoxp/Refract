@@ -104,6 +104,11 @@ class AnalyzeDialog(QDialog):
             self.tree.setCurrentItem(first)
         self._validate()
 
+    def accept(self) -> None:
+        self._validate()
+        if self.buttons.button(QDialogButtonBox.Ok).isEnabled():
+            super().accept()
+
     def _double_clicked(self, item, _column) -> None:
         if item.data(0, Qt.UserRole) and not item.isDisabled():
             self.accept()
@@ -239,7 +244,9 @@ class ParametersDialog(QDialog):
         if f.kind == "text":
             w = QLineEdit(str(value or ""))
             if f.key == "defs" and not value:  # every variable, as it is
-                w.setText(", ".join(chr(65 + i) for i in range(len(self.table.datasets))))
+                from ..stats.transforms import variable_letter
+
+                w.setText(", ".join(variable_letter(i) for i in range(len(self.table.datasets))))
             return w
         if f.kind == "bool":
             w = QCheckBox(f.label)
@@ -253,7 +260,10 @@ class ParametersDialog(QDialog):
             w.setSingleStep(0.01)
         elif f.key == "level":
             w.setRange(50, 99.99)
-        elif f.key == "q" and self.choice.key == "p_values":  # a false discovery rate in (0, 100) %
+        elif f.key == "grubbs_alpha":
+            w.setRange(0.0001, 0.9999)
+            w.setSingleStep(0.01)
+        elif f.key == "q" and self.choice.key in ("p_values", "outliers"):
             w.setRange(0.0001, 99.9999)
         if value is None and f.key in ("from", "to") and self.table.x is not None:  # the table's X range
             xs = [q for q in self.table.x_values() if q is not None]

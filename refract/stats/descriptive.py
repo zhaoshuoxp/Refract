@@ -54,6 +54,14 @@ def _describe_summary(g: Summary, confidence_level: float) -> dict:
     return out
 
 
+def _geometric_value(log_value):
+    try:
+        value = math.exp(log_value)
+    except OverflowError:
+        return "undefined"
+    return value if value > 0 and math.isfinite(value) else "undefined"
+
+
 def describe(values, confidence_level: float = 95.0, percentile_level: float = 90.0) -> dict:
     if isinstance(values, Summary):
         return _describe_summary(values, confidence_level)
@@ -105,9 +113,10 @@ def describe(values, confidence_level: float = 95.0, percentile_level: float = 9
         out["geometricMean"] = gm
         if n > 1:
             lsd = float(lx.std(ddof=1))
-            out["geometricSD"] = float(np.exp(lsd))
+            out["geometricSD"] = _geometric_value(lsd)
             ci = _t_ci(float(lx.mean()), lsd / math.sqrt(n), n, confidence_level)
-            out["geometricMeanCI"] = {"lower": math.exp(ci["lower"]), "upper": math.exp(ci["upper"]), "level": confidence_level}
+            out["geometricMeanCI"] = {"lower": _geometric_value(ci["lower"]), "upper": _geometric_value(ci["upper"]),
+                                      "level": confidence_level}
         else:  # one value: geometric SD factor 1, the interval undefined (Prism 11.1, probe set k)
             out["geometricSD"] = 1.0
             out["geometricMeanCI"] = {"lower": "undefined", "upper": "undefined", "level": confidence_level}

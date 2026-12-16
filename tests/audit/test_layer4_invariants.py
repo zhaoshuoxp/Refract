@@ -348,3 +348,32 @@ def test_subject_baseline_paired_and_friedman():
     f0, f1 = friedman(y), friedman(y + base)
     assert f1["status"] == f0["status"]
     assert f1["pValue"]["value"] == pytest.approx(f0["pValue"]["value"], rel=1e-12)
+
+
+def test_r02_response_shift_preserves_full_and_reduced_models():
+    rng = np.random.default_rng(812)
+    x = np.arange(8)
+    for y in [np.array([-2, -2, -2, 1, 2, 1, 5, 4]) / 64, *rng.integers(-5, 6, (100, 8)) / 64]:
+        ref = stats.linregress(x, y)
+        for offset in (0, STRESS_SHIFT):
+            assert np.array_equal((y + offset) - offset, y)
+            fitted = run(table(y + offset, x, kind="multivariable"), "mv_linear", y=0)["models"]["Model 1"]
+            slope = fitted["model"]["parameters"]["β1"]
+            assert slope["estimate"] == pytest.approx(ref.slope, abs=1e-14)
+            assert fitted["goodnessOfFit"]["r2"] == pytest.approx(ref.rvalue ** 2, abs=1e-13)
+            test = slope["significanceTest"]
+            anova = fitted["anovaTable"]
+            for term in (anova["regression"], anova["componentList"]["B"]):
+                f = term["fStatistic"]
+                assert f["f"] == pytest.approx(test["statistic"] ** 2, abs=1e-12)
+                assert f["pValue"]["value"] == pytest.approx(ref.pvalue, abs=1e-12)
+                assert f["pValue"]["isSignificant"] == bool(ref.pvalue < ALPHA)
+
+
+@pytest.mark.parametrize("offset", [0, 10**9, -10**9, 10**14])
+def test_r10_rout_finds_same_observation(offset):
+    from refract.stats.outliers import rout
+
+    values = [v + offset for v in [1, 2, 3, 4, 5, 100]]
+    assert rout(values, 1) == [5]
+    assert run(table(values), "outliers")["summary"]["totalOutlierCount"] == 1

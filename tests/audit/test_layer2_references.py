@@ -21,6 +21,14 @@ from .support import assert_p_close, case, run, table
 R = "rel 1e-7, abs 1e-10"
 REFERENCES = [
     # (entry, quantity, reference, method, tail, ci, correction, tolerance, test)
+    ("mv_linear", "slope, F, P", "scipy.stats.linregress", "shifted OLS", "two", "-", "-", "abs 1e-12",
+     "test_layer4_invariants::test_r02_response_shift_preserves_full_and_reduced_models"),
+    ("frequency", "binned counts and proportions", "hand: two observations", "half-bin endpoints", "-", "-", "-",
+     "exact", "test_layer2_references::test_r09_histogram_counts_and_percentages"),
+    ("one_sample", "t, df, P", "scipy.stats.ttest_1samp", "one-sample t", "two", "99.99%", "-", "rel 1e-9",
+     "test_layer2_references::test_r13_geometric_overflow_preserves_arithmetic_inference"),
+    ("column_stats", "arithmetic CI", "scipy.stats.ttest_1samp", "one-sample t", "two", "99.99%", "-", "approx",
+     "test_layer2_references::test_r13_geometric_overflow_preserves_arithmetic_inference"),
     ("one_sample", "P", "scipy.stats.ttest_1samp", "one-sample t", "two", "-", "-", "rel 1e-9, P>0 guard",
      "test_prior_controls::test_ordinary_samples"),
     ("t_test", "P", "scipy.stats.ttest_ind / ttest_rel", "unpaired, Welch, paired t", "two", "-", "-",
@@ -297,3 +305,26 @@ def test_normality_statistics():
     a2 = -n - np.mean((2 * i - 1) * (stats.norm.logcdf(z) + stats.norm.logsf(z[::-1])))
     ad = m["andersonDarlingTest"]["A2"]
     assert ad == pytest.approx(a2, rel=1e-7) or ad == pytest.approx(a2 * (1 + 0.75 / n + 2.25 / n**2), rel=1e-7)
+
+
+@pytest.mark.parametrize("values,width", [([0.05, 0.95], 0.1), ([0.015, 0.02], 0.01)])
+def test_r09_histogram_counts_and_percentages(values, width):
+    for mode, total in [("VALUE_COUNT", 2), ("RELATIVE_PERCENTAGES", 100), ("RELATIVE_FRACTIONS", 1)]:
+        out = run(table(values), "frequency", bin=width, tabulate=mode)
+        counts = [r[1] for r in out["_tables"]["Frequency distribution"]["rows"]]
+        assert sum(counts) == total
+        if width == 0.1:
+            assert counts[0] == counts[-1] == total / 2
+        assert out["samples"]["col0"]["value"]["binsSummary"] == {"binnedValuesCount": 2, "excludedValuesCount": 0}
+
+
+def test_r13_geometric_overflow_preserves_arithmetic_inference():
+    t = table([1, 2])
+    desc = run(t, "column_stats", level=99.99)["samples"]["col0"]["value"]["descriptiveStatistics"]
+    assert desc["geometricMeanCI"]["upper"] == "undefined"
+    assert desc["geometricMean"] == pytest.approx(math.sqrt(2))
+    ref = stats.ttest_1samp([1, 2], 0)
+    assert desc["meanCI"]["upper"] == pytest.approx(ref.confidence_interval(0.9999).high)
+    result = run(t, "one_sample", alpha=0.0001)["samples"]["col0"]["value"]["tTestModel"]["tTest"]
+    assert result["t"] == pytest.approx(ref.statistic) and result["df"] == 1
+    assert_p_close(result["pValue"]["value"], ref.pvalue)

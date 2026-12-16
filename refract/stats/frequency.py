@@ -95,6 +95,12 @@ def frequency(params: dict, columns: list, titles: list[str]) -> dict:
         sets, binned = [], []
         for c in cols:
             idx = np.floor((c - first) / w + 0.5).astype(int)  # Prism's float arithmetic, no tolerance
+            # Rounding a centre and subtracting it can put a half-bin tie just
+            # outside the grid. Only an explicit endpoint may exclude a value.
+            if cf.get("isAuto", True):
+                idx = np.maximum(idx, 0)
+            if cl.get("isAuto", True):
+                idx = np.minimum(idx, nb - 1)
             ok = (idx >= 0) & (idx < nb)
             sets.append([int((idx[ok] == i).sum()) for i in range(nb)])
             binned.append(int(ok.sum()))

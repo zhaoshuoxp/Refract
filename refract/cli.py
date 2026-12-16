@@ -133,6 +133,21 @@ def cmd_export(a) -> int:
     return 0
 
 
+def _excluded_cells(t: DataTable) -> set[tuple[int, int]]:
+    """Cell positions in _table_rows, including its header and any row titles."""
+    cells = set()
+    column = 0
+    for ds in (t.row_titles, t.x, *t.datasets):
+        if ds is None:
+            continue
+        width = 1 if ds.generated is not None or ds is t.row_titles else len(ds.subcolumns)
+        for (sub, row), attributes in ds.cell_attributes.items():
+            if "EXCLUDED" in attributes and sub < width and row < t.n_rows:
+                cells.add((row + 1, column + sub))
+        column += width
+    return cells
+
+
 def cmd_diff(a) -> int:
     da, db = _read(a.a), _read(a.b)
     pa, pb = open_document(da), open_document(db)
@@ -180,6 +195,11 @@ def cmd_diff(a) -> int:
             print(f"table added: {t.title!r}")
             changed = True
             continue
+        before, after = _excluded_cells(o), _excluded_cells(t)
+        for r, c in sorted(before ^ after):
+            change = "excluded -> included" if (r, c) in before else "included -> excluded"
+            print(f"cell {t.title!r} r{r} c{c}: {change}")
+            changed = True
         ra, rb = _table_rows(o), _table_rows(t)
         for r in range(max(len(ra), len(rb))):
             x = ra[r] if r < len(ra) else []

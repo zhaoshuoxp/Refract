@@ -327,7 +327,9 @@ def _metrics(z: np.ndarray, d: np.ndarray, labs: dict[int, np.ndarray], wcss: di
         dw, db = dv[same], dv[~same]
         nw, nb = len(dw), len(db)
         srt = np.sort(dv)
-        m["cIndex"] = float((dw.sum() - srt[:nw].sum()) / (srt[-nw:].sum() - srt[:nw].sum())) if nw else 0.0
+        low = srt[:nw].sum()
+        span = srt[-nw:].sum() - low if nw else 0.0
+        m["cIndex"] = float((dw.sum() - low) / span) if span > 0 else "undefined"
         bg = np.array([sum((lab == j).sum() * (cent[j, v] - z[:, v].mean()) ** 2 for j in range(k)) for v in range(p)])
         m["ratkowsky"] = float(math.sqrt(np.mean(bg[tv > 0] / tv[tv > 0]) / k))  # constant variables left out
         m["ballHall"] = w / k
@@ -340,7 +342,9 @@ def _metrics(z: np.ndarray, d: np.ndarray, labs: dict[int, np.ndarray], wcss: di
         diam = max(d[np.ix_(lab == j, lab == j)].max() for j in range(k))
         sep = min(d[np.ix_(lab == i, lab == j)].min() for i in range(k) for j in range(k) if i != j)
         m["dunn"] = sep / diam if diam else 0.0
-        m["ptbiserial"] = float((db.mean() - dw.mean()) * math.sqrt(nw * nb / nt ** 2) / dv.std(ddof=1)) if nw else 0.0
+        sd = dv.std(ddof=1) if np.ptp(dv) else 0.0
+        m["ptbiserial"] = (float((db.mean() - dw.mean()) * math.sqrt(nw * nb / nt ** 2) / sd)
+                            if nw and nb and sd > 0 else "undefined")
         if k + 1 in wcss and wcss[k + 1] > 0:
             m["hartigan"] = (w / wcss[k + 1] - 1) * (n - k - 1)
         m["mcclain"] = float(dw.mean() / db.mean()) if nw else 0.0

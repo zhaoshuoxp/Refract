@@ -1,7 +1,7 @@
 """Refract's audit runner - the same command locally and in CI (see docs/testing.md).
 
-    python -m tools.audit                  quick: lint, the 49 findings, earlier external checks,
-                                           deterministic references, layers 1/2/3/5/6-light/7,
+    python -m tools.audit                  quick: lint, the original reproductions, R01-R16, earlier checks,
+                                           deterministic references, layers 1/2/3/4-light/5/6-light/7,
                                            mandatory-case manifest check
     python -m tools.audit --full           everything: the full project suite, all exported-script
                                            reruns, layer-4 stress (4,000 shifts, mixed models),

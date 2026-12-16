@@ -93,7 +93,7 @@ def star_source(project: Project, ng: NativeGraph, results: Callable[[Analysis],
     return None
 
 
-def _positions(g: Graph, t: DataTable, sets: list[int] | None, first: dict, second: dict) -> tuple[float, float] | None:
+def _positions(g: Graph, t: DataTable, sets: list[int] | None, first: dict, second: dict) -> tuple[float, float, tuple] | None:
     """Graph positions of two compared cells (same row) or columns."""
     def col(ident):
         c = ident.get("col")
@@ -103,9 +103,10 @@ def _positions(g: Graph, t: DataTable, sets: list[int] | None, first: dict, seco
         return (sets[i] if sets is not None and i < len(sets) else i)
 
     c1, c2 = col(first), col(second)
-    if c1 is None or c2 is None or c1 >= len(g.series) or c2 >= len(g.series):
+    if c1 is None or c2 is None or max(c1, c2) >= min(len(g.series), len(t.datasets)):
         return None
     r1, r2 = (first.get("row") or {}).get("idx"), (second.get("row") or {}).get("idx")
+    comparison = (min(c1, c2), max(c1, c2), r1)
     if g.family == "grouped":
         if r1 is None or r1 != r2:
             return None  # across rows: not drawn
@@ -116,9 +117,9 @@ def _positions(g: Graph, t: DataTable, sets: list[int] | None, first: dict, seco
         s1, s2 = g.series[c1], g.series[c2]
         if r1 >= len(s1.xs) or r1 >= len(s2.xs) or abs(s1.xs[r1] - s2.xs[r1]) < 1e-9:
             return None  # the two at one place (stacked bars): no bracket to draw
-        return s1.xs[r1], s2.xs[r1]
+        return s1.xs[r1], s2.xs[r1], comparison
     if g.family == "column" and r1 is None and r2 is None:
-        return float(c1), float(c2)
+        return float(c1), float(c2), comparison
     return None
 
 
@@ -173,7 +174,7 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
                 # one series per replicate, not per data set: no place for a data set's bracket
                 pos = None if gt.key in NO_BRACKETS else _positions(g, t, sets, first, second)
                 if pos is not None and (ng.show_ns or label != "ns"):
-                    pairs.append((pos[0], pos[1], label))
+                    pairs.append((pos[0], pos[1], label, pos[2]))
             build.add_significance(g, pairs, build.BRACKET_LABEL_H if g.horizontal else build.BRACKET_LABEL)
             # the brackets exist only now: their own edits (moved, stretched, legs, colour, hidden,
             # label text) could not be applied with the rest of the format above

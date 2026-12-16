@@ -916,7 +916,7 @@ def variables(t: DataTable) -> list[tuple[str, bool]]:
     for j, ds in enumerate(t.datasets):
         vals = t.values(j, 0)
         num = sum(1 for v in vals if v is not None)
-        text = sum(1 for c in (ds.subcolumns[0] if ds.subcolumns else []) if c.strip()) - num
+        text = sum(1 for c in ds.included_text() if c.strip()) - num
         out.append((ds.title or f"Variable {j + 1}", num > 0 and text <= 0))
     return out
 
@@ -936,6 +936,26 @@ def bubble_size(v: float, lo: float, hi: float) -> float:
     if lo > 0 and v > 0:
         return min(BUBBLE_LARGEST, BUBBLE_SMALLEST * math.sqrt(v / lo))
     return BUBBLE_SMALLEST + (BUBBLE_LARGEST - BUBBLE_SMALLEST) * math.sqrt(max(0.0, v - lo) / ((hi - lo) or 1.0))
+
+
+def variable_index(names, options, key, default):
+    name = options.get(key)
+    if not name:
+        return default
+    if names.count(name) != 1 or key in options.get("deletedVariables", []):
+        raise NotImplementedError(f"Choose the {key} variable again. {name!r} is missing or ambiguous.")
+    return names.index(name)
+
+
+def scatter_variables(t, options, bubble):
+    info = variables(t)
+    names = [n for n, _ in info]
+    nums = [i for i, (_, numeric) in enumerate(info) if numeric]
+    x = variable_index(names, options, "x", nums[0] if nums else 0)
+    y = variable_index(names, options, "y", nums[1] if len(nums) > 1 else x)
+    color = variable_index(names, options, "color", None)
+    size = variable_index(names, options, "size", None) if bubble else None
+    return x, y, color, size
 
 
 def _multivariable(t: DataTable, gt: GraphType, options: dict, title: str, plot: str | None = None) -> Graph:
@@ -960,11 +980,9 @@ def _multivariable(t: DataTable, gt: GraphType, options: dict, title: str, plot:
     if gt.key in MV_AS_COLUMN:  # Y (a number) grouped by X (a category)
         cats = [i for i, (_, numeric) in enumerate(variables(t)) if not numeric]
         nums = [i for i, (_, numeric) in enumerate(variables(t)) if numeric]
-        xi = names.index(options["x"]) if options.get("x") in names and names.index(options["x"]) in cats else \
-            (cats[0] if cats else 0)  # the categories: a text variable
-        yi = names.index(options["y"]) if options.get("y") in names and names.index(options["y"]) in nums else \
-            (nums[0] if nums else 0)
-        keys = t.datasets[xi].subcolumns[0] if t.datasets[xi].subcolumns else []
+        xi = variable_index(names, options, "x", cats[0] if cats else 0)
+        yi = variable_index(names, options, "y", nums[0] if nums else 0)
+        keys = t.datasets[xi].included_text()
         ys = t.values(yi, 0)
         order: list[str] = []
         for c in keys:
@@ -977,18 +995,17 @@ def _multivariable(t: DataTable, gt: GraphType, options: dict, title: str, plot:
         if before_after:  # each group's centre per category, joined across the categories
             if gt.key == "mv_before_after":
                 g.series = []
-            li = names.index(options["lines"]) if options.get("lines") in names else -1
-            groups_of = (t.datasets[li].subcolumns[0] if li >= 0 and t.datasets[li].subcolumns else
-                         [""] * len(keys))
+            li = variable_index(names, options, "lines", -1)
+            groups_of = t.datasets[li].included_text() if li >= 0 else [""] * len(keys)
             lines: list[str] = []
             for c in groups_of:
-                if c not in lines:
+                if (li < 0 or c.strip()) and c not in lines:
                     lines.append(c)
             for q, grp in enumerate(lines):
                 pts = []
                 for k_, cat in enumerate(order):
                     v = [ys[r] for r in range(min(len(keys), len(ys)))
-                         if keys[r] == cat and (li < 0 or groups_of[r] == grp) and ys[r] is not None]
+                         if keys[r] == cat and (li < 0 or (r < len(groups_of) and groups_of[r] == grp)) and ys[r] is not None]
                     c_ = summary(v, plot or "mean")[0]
                     if c_ is not None:
                         pts.append((float(k_), c_))
@@ -996,19 +1013,11 @@ def _multivariable(t: DataTable, gt: GraphType, options: dict, title: str, plot:
                                        symbol=build.SYMBOLS[q % 6], connect=True, symbol_size=5.5))
             g.legend = li >= 0
         return g
-    nums = [i for i, (_, numeric) in enumerate(variables(t)) if numeric]
-
-    def pick(key, default):
-        v = options.get(key)
-        return names.index(v) if v in names else default
-
-    xi = pick("x", nums[0] if nums else 0)
-    yi = pick("y", nums[1] if len(nums) > 1 else xi)
-    ci = pick("color", -1) if options.get("color") else -1
-    si = pick("size", -1) if options.get("size") and gt.key == "mv_bubble" else -1
+    xi, yi, color, size = scatter_variables(t, options, gt.key == "mv_bubble")
+    ci = color if color is not None else -1
+    si = size if size is not None else -1
     xs, ys = t.values(xi, 0), t.values(yi, 0)
-    cats = ([c for c in (t.datasets[ci].subcolumns[0] if t.datasets[ci].subcolumns else [])]
-            if ci >= 0 else [""] * len(xs))
+    cats = t.datasets[ci].included_text() if ci >= 0 else [""] * len(xs)
     sizes = t.values(si, 0) if si >= 0 else None
     smin = min((v for v in (sizes or []) if v is not None), default=0.0)
     smax = max((v for v in (sizes or []) if v is not None), default=1.0)

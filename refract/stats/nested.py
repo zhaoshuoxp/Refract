@@ -95,6 +95,8 @@ def _common(groups, alpha):
 
 
 def nested_t(params: dict, groups) -> dict:
+    if len(groups) != 2:
+        raise ValueError("a nested t test needs exactly two groups")
     opt = params.get("options", {})
     alpha = opt.get("significanceLevel", 0.05)
     y, x, f, n_sub, k, re_, nesting, summary = _common(groups, alpha)
