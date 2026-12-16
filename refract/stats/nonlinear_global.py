@@ -343,4 +343,15 @@ def analysis(params: dict, x, datasets, titles, fmt: str) -> dict:
         m["value"].pop("_n", None)
         m["value"].pop("_k", None)
     out["models"] = models
+    if _has_unstable(models):  # Prism: the results carry the warning whenever a parameter is UNSTABLE (verified)
+        out["status"]["warning"].insert(0, "UNSTABLE_PARAMETERS")
     return out
+
+
+def _has_unstable(o) -> bool:
+    """A parameter entry (at any nesting: per data set or shared) marked UNSTABLE."""
+    if isinstance(o, dict):
+        return o.get("status") == "UNSTABLE" or any(_has_unstable(v) for v in o.values())
+    if isinstance(o, list):
+        return any(_has_unstable(v) for v in o)
+    return False

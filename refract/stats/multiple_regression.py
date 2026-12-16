@@ -41,6 +41,15 @@ def _matrix(params, columns, titles, extra_cols=()):
     return x, names, keep, yi, intercept, comp_cols
 
 
+def _aicc(fit_term, n: int, k: int):
+    """AICc = fit term (-2 log L up to a constant) + 2k + 2k(k + 1) / (n - k - 1); "undefined" when
+    n <= k + 1 (the small-sample correction has no finite value) or the fit is exact (log of zero),
+    as nonlinear fits report it.  Every other result of the fit stays."""
+    if fit_term is None or n - k - 1 <= 0:
+        return "undefined"
+    return fit_term + 2 * k + 2 * k * (k + 1) / (n - k - 1)
+
+
 def _vif(x, intercept):
     out_vif, out_r2 = {}, {}
     p = x.shape[1]
@@ -146,7 +155,7 @@ def multiple_linear(params: dict, columns, titles) -> dict:
     k = p + 1
     gof = {"df": float(df), "multipleR": math.sqrt(max(r2, 0.0)), "r2": r2,
            "adjR2": 1 - (1 - r2) * (n - (1 if intercept else 0)) / df, "ss": ss, "syx": math.sqrt(ms),
-           "rmse": math.sqrt(ss / (n - 1)), "aicc": n * math.log(ss / n) + 2 * k + 2 * k * (k + 1) / (n - k - 1)}
+           "rmse": math.sqrt(ss / (n - 1)), "aicc": _aicc(n * math.log(ss / n) if ss > 0 else None, n, k)}
     out = {"equation": "", "anovaTable": anova, "model": model, "goodnessOfFit": gof}
     nt = {}
     for flag, key, fn in (("normalityTestDP", "dAgostinoPearsonTest", NT.dagostino_pearson),
@@ -301,7 +310,7 @@ def multiple_logistic(params: dict, columns, titles) -> dict:
         out["oddsRatios"] = ors
 
     def aicc(ll_, k):
-        return -2 * ll_ + 2 * k + 2 * k * (k + 1) / (n - k - 1)
+        return _aicc(-2 * ll_, n, k)
 
     out["modelDiagnostics"] = {
         "nullModel": {"df": float(n - 1), "aicc": aicc(ll0, 1), "logLikelihood": -ll0, "deviance": -2 * ll0},

@@ -125,6 +125,16 @@ def _level(v) -> str:
     return str(v).strip()
 
 
+def _coded_rows(events, zero, one) -> set[int]:
+    """Rows whose outcome is one of the two coded values (outcome0: censored,
+    outcome1: the event).  Prism skips a row holding any other value (a 2 in a
+    0/1 column: rowsSkipped, verified), so it is neither an event nor censored.
+    Without a configured outcome0 (older parameters) every non-event counts
+    as censored."""
+    allowed = {_level(one), _level(zero)} if _level(zero) else None
+    return {r for r, v in enumerate(events) if v not in (None, "") and (allowed is None or _level(v) in allowed)}
+
+
 def cox_from_params(params: dict, columns, titles) -> dict:
     m = params["model"]
     conf = params.get("confidence", {})
@@ -137,6 +147,8 @@ def cox_from_params(params: dict, columns, titles) -> dict:
     n_total = len(columns[ti])
     keep = [r for r in range(n_total) if columns[ti][r] not in (None, "") and columns[di][r] not in (None, "")
             and all(c[r] is not None for c in xcols)]
+    coded = _coded_rows(columns[di], m.get("outcome0", {}).get("value", ""), one)
+    keep = [r for r in keep if r in coded]
     t = np.array([float(columns[ti][r]) for r in keep])
     d = np.array([1 if _level(columns[di][r]) == _level(one) else 0 for r in keep])
     x = np.array([[c[r] for c in xcols] for r in keep], float)

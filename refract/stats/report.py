@@ -160,6 +160,10 @@ LABELS = {
     "metrics": "By index", "copheneticCorrelation": "Cophenetic correlation", "clusters": "Clusters",
     "variablesCount": "Number of variables", "rowsTotal": "Rows in table", "rowsSkipped": "Rows skipped (missing data)",
     "rowsAnalyzed": "Rows analyzed", "columnsSkipped": "Variables skipped", "columnsAnalyzed": "Variables analyzed",
+    # logistic regression: which outcome level the model predicts (text outcomes are coded by first appearance)
+    "outcome0Label": "Outcome 0 (reference) level", "outcome1Label": "Outcome 1 (event, modelled) level",
+    "outcome0Count": "Outcome 0 (reference) count", "outcome1Count": "Outcome 1 (event) count",
+    "meanOfLogRatios": "Mean of log10 ratios",
 }
 NAMES = {"tukey": "Tukey", "dunnett": "Dunnett", "dunnet": "Dunnett", "welch": "Welch", "brown": "Brown",
          "forsythe": "Forsythe", "bartlett": "Bartlett", "mann": "Mann", "whitney": "Whitney",
@@ -295,6 +299,27 @@ class Page:
 
 SKIP = {"status", "$id", "@class", "id", "_errors", "factorNames",
         "points", "dendrogram", "clusteringDetails"}  # clustering: shown in its result tables
+
+
+OK_STATUS = {"VALID", "REGULAR", "COMPLETED", "CALCULATED"}
+STATUS_REASON = {  # a nested test's or fit's status string, as a reason a reader can act on
+    "SD_ZERO": "Not calculated: the standard deviation is zero (the values do not vary)",
+    "TOO_FEW_POINTS": "Not calculated: too few data points",
+    "NOT_ENOUGH_DATA": "Not calculated: not enough data",
+    "EQUAL_VALUES": "Not calculated: all values are equal",
+    "CONSTANT": "Not calculated: the values are constant",
+    "NON_POSITIVE_VALUES": "Not calculated: the values must all be positive",
+    "INVALID_VALUES": "Not calculated: the data contain invalid values",
+    "UNDEFINED_LOGNORMAL_MODEL": "Not calculated: a lognormal model needs positive values",
+    "INVALID": "Not calculated",
+    "INTERRUPTED": "Not calculated: the fit did not converge",
+    "UNKNOWN": "Not calculated",
+}
+
+
+def status_text(v: str) -> str:
+    """A status string as text: the reason for a known one, else its words."""
+    return STATUS_REASON.get(v, enum_text(v))
 
 
 MAIN_P = {"pValue", "pValueAdjusted"}
@@ -486,13 +511,55 @@ def _sources(v) -> bool:
 TABLE_KEYS = {"anovaTable", "fixedEffects"}
 
 
+# survival: Prism computes the hazard-ratio and median-ratio intervals with z = 1.96 whatever ciLevel
+# (labelled with ciLevel) and the median survival interval at ciLevel (labelled 95); stats.survival
+# reproduces both fields, the report states the level each interval really has
+SURVIVAL_95_CI = {"logrankHazardRatioConfidenceInterval", "mantelHaenszelHazardRatioConfidenceInterval",
+                  "medianSurvivalRatioConfidenceInterval"}
+
+
+def _display(o, ci_level):
+    """A copy of results with Prism's representational quirks restated for reading (stored fields stay
+    untouched): interval levels as computed, and the mean log10 ratio Prism stores as the geometric mean
+    of ratios when every ratio is equal (multiple ratio paired t tests) shown as the ratio itself."""
+    if isinstance(o, list):
+        return [_display(x, ci_level) for x in o]
+    if not isinstance(o, dict):
+        return o
+    out = {k: _display(v, ci_level) for k, v in o.items()}
+    for k in SURVIVAL_95_CI & set(out):
+        if is_ci(out[k]):
+            out[k] = {**out[k], "level": 95.0}
+    if is_ci(out.get("medianSurvivalCI")) and isinstance(ci_level, int | float):
+        out["medianSurvivalCI"] = {**out["medianSurvivalCI"], "level": float(ci_level)}
+    test, pairs = out.get("ratioPairedTTest"), out.get("ratioOfPairs")
+    if isinstance(test, dict) and test.get("status") == "SD_ZERO" and isinstance(pairs, dict):
+        g, m1, m2 = (pairs.get(k) for k in ("geometricMeanOfRatios", "meanOfLog1", "meanOfLog2"))
+        if all(isinstance(v, int | float) and not isinstance(v, bool) for v in (g, m1, m2)) \
+                and math.isclose(g, m1 - m2, rel_tol=1e-9, abs_tol=1e-12):
+            rest = {k: v for k, v in pairs.items() if k != "geometricMeanOfRatios"}
+            out["ratioOfPairs"] = {"geometricMeanOfRatios": 10.0 ** g, "meanOfLogRatios": g, **rest}
+    return out
+
+
+def _outcome_rows(content: dict) -> list[Row]:
+    """Logistic regression of a text outcome: which level is the event (outcome 1), first on the summary."""
+    ds = content.get("dataSummary")
+    if not isinstance(ds, dict) or "outcome1Label" not in ds:
+        return []
+    return [Row("Event (outcome 1, modelled)", [str(ds["outcome1Label"])]),
+            Row("Reference (outcome 0)", [str(ds.get("outcome0Label", ""))])]
+
+
 def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]] | None = None) -> list[Page]:
     """Pages for a results `content`. meta: rows put first on the summary
     (what was analysed)."""
     content = {k: v for k, v in content.items() if not str(k).startswith("_")}  # "_tables": shown on their own
+    ci_level = ((params or {}).get("calc") or {}).get("ciLevel", 95.0) if params is not None else None
+    content = _display(content, ci_level)
     s = Style.of(params)
     pages: list[Page] = []
-    summary = Table("", ["Value"], [Row(k, [v]) for k, v in (meta or [])])
+    summary = Table("", ["Value"], [Row(k, [v]) for k, v in (meta or [])] + _outcome_rows(content))
     extra: list[Page] = []
 
     def visit(d: dict, level: int, into: Table, page_name: str | None = None) -> None:
@@ -504,6 +571,8 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
             if k in SKIP:
                 if k == "status" and isinstance(v, dict) and v.get("error") not in (None, "VALID"):
                     into.rows.append(Row("Status", [enum_text(str(v.get("error")))], level))
+                if k == "status" and isinstance(v, str) and v not in OK_STATUS:
+                    into.rows.append(Row("Status", [status_text(v)], level))
                 if k == "status" and isinstance(v, dict) and v.get("warning"):
                     into.rows.append(Row("Warnings", ["; ".join(enum_text(str(w)) for w in v["warning"])], level))
                 continue

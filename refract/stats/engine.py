@@ -462,6 +462,9 @@ def _effect_sizes(design: str, out: dict, columns: list) -> None:
     model = out.get(key) if key else None
     if not isinstance(model, dict):
         return
+    test = model.get(key.removesuffix("Model"))
+    if not isinstance(test, dict) or test.get("status", "VALID") != "VALID":
+        return  # no test (e.g. SD_ZERO): nothing to size, the nested status reports why
     if design == "PAIRED_T_TEST":
         m = model["meanOfDifferences"]
         n = model["pairedTTest"]["df"] + 1

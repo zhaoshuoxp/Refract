@@ -458,8 +458,11 @@ def _info(t, i: int, columns) -> dict:
 
 
 def _outcomes(columns, i: int) -> tuple[dict, dict]:
+    """outcome0 / outcome1 of a binary outcome: 0 and 1 when the column holds both (whatever else it
+    holds or the order they appear in: Prism skips rows with any other value), else the first two
+    levels in order of appearance (text labels such as No / Yes: the second one is the event)."""
     levels = list(dict.fromkeys(_level(x) for x in columns[i] if x not in (None, "")))
-    if all(x in ("0", "1") for x in levels):
+    if all(x in ("0", "1") for x in levels) or {"0", "1"} <= set(levels):
         levels = ["0", "1"]
     a, b = (levels + ["", ""])[:2]
     return {"value": a, "label": a}, {"value": b, "label": b}

@@ -271,7 +271,14 @@ def mv_design(analysis_class: str, content: dict, t: DataTable) -> DataTable | N
                                                                                          "WILCOXON")):
             sv = _variable(t, subj, rows)
             subjects = list(dict.fromkeys(sv[r] for r in keep if sv[r] is not None))
-            cells = {(sv[r], fv[r]): rv[r] for r in keep}
+            cells = {}
+            for r in keep:  # one value per subject and level: a second would silently replace the first
+                if sv[r] is None:
+                    continue
+                if (sv[r], fv[r]) in cells:
+                    raise ValueError(f"Paired test: subject {title(sv[r])} has more than one value for "
+                                     f"{title(fv[r])}; keep one row per subject and level")
+                cells[(sv[r], fv[r])] = rv[r]
             sets = [DataSet(title(lv), [[_fmt(cells.get((s_, lv))) for s_ in subjects]]) for lv in levels]
             n = len(subjects)
         else:

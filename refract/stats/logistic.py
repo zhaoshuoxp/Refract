@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize, stats
+from scipy import optimize, special, stats
 
 
 def _p(value: float, alpha: float = 0.05) -> dict:  # alpha = 1 - confidence level / 100
@@ -75,32 +75,43 @@ def _profile(x, y, b, ll, j, level, crit=None):
 
 
 def _x50_profile(x, y, b, ll, level):
-    """Profile interval of X at 50 % = -b0/b1: reparametrise b0 = -x50 * b1."""
+    """Profile interval of X at 50 % = -b0/b1: reparametrise b0 = -x50 * b1.
+
+    The profile log-likelihood at a candidate v is the maximum over b1 of the
+    log-likelihood of logit = b1 (x - v).  b1 = 0 (every probability 0.5) is
+    feasible for every v and, as |v| grows, the profile tends to the
+    intercept-only log-likelihood: when the slope is not significant the
+    region reaches infinity on a side and there is no crossing to find.
+    Prism reports such a side as "undefined" (None here; verified on a
+    balanced sample with a non-significant slope: both ends undefined).
+    The maximum over b1 is taken from two starts (the estimate and 0) so a
+    Newton run that stalls far from the estimate cannot fake a crossing."""
     crit = stats.chi2.ppf(level / 100, 1)
     target = ll - crit / 2
     x50 = -b[0] / b[1]
 
-    def prof(v):  # max over b1 of loglik with b0 = -v * b1: logit = b1 (x - v), Newton in b1
+    def ll1(v, b1):
+        return _loglik(np.array([-v * b1, b1]), x, y)
+
+    def newton(v, b1):  # concave in b1: Newton with step halving
         z = x - v
-
-        def ll1(b1):
-            return _loglik(np.array([-v * b1, b1]), x, y)
-
-        b1 = b[1]
-        for _ in range(200):  # Newton with step halving (the log-likelihood is concave in b1)
-            pr = 1 / (1 + np.exp(-b1 * z))
+        for _ in range(200):
+            pr = special.expit(b1 * z)
             g = float(z @ (y - pr))
             hh = float((z * z) @ (pr * (1 - pr)))
-            if hh <= 0:
+            if not hh > 0:
                 break
             step = g / hh
-            cur = ll1(b1)
-            while ll1(b1 + step) < cur and abs(step) > 1e-15:
+            cur = ll1(v, b1)
+            while not ll1(v, b1 + step) >= cur and abs(step) > 1e-300:
                 step /= 2
             b1 += step
             if abs(step) < 1e-14 * (1 + abs(b1)):
                 break
-        return ll1(b1) - target
+        return ll1(v, b1)
+
+    def prof(v):  # start from the estimate and from b1 = 0; keep the better optimum
+        return max(newton(v, float(b[1])), newton(v, 0.0)) - target
 
     span = max(abs(x50), 1.0)
     ends = []
@@ -113,7 +124,7 @@ def _x50_profile(x, y, b, ll, level):
                 break
             a, step = bb, step * 1.6
         else:
-            ends.append(None)
+            ends.append(None)  # no crossing: the region is unbounded on this side
     return ends
 
 
