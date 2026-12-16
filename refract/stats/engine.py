@@ -561,6 +561,8 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
         design = params.get("experimentalDesign", "UNPAIRED_T_TEST")
         if design not in DESIGNS:
             raise NotImplementedError(f"two-sample design {design}")
+        if len(columns) < 2:  # e.g. one of the chosen data sets was deleted (Prism 11.1, E-audit5)
+            return {"status": {"error": "INVALID_INPUT_DATA_TOO_FEW_SAMPLES", "warning": []}}
         if len(columns) != 2:
             raise ValueError("two-sample tests need exactly two columns")
         opt = params.get("options", {})

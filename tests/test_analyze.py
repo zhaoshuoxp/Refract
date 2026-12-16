@@ -108,8 +108,10 @@ def test_errors_are_reported_not_raised():
 
     project, t = _column()
     doc = Document(project)
-    a = doc.add_analysis(t, catalog.by_key("t_test"), {}, [0])  # needs two columns
+    a = doc.add_analysis(t, catalog.by_key("t_test"), {}, [0, 1, 2])  # needs two columns
     assert set(doc.results(a)) == {"error"}
+    one = doc.add_analysis(t, catalog.by_key("t_test"), {}, [0])  # one column: Prism's status (E-audit5)
+    assert doc.results(one)["status"]["error"] == "INVALID_INPUT_DATA_TOO_FEW_SAMPLES"
 
 
 def test_analyze_dialog_checks_the_data_sets():
