@@ -25,9 +25,36 @@ def test_nonlinear_line_on_an_offset_keeps_estimates_and_se(offset):
     # (Sxx = 42 here); the bound below allows 16 such units
     floor = 16 * np.finfo(float).eps * offset
     assert p["Slope"]["estimate"] == pytest.approx(ref.params[1], rel=1e-9, abs=floor / np.sqrt(42))
-    assert p["Slope"]["se"] == pytest.approx(ref.bse[1], rel=1e-7)
+    # the SE scales with sqrt(SS): the same roundings (eps * offset in each of the 8 residuals, from
+    # terms of about 1.2 * offset each side) make the SS uncertain by 2 |r| |rounding|, so the SE
+    # relative to |r| = sqrt(SS); 16 units again (1e-7 at offset 0 or 1e6, 8e-7 at 1e8, 8e-6 at 1e9)
+    se_rel = max(1e-7, 16 * np.finfo(float).eps * offset * np.sqrt(8) / np.sqrt(ref.ssr))
+    assert p["Slope"]["se"] == pytest.approx(ref.bse[1], rel=se_rel)
     at_offset = p["YIntercept"]["estimate"] + offset * p["Slope"]["estimate"]
     assert at_offset == pytest.approx(ref.params[0], abs=max(1e-9, floor))
+
+
+@pytest.mark.parametrize("offset", [1e8, 1e9])
+@pytest.mark.parametrize("shortfall", [2e-7, 9e-7, -5e-7])
+def test_polish_corrects_an_optimiser_that_stops_short(monkeypatch, offset, shortfall):
+    """The optimiser's answer may stop short of the minimum by more than the rounding allows (the 0.8.2
+    package builds: slope off by 2e-7 on Windows and 9e-7 on Linux arm64 at an offset of 1e8, against a
+    bound of 5.5e-8), and the SS cannot tell the two points apart at that offset. Simulate it here on
+    any platform: the Gauss-Newton polish must still reach the minimum to the equation's rounding."""
+    ref = sm.OLS(np.array(Y), sm.add_constant(np.arange(8.0))).fit()
+    real = NL.optimize.least_squares
+
+    def short(fun, x0, **kw):
+        sol = real(fun, x0, **kw)
+        if len(sol.x) == 2:  # intercept, slope: move along the slope, keeping the fit through the mean
+            sol.x = sol.x + np.array([-shortfall * (offset + 3.5), shortfall])
+        return sol
+
+    monkeypatch.setattr(NL.optimize, "least_squares", short)
+    x = [float(v) + offset for v in range(8)]
+    p = NL.fit_dataset({"model": EQ.model("line", [0])}, x, [Y], 0)["parameters"]
+    floor = 16 * np.finfo(float).eps * offset
+    assert p["Slope"]["estimate"] == pytest.approx(ref.params[1], rel=1e-9, abs=floor / np.sqrt(42))
 
 
 def test_inverse_of_jtj_from_singular_values():

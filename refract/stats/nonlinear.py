@@ -250,7 +250,15 @@ class Fit:
             if size == 0:
                 break
         ss = float(r @ r)
-        if math.isfinite(ss) and ss <= ss0 * (1 + 1e-9):
+        # the SS of either point is only known to its rounding: each residual is a sum of terms of size
+        # about sum_k |J_ik q_k| (a line's intercept and Slope*X, each ~1e8 on an offset of 1e8), so it
+        # carries eps times that, and the SS 2 |r| times the norm of those roundings. Comparing SS
+        # values more finely than that decides on noise (the polished point, at the minimum to that same
+        # rounding, was rejected on some platforms: Windows, Linux arm64)
+        terms = np.abs(jac(cur) * cur).sum(axis=1)
+        noise = float(np.finfo(float).eps * np.linalg.norm(terms))
+        slack = 4 * (2 * math.sqrt(ss0) * noise + noise * noise) if math.isfinite(noise) else 0.0
+        if math.isfinite(ss) and ss <= ss0 * (1 + 1e-9) + slack:
             return cur
         return sub
 

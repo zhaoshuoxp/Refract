@@ -2990,3 +2990,9 @@ new,-,tests/audit/test_layer2_decision_rules.py::test_summary_follows_the_decisi
 new,-,tests/audit/test_layer2_decision_rules.py::test_summary_follows_the_decision[0.2-False-ns],2,quick,,
 new,-,tests/audit/test_enforcement.py::test_manifest_check_rules,enforcement,quick,,
 new,-,tests/audit/test_enforcement.py::test_manifest_has_no_machine_file_ids_outside_local_scope,enforcement,quick,,
+new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[2e-07-100000000.0],regression,full,,fourth review fix regression test
+new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[2e-07-1000000000.0],regression,full,,fourth review fix regression test
+new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[9e-07-100000000.0],regression,full,,fourth review fix regression test
+new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[9e-07-1000000000.0],regression,full,,fourth review fix regression test
+new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[-5e-07-100000000.0],regression,full,,fourth review fix regression test
+new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[-5e-07-1000000000.0],regression,full,,fourth review fix regression test
