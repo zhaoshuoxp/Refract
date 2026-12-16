@@ -9,7 +9,9 @@ INVALID_PARAMETER_EXPECTED_COUNTS / _PERCENTAGES.
 
   * CHI_SQUARE_TEST: sum (O - E)^2 / E, df = outcomes - 1.
   * an expected value of zero: no result, status INVALID_PARAMETER_EXPECTED_ZERO
-    (verified, E-audit3).
+    (verified, E-audit3); a negative or fractional observed count:
+    INVALID_INPUT_DATA_DS_INVALID_VALUES, all zero: INVALID_INPUT_DATA_DS_VALUES_SUM_TO_ZERO
+    (verified, E-audit4).
   * BINOMIAL_TEST (two outcomes): the exact binomial test of the first
     outcome's count, one-tailed in the direction observed, two-tailed by
     adding the outcomes no more likely than the one observed; each observed
@@ -35,6 +37,12 @@ def observed_expected(params: dict, columns: list) -> dict:
     i = (data.get("datasetID") or {}).get("col", {}).get("idx", 0)
     col = columns[i] if 0 <= i < len(columns) else (columns[0] if columns else [])
     obs = [float(v) for v in col if v is not None and math.isfinite(v)]
+    # counts: whole numbers of zero or more, not all zero (verified, Prism 11.1, E-audit4: -1 and 1.5 are
+    # INVALID_INPUT_DATA_DS_INVALID_VALUES, 0 and 0 INVALID_INPUT_DATA_DS_VALUES_SUM_TO_ZERO)
+    if any(o < 0 or o != math.floor(o) for o in obs):
+        return {"status": {"error": "INVALID_INPUT_DATA_DS_INVALID_VALUES", "warning": []}}
+    if obs and not any(obs):
+        return {"status": {"error": "INVALID_INPUT_DATA_DS_VALUES_SUM_TO_ZERO", "warning": []}}
     outs = calc.get("outcomes") or []
     n = sum(obs)
     pct = data.get("expectedValuesType", "COUNTS") == "PERCENTAGES"

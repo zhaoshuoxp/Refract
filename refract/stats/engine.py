@@ -94,7 +94,7 @@ def _first_p(d) -> dict | None:
 
 
 def _significant(t: dict) -> bool:
-    for k in ("pValueAdjusted", "pValue", "pValueMultiplicityAdjusted"):
+    for k in ("pValueAdjusted", "pValue", "pValueMultiplicityAdjusted", "pValueIndividual"):  # the last: no correction
         if isinstance(t.get(k), dict) and "isSignificant" in t[k]:
             return bool(t[k]["isSignificant"])
     return bool(t.get("isSignificant", False))
@@ -205,6 +205,7 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
         model = fn(columns)  # the ANOVA itself is reported at 0.05 whatever the post-test alpha
     key = next(iter(model))
     body = model[key]
+    pt_warn: list[str] = []
     if pt.get("type") == "PAIRWISE_TESTS":
         pd_ = pw.get("pairwiseDesign", {})
         pair_design = pd_.get("type", "ALL_VS_ALL")
@@ -236,8 +237,13 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
                 "id": _col_id(j, titles), "value": t}
         mc["tests"] = nested
         body["multipleComparisons"] = mc
-        if pair_design == "ALL_VS_ALL" and mc_type != "FDR":
-            body["compactLetterDisplay"] = _letters(columns, tests, titles)
+        if pair_design == "ALL_VS_ALL" and mc_type != "FDR":  # none with an untestable pair (verified, E-audit4)
+            untestable = any(t.get("status") == "TOO_FEW_POINTS" for t in tests.values())
+            body["compactLetterDisplay"] = {"status": "INVALID"} if untestable else _letters(columns, tests, titles)
+        pt_warn += [{"CORRECTION_NOT_APPLICABLE": "POSTTEST_NOT_APPLICABLE",
+                     "INVALID_INDIVIDUAL_TTEST": "POSTTEST_INVALID_INDIVIDUAL_TTEST"}.get(mc["status"], "")]
+        if mc_type == "STATISTICAL" and alpha != 0.05:  # verified: 20 Prism-saved analyses at 0.01
+            pt_warn.append("POST_TESTS_SIG_LEVEL_OTHER_THAN_0_05")
     if mixed:  # dataSummary after the post tests, as Prism
         nmax = max(len(c) for c in columns)
         nobs = sum(1 for c in columns for v in c if v is not None and np.isfinite(v))
@@ -260,7 +266,8 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
         elif kind == "rm":
             v["missing"] = int(max(len(c) for c in columns) - d["n"])
         desc[f"col{i}"] = {"id": _col_id(i, titles), "value": v}
-    return {"status": {"error": "VALID", "warning": ow_warn if mixed else []}, key: body, "descriptiveStatistics": desc}
+    warn = (ow_warn if mixed else []) + [w for w in pt_warn if w]
+    return {"status": {"error": "VALID", "warning": warn}, key: body, "descriptiveStatistics": desc}
 
 
 _TWO_WAY = {"ORDINARY_ANOVA": None, "REPEATED_MEASURES_BY_ROWS": TW.rm_by_rows,

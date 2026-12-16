@@ -50,7 +50,11 @@ def _t_unpaired(a, b, sign: int, welch: bool) -> dict:
                 "fields": {"t": U, "df": U},
                 "extra": ("differenceOfMeans", {"n1": n1, "mean1": m1, "n2": n2, "mean2": m2, "difference": diff,
                                                 "stdErrorOfDifference": U})}
-    if welch:
+    flat = T2.no_spread(a) and T2.no_spread(b)  # identical values (0.1 x 3 too): no variation (E-audit4)
+    if flat:
+        se = 0.0
+        df = n1 + n2 - 2 if not welch else U
+    elif welch:
         va, vb = a.var(ddof=1) / n1, b.var(ddof=1) / n2
         se = math.sqrt(va + vb)
         df = (va + vb) ** 2 / (va ** 2 / (n1 - 1) + vb ** 2 / (n2 - 1)) if se else U

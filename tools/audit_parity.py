@@ -8,12 +8,14 @@
      repeated-measures designs with their post tests
   c  zeros in the Wilcoxon tests; what Prism reports for data no test can be
      computed from (no variation, one value, two XY pairs, an all-zero row)
+  d, e, f  the later audits (see each set's docstring)
 
 Usage: .venv/bin/python -I tools/audit_parity.py <out_dir> [--sets abc] [--reuse] [--timeout 45]
 
 Writes <out_dir>/<set>/prism/<case>/resaved.prism (read by
 tests/test_audit_stats.py when <out_dir> is corpus/auto/audit1) and prints,
-per analysis, how many numeric fields of Prism's results Refract reproduces.
+per analysis, how many numeric fields, status strings and warning lists of
+Prism's results Refract reproduces.
 """
 
 from __future__ import annotations
@@ -47,7 +49,10 @@ KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
          ("d", "pca_pa_0"), ("d", "pca_pa_1"), ("d", "pca_pa_2"),
          # Mean/SD/N with a blank SD (N > 1): Prism takes the SD as the largest double (SE 5.7e307) and
          # reports t = 0, P = 1 next to a variance test with P = 0; Refract has no data for that group
-         ("e", "sum_col_blank_sd")}
+         ("e", "sum_col_blank_sd"),
+         # open when this set was recorded (E-audit4), fixed separately: Cox regression with a third event
+         # code (Prism skips the row), AICc with no residual degrees of freedom (Prism: "undefined")
+         ("f", "cox_codes"), ("f", "cox_codes_swap"), ("f", "mvlin_n4"), ("f", "mvlog_n3")}
 # Accepted differences in single fields: (set, case) -> path fragments
 KNOWN_FIELDS = {
     # the status strings only (every number agrees): a Mann-Whitney test of two constant groups is
@@ -57,6 +62,9 @@ KNOWN_FIELDS = {
     ("c", "xy_line"): ("pearsonTestModel/col-1/col0/status",),
     # Refract has no compact letter display for a two-way comparison of every cell
     ("e", "tw_norep_cells"): ("compactLetterDisplay",),
+    # Dunnett's interval at df = 3: Prism's critical value is 3.86664, the exact one 3.86651 (its P values
+    # agree with Refract's to 13 digits, so only Prism's inversion of the distribution is off)
+    ("f", "rm_const_diff"): ("dunnett|meansDifferenceCI",),
 }
 
 
@@ -201,25 +209,28 @@ def set_c() -> list[Case]:
     return cases
 
 
+def _mv(cols: list[list], titles: list[str]):
+    """A Multiple-variables table: its bundle spec and the model table catalog.build reads."""
+    from refract.model.document import DataSet as MDS
+    from refract.model.document import DataTable
+
+    n = max(len(c) for c in cols)
+    spec = TableSpec("MV", "multivariable", "y_single", [DataSet(t, [c]) for t, c in zip(titles, cols, strict=True)])
+    text = [["" if v is None else (v if isinstance(v, str) else repr(float(v))) for v in c] + [""] * (n - len(c))
+            for c in cols]
+    model = DataTable("MV", "multivariable", "y_single", [MDS(t, [c], uid=f"u{i}") for i, (t, c) in
+                                                           enumerate(zip(titles, text, strict=True))], n, sheet_uid="s0")
+    return spec, model
+
+
 def set_d() -> list[Case]:
     """Second audit (2026-12-15): what Prism does with an empty data set in survival, an empty cell
     in three-way ANOVA, blank replicate columns, X in mol/L in a nonlinear fit, Breslow ties in Cox
     regression, Dunnett after a multifactor ANOVA of groups of unequal size, and which simulated
     eigenvalue parallel analysis compares with."""
-    from refract.model.document import DataSet as MDS
-    from refract.model.document import DataTable
-
     cases: list[Case] = []
     rnd = random.Random(53)
-
-    def mv(cols: list[list], titles: list[str]) -> tuple[TableSpec, DataTable]:
-        n = max(len(c) for c in cols)
-        spec = TableSpec("MV", "multivariable", "y_single", [DataSet(t, [c]) for t, c in zip(titles, cols, strict=True)])
-        text = [["" if v is None else (v if isinstance(v, str) else repr(float(v))) for v in c] + [""] * (n - len(c))
-                for c in cols]
-        model = DataTable("MV", "multivariable", "y_single", [MDS(t, [c], uid=f"u{i}") for i, (t, c) in
-                                                               enumerate(zip(titles, text, strict=True))], n, sheet_uid="s0")
-        return spec, model
+    mv = _mv
 
     # survival: the middle data set has no subjects
     x = [float(v) for v in (3, 5, 6, 8, 9, 12, 4, 7, 10, 11, 14, 15)]
@@ -410,7 +421,137 @@ def set_e() -> list[Case]:
     return cases
 
 
-SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d, "e": set_e}
+def set_f() -> list[Case]:
+    """Fourth audit (2026-12-15, second external review): identical decimals (0.1 x 3), a
+    repeated-measures one-way ANOVA with a single common subject or constant differences, the AUC
+    and smoothing of a Mean/SD/N XY table, a Mean/SD/N column table below a blank row, a negative
+    observed count, a zero survival median, the conditions of three warnings (Fisher better than
+    chi-square, log-rank needs two curves), the SE of an area, counts that are not counts; and,
+    for the record: the X50 interval of a logistic fit, Cox regression with a third event code,
+    AICc with no residual degrees of freedom, an
+    excluded X value in linear regression and a transform. (Multivariable paired t tests are not
+    computed by the trial Prism: E-extract.)"""
+    from refract.model.document import DataSet as MDS
+    from refract.model.document import DataTable
+
+    cases: list[Case] = []
+
+    def col(*sets, fmt="y_single"):
+        return TableSpec("C", "column", fmt, [DataSet(chr(65 + i), s if fmt != "y_single" else [s])
+                                               for i, s in enumerate(sets)])
+
+    def grouped(a_rows, b_rows):
+        reps = len(a_rows[0])
+        def subs(rows): return [[r[k] for r in rows] for k in range(reps)]
+        return TableSpec("G", "grouped", "y_replicates", [DataSet("A", subs(a_rows)), DataSet("B", subs(b_rows))],
+                         row_titles=[f"R{i}" for i in range(len(a_rows))], replicates=reps)
+
+    def tt(design): return catalog.build(catalog.by_key("t_test"), {"design": design})
+
+    # F01: identical decimals
+    os_ = catalog.build(catalog.by_key("one_sample"), {"design": "ONE_SAMPLE_T_TEST", "mu": 0.0})
+    cases.append(Case("dec_one_sample", [col([0.1] * 3, [1.2, 2.3, 3.1, 4.0])], [("ONE_SAMPLE_TESTS", os_, 0, "mu0")]))
+    cases.append(Case("dec_t", [col([0.1] * 3, [0.2] * 3)],
+                      [("T_TESTS_AND_NONPARAMETRIC", tt(d), 0, d) for d in ("UNPAIRED_T_TEST", "WELCH_T_TEST", "PAIRED_T_TEST")]))
+    mt = catalog.build(catalog.by_key("multiple_t"), {"correction": "FDR"})
+    cases.append(Case("dec_mt", [grouped([(0.1,) * 3], [(0.2,) * 3]),
+                                 grouped([(0.1,) * 3, (1.0, 2.0, 3.0)], [(0.2,) * 3, (2.0, 4.0, 5.0)])],
+                      [("MULTIPLE_TWO_SAMPLE_TESTS", mt, 0, "one_row"), ("MULTIPLE_TWO_SAMPLE_TESTS", mt, 1, "two_rows")]))
+
+    # F02: repeated-measures one-way, Holm-Sidak
+    def rm(test, mc="STATISTICAL", compare="ALL_VS_ALL"):
+        c = catalog.build(catalog.by_key("one_way"), {"design": "REPEATED_MEASURES_ANOVA", "test": test, "compare": compare})
+        c["postTests"]["pairwiseTests"]["multipleComparisons"]["type"] = mc
+        return c
+    ow = rm("HOLM_SIDAK")
+    more = [("ONE_WAY_ANOVA", rm("TUKEY"), 0, "tukey"), ("ONE_WAY_ANOVA", rm("BONFERRONI_SIDAK"), 0, "sidak"),
+            ("ONE_WAY_ANOVA", rm("DUNNET", compare="CONTROL_VS_ALL"), 0, "dunnett"),
+            ("ONE_WAY_ANOVA", rm("TUKEY", "FDR"), 0, "fdr"), ("ONE_WAY_ANOVA", rm("TUKEY", "NO_CORRECTION"), 0, "lsd")]
+    cases.append(Case("rm_one_common", [col([1.0, None, None, 2.0, 3.0, 4.0], [10.0, 11.0, 12.0, None, None, None],
+                                            [20.0, 22.0, 21.0, 19.0, 17.0, 16.0])], [("ONE_WAY_ANOVA", ow, 0, "rm"), *more]))
+    cases.append(Case("rm_const_diff", [col([1.0, 2.0, 3.0, 4.0], [2.0, 3.0, 4.0, 5.0], [3.0, 6.0, 5.0, 1.0])],
+                      [("ONE_WAY_ANOVA", ow, 0, "rm"), *more]))
+    # a mixed model whose subject variance is estimated at zero, every pair testable
+    cases.append(Case("rm_mixed_g0", [col([None, 14.4, 10.1, 8.8, 10.3, 9.0], [11.2, 11.3, 16.1, 12.0, 12.4, 13.3],
+                                          [18.0, 13.6, 12.8, 18.9, 11.1, 13.3])], [("ONE_WAY_ANOVA", ow, 0, "rm")]))
+
+    # F03: AUC and smoothing of a Mean/SD/N XY table
+    xy = TableSpec("XY", "xy", "y_sd_n", [DataSet("A", [[1.0, 3.0, 1.0], [1.0] * 3, [10.0] * 3])],
+                   x_title="X", x_values=[0.0, 1.0, 2.0])
+    cases.append(Case("auc_sdn", [xy], [("AREA_UNDER_CURVE", catalog.build(catalog.by_key("auc"), {}), 0, "auc"),
+                                        ("SMOOTH_CURVE", catalog.build(catalog.by_key("smooth"), {"what": "INTEGRAL", "smooth": False}),
+                                         0, "integral")]))
+    # the SE of the area: unequal SD / SEM and N, unequal X steps; replicates
+    auc = catalog.build(catalog.by_key("auc"), {})
+    for name, fmt in (("auc_sdn_var", "y_sd_n"), ("auc_sen_var", "y_se_n")):
+        cases.append(Case(name, [TableSpec("XY", "xy", fmt, [DataSet("A", [[1.0, 3.0, 2.0, 0.5], [1.0, 2.0, 0.5, 1.5],
+                                                                           [10.0, 5.0, 20.0, 4.0]])],
+                                           x_title="X", x_values=[0.0, 1.0, 3.0, 4.0])], [("AREA_UNDER_CURVE", auc, 0, "auc")]))
+    cases.append(Case("auc_reps", [TableSpec("XY", "xy", "y_replicates", [DataSet("A", [[1.0, 3.0, 1.0], [2.0, 5.0, 1.0],
+                                                                                       [3.0, 4.0, 2.0]])],
+                                             x_title="X", x_values=[0.0, 1.0, 2.0], replicates=3)],
+                      [("AREA_UNDER_CURVE", auc, 0, "auc")]))
+
+    # F16: Mean/SD/N column table, blank first row
+    cases.append(Case("sdn_blank_first", [col([[None, 10.0], [None, 2.0], [None, 5.0]],
+                                              [[None, 13.0], [None, 3.0], [None, 6.0]], fmt="y_sd_n")],
+                      [("T_TESTS_AND_NONPARAMETRIC", tt("UNPAIRED_T_TEST"), 0, "t")]))
+
+    # F11: a negative observed count
+    m = DataTable("C", "column", "y_single", [MDS("O", [["-1", "10"]], uid="u0")], 2, sheet_uid="s0")
+    for name, obs in (("oe_negative", [-1.0, 10.0]), ("oe_fraction", [1.5, 10.0]), ("oe_all_zero", [0.0, 0.0])):
+        m = DataTable("C", "column", "y_single", [MDS("O", [[repr(v) for v in obs]], uid="u0")], 2, sheet_uid="s0")
+        oe = catalog.build(catalog.by_key("observed_expected"), {"expected": "50,50"}, m, [0])
+        cases.append(Case(name, [TableSpec("C", "column", "y_single", [DataSet("O", [obs])], row_titles=["K1", "K2"])],
+                          [("CHI2", oe, 0, "chi2")]))
+
+    # F19: a zero median; and when the log-rank warning appears
+    sv = catalog.build(catalog.by_key("survival"), {})
+    def surv(name, sets, x):
+        cases.append(Case(name, [TableSpec("S", "survival", "y_single", [DataSet(f"G{i + 1}", [s]) for i, s in enumerate(sets)],
+                                           x_title="Days", x_values=[float(v) for v in x])], [("SURVIVAL", sv, 0, "sv")]))
+    surv("sv_zero_median", [[1, 1, 1, None, None, None], [None, None, None, 1, 1, 1]], [0, 0, 2, 1, 2, 3])
+    surv("sv_one_and_empty", [[1, 1, 0, 1], [None] * 4], [1, 2, 3, 4])
+    surv("sv_one_censored_only", [[1, 1, 0, 1, None, None], [None] * 4 + [0, 0]], [1, 2, 3, 4, 5, 6])
+    surv("sv_negative_time", [[1, 1, 1, 1, None, None], [None, None, 1, 0, 1, 1]], [-1, 1, 2, 3, 2, 4])
+    surv("sv_negative_blank", [[None, 1, 1, 1, None, None], [None, None, 1, 0, 1, 1]], [-1, 1, 2, 3, 2, 4])
+
+    # Fisher better than chi-square: expected counts around 5, a 2 x 3 table
+    ct = catalog.by_key("contingency")
+    for name, rows in (("ct_big", [[20, 30], [25, 25]]), ("ct_exp45", [[3, 7], [6, 4]]), ("ct_exp52", [[8, 2], [5, 10]]),
+                       ("ct_exp6", [[9, 3], [3, 9]]), ("ct_2x3_small", [[2, 3, 4], [4, 1, 3]]),
+                       ("ct_2x3_big", [[20, 30, 40], [40, 10, 30]])):
+        sets = [DataSet(f"O{c + 1}", [[float(r[c]) for r in rows]]) for c in range(len(rows[0]))]
+        cases.append(Case(name, [TableSpec("CT", "contingency", "y_single", sets, row_titles=["G1", "G2"])],
+                          [("CONTINGENCY_TABLE", catalog.build(ct, {"method": "CHI_SQUARE_TEST"}), 0, "chi2")]))
+
+    # for the record (F08): the X50 interval of a simple logistic fit
+    y = [1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0]
+    cases.append(Case("logistic_x50", [TableSpec("XY", "xy", "y_single", [DataSet("Y", [[float(v) for v in y]])],
+                                                 x_title="X", x_values=[float(i // 2) for i in range(12)])],
+                      [("SIMPLE_LOGISTIC_REGRESSION", catalog.build(catalog.by_key("logistic"), {}), 0, "logistic")]))
+    # (F09) Cox regression with event codes 0, 1 and 2, in two row orders
+    data = [list(range(1, 13)), [1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 2], [0, 1] * 6]
+    for name, order in (("cox_codes", list(range(12))), ("cox_codes_swap", [1, 0, *range(2, 12)])):
+        spec, model = _mv([[float(c[i]) for i in order] for c in data], ["Time", "Event", "X"])
+        cases.append(Case(name, [spec], [("MULTIPLE_COX_REGRESSION", catalog.build(catalog.by_key("cox"), {"time": 0, "event": 1},
+                                                                                     model), 0, "cox")]))
+    # (F17, F04: multivariable paired t tests are not computed by the trial Prism, E-extract)
+    # (F18) AICc with n <= k + 1
+    for name, key, ys in (("mvlin_n4", "mv_linear", [2, 5, 1, 2]), ("mvlog_n3", "mv_logistic", [0, 1, 0])):
+        spec, model = _mv([[float(v) for v in ys], [float(i) for i in range(len(ys))]], ["Y", "X"])
+        cls = catalog.by_key(key).analysis_class
+        cases.append(Case(name, [spec], [(cls, catalog.build(catalog.by_key(key), {"y": 0}, model), 0, key)]))
+    # (F06) X = 100 excluded: linear regression and Y*X
+    cases.append(Case("x_excluded", [TableSpec("XY", "xy", "y_single", [DataSet("Y", [[2.0, 3.0, 4.0]])],
+                                               x_title="X", x_values=[1.0, 100.0, 3.0])],
+                      [("SIMPLE_LINEAR_REGRESSION", catalog.build(catalog.by_key("linear"), {}), 0, "lin"),
+                       ("TRNSFORM", catalog.build(catalog.by_key("transform"), {"y": "Y*X"}), 0, "yx")],
+                      excluded=[(0, -1, 0, 1)]))
+    return cases
+
+
+SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d, "e": set_e, "f": set_f}
 
 
 def statuses(d, path: str = "") -> dict[str, str]:
@@ -434,9 +575,19 @@ def _diff(p, stored, ours):
     return type("D", (), {"path": p, "stored": stored, "ours": ours, "agrees": False})()
 
 
+def _known(fragment: str, title: str, path: str) -> bool:
+    """A KNOWN_FIELDS entry: a path fragment, or "analysis title|path fragment"."""
+    if "|" in fragment:
+        t, fragment = fragment.split("|", 1)
+        if t != title:
+            return False
+    return fragment in path
+
+
 def differences(path: str, known: tuple[str, ...] = ()) -> list[tuple[str, int, list]]:
     """Per analysis of a document Prism saved: (title, fields compared, fields that differ). The
-    fields are the numbers Prism stored and the status strings (the analysis's and each test's);
+    fields are the numbers Prism stored, the status strings (the analysis's and each test's) and
+    the analysis's list of warnings;
     known: path fragments of accepted differences (KNOWN_FIELDS)."""
     proj = open_document(path)
     out = []
@@ -451,8 +602,16 @@ def differences(path: str, known: tuple[str, ...] = ()) -> list[tuple[str, int, 
         mine = statuses(ours)
         st = [(p, s, mine.get(p)) for p, s in statuses(stored).items() if "descriptiveStatistics" not in p]
         bad = [d for d in diffs if not d.agrees and d.stored is not None] + [_diff(p, s, o) for p, s, o in st if s != o]
-        bad = [d for d in bad if not any(k in d.path for k in known)]
-        out.append((a.title, len(diffs) + len(st), bad))
+        theirs, mine_w = (sorted((r.get("status") or {}).get("warning") or []) if isinstance(r.get("status"), dict)
+                          else [] for r in (stored, ours))
+        if (a.parameters.get("content") or {}).get("postTests", {}).get("type") == "NO_TESTS":
+            # Prism rewrites the post tests it disables to NO_TESTS when it saves (E-audit4): the saved
+            # parameters no longer ask for them, so POSTTEST_DISABLED cannot be recomputed from them
+            theirs = [w for w in theirs if w != "POSTTEST_DISABLED"]
+        if theirs != mine_w:
+            bad.append(_diff("status/warning", theirs, mine_w))
+        bad = [d for d in bad if not any(_known(k, a.title, d.path) for k in known)]
+        out.append((a.title, len(diffs) + len(st) + 1, bad))
     return out
 
 

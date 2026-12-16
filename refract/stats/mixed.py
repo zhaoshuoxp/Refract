@@ -5,7 +5,7 @@ Verified against Prism (tools/mixed_parity.py):
 - REML with independent random intercepts: subject (one-way, two-way with
   one repeated factor), or subject, subject x row and subject x column (both
   factors repeated); fixed effects effect-coded with the interaction.
-  Components estimated at 0 are removed (RANDOM_EFFECT_REMOVED; parameter
+  Components estimated at 0 are removed (two-way: RANDOM_EFFECT(S)_REMOVED; parameter
   repeatedMeasures.removeNonPositiveRandomEffects).
 - Fixed effects: Wald F = b' (L C L')^-1 b / q (Type III).
 - Denominator df: Prism's "legacy" error strata, the within-subject
@@ -164,7 +164,9 @@ def _pairwise_cov(x: np.ndarray, minus: int) -> np.ndarray:
     for i in range(q):
         for j in range(q):
             ok = ~np.isnan(x[:, i]) & ~np.isnan(x[:, j])
-            s[i, j] = ((x[ok, i] - mu[i]) * (x[ok, j] - mu[j])).sum() / (ok.sum() - minus)
+            # too few common subjects (one, with minus = 1): no covariance
+            s[i, j] = ((x[ok, i] - mu[i]) * (x[ok, j] - mu[j])).sum() / (ok.sum() - minus) \
+                if ok.sum() > minus else math.nan
     return s
 
 
@@ -383,11 +385,17 @@ def one_way_mixed(columns, alpha: float = 0.05, assume_sphericity: bool = False,
     if not assume_sphericity and k > 2:
         mat = np.full((n_sub, k), np.nan)
         mat[si, ti] = y
-        e = _gg_cov(_pairwise_cov(mat, 1), _helmert(k))
-        entry["ggEpsilon"] = e
+        cov_ = _pairwise_cov(mat, 1)
+        e = _gg_cov(cov_, _helmert(k)) if np.isfinite(cov_).all() else math.nan
+        entry["ggEpsilon"] = e if math.isfinite(e) else "undefined"
         d1, d2 = d1 * e, d2 * e
-    entry["fTest"] = {"status": "VALID", "f": f, "dfNumerator": d1, "dfDenominator": d2,
-                      "pValue": _p(stats.f.sf(f, d1, d2), alpha)}
+    if math.isfinite(d1) and math.isfinite(d2):
+        entry["fTest"] = {"status": "VALID", "f": f, "dfNumerator": d1, "dfDenominator": d2,
+                          "pValue": _p(stats.f.sf(f, d1, d2), alpha)}
+    else:  # no epsilon (a pair of levels with one common subject): Prism stores these (verified, E-audit4)
+        entry["fTest"] = {"status": "VALID", "f": f, "dfNumerator": "+inf", "dfDenominator": "+inf",
+                          "pValue": {"value": "undefined", "level": alpha, "isSignificant": False,
+                                     "state": "P_VALUE_EQUAL"}}
     out = {"status": "VALID", "fixedEffects": {"colFactor": entry},
            "randomEffects": {"matchedFactor": {"sd": math.sqrt(fit["g"][0] * s2), "variance": float(fit["g"][0] * s2)},
                              "residual": {"sd": math.sqrt(s2), "variance": s2}}}
@@ -399,5 +407,6 @@ def one_way_mixed(columns, alpha: float = 0.05, assume_sphericity: bool = False,
         out["matchingTest"] = {"status": "INVALID"}
     lmat = np.array([np.concatenate([[1.0], _code(j, k)]) for j in range(k)])
     out["_fit"] = {"beta": beta, "cov": cov, "df": float(df_den), "lsm": lmat @ beta, "lscov": lmat @ cov @ lmat.T, "k": k}
-    warnings = ["RANDOM_EFFECT_REMOVED"] if not kept else []
-    return {"repeatedMeasuresRemlAnovaModel": out, "_warnings": warnings}
+    # the one-way fit removes a zero subject variance without a warning (verified, Prism 11.1, E-audit4:
+    # no Prism-saved one-way mixed model carries RANDOM_EFFECT_REMOVED, unlike the two-way fits)
+    return {"repeatedMeasuresRemlAnovaModel": out, "_warnings": []}

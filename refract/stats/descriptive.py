@@ -43,7 +43,9 @@ def describe(values, confidence_level: float = 95.0, percentile_level: float = 9
     mean = float(x.mean())
     out["sum"] = float(x.sum())
     out["mean"] = mean
-    sd = float(x.std(ddof=1)) if n > 1 else math.nan
+    # identical values have no spread: SD exactly 0, although their floating-point mean need not equal
+    # them (0.1 x 3 -> 0.10000000000000002; Prism 11.1 stores SD 0, E-audit4)
+    sd = (0.0 if np.ptp(x) == 0 else float(x.std(ddof=1))) if n > 1 else math.nan
     se = sd / math.sqrt(n) if n > 1 else math.nan
     out["sd"] = sd
     out["meanSE"] = se

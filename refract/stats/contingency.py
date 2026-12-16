@@ -326,8 +326,13 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
     if not np.isfinite(m).all() or (m < 0).any():
         raise ValueError("a contingency table holds counts: every cell needs a value of zero or more")
     nr, nc = m.shape
-    out: dict = {"status": {"error": "VALID", "warning": []}}
     method = calc.get("method", "FISHER_EXACT_TEST")
+    # Prism's warnings (every Prism-saved contingency analysis, E-audit4): a chi-square test of a 2 x 2
+    # table (whatever the counts) -> FISHER_TEST_IS_BETTER_THAN_CHI2_TEST; an R x C chi-square with small
+    # expected counts (status CHI_WARNING) -> CHI2_TEST_EXPECTED_FREQUENCIES_TOO_SMALL; a one-tailed P
+    # (2 x 2 only: R x C is two-sided anyway) -> ONE_SIDED_P_VALUE
+    warnings = ["FISHER_TEST_IS_BETTER_THAN_CHI2_TEST"] if method != "FISHER_EXACT_TEST" and m.shape == (2, 2) else []
+    out: dict = {"status": {"error": "VALID", "warning": warnings}}
     if method == "FISHER_EXACT_TEST" and (m != np.floor(m)).any():
         raise ValueError("Fisher's exact test needs whole-number counts")
     if method == "FISHER_EXACT_TEST":
@@ -341,16 +346,20 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
     else:
         if not m.sum(axis=1).all() or not m.sum(axis=0).all():  # no test: Prism's error status (verified)
             which = "ROW" if not m.sum(axis=1).all() else "COLUMN"
-            return {"status": {"error": f"INVALID_INPUT_DATA_ZERO_{which}_IN_CHISQUARE_TEST", "warning": []},
+            return {"status": {"error": f"INVALID_INPUT_DATA_ZERO_{which}_IN_CHISQUARE_TEST", "warning": warnings},
                     "dataSummary": {"rowCount": float(nr), "colCount": float(nc)}}
         chi, p, df, _ = stats.chi2_contingency(m, correction=False)
         t = {"status": "CHI_WARNING" if chi_square_warning(m) else "VALID", "chiSquared": float(chi), "df": float(df)}
+        if t["status"] == "CHI_WARNING":
+            warnings.append("CHI2_TEST_EXPECTED_FREQUENCIES_TOO_SMALL")
         if m.shape == (2, 2):
             t["z"] = math.sqrt(chi)
             if one_tailed:
                 p = p / 2
         t["pValue"] = _p(p, alpha)
         out["chiSquareTest"] = t
+    if one_tailed and m.shape == (2, 2):
+        warnings.append("ONE_SIDED_P_VALUE")
     a, b, c, d = (int(v) for v in (m[0, 0], m[0, 1], m[1, 0], m[1, 1]))
     n1, n2 = a + b, c + d
     if calc.get("relativeRisk", {}).get("calculate"):

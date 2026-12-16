@@ -10,6 +10,7 @@ left out (None), as Prism does.
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass
 from typing import Any
 
@@ -102,14 +103,17 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
     filled = _summary_rows(t, sets) if summary else []
     row_means = False
     if analysis_class in XY_MEANS:
-        columns = [_row_means([col(i, k) for k in range(n)]) for i in sets]
+        # replicates: each row's mean; entered mean with SD/SEM/N (or error bars): the mean subcolumn only
+        # (Prism 11.1, E-audit4: the AUC of means 1, 3, 1 with SD 1 and N 10 is 4)
+        columns = [_row_means([col(i, k) for k in range(n)]) if t.data_format in REPLICATE_FORMATS else col(i, 0)
+                   for i in sets]
     elif summary and len(filled) > 1:
         # several rows of entered means: each row's mean is one value, SD and N unused (Prism 11.1 probe,
         # 2026-12-15: a three-row grouped Mean/SD/N table gave a t test of the three means, df = 4)
         columns = [_trim(col(i, 0)) for i in sets]
         summary, row_means = False, True
-    elif summary:  # one row (the first; verified on column tables): entered mean, SD (or SEM) and N
-        columns = [_from_summary(t, i) for i in sets]
+    elif summary:  # one filled row (any row: Prism 11.1, E-audit4): entered mean, SD (or SEM) and N
+        columns = [_from_summary(t, i, filled[0] if filled else 0) for i in sets]
     elif analysis_class in COLUMNS or analysis_class in WHOLE_TABLE:
         if n != 1 and t.data_format not in REPLICATE_FORMATS:
             raise NotImplementedError(f"{analysis_class} on a table with {n} subcolumns per data set")
@@ -137,12 +141,12 @@ def _summary_rows(t: DataTable, sets: list[int]) -> list[int]:
                    for r, v in enumerate(t.values(i, k)) if v is not None})
 
 
-def _from_summary(t: DataTable, i: int) -> list:
-    """N values with exactly the entered mean and SD (the first row's; SD from SEM x sqrt(N)): what the
+def _from_summary(t: DataTable, i: int, row: int = 0) -> list:
+    """N values with exactly the entered mean and SD (those of `row`; SD from SEM x sqrt(N)): what the
     parametric tests compute from (E-stats8: Prism's t tests and one-way ANOVA of such tables).
     A blank mean, N, or (N > 1) SD/SEM: no data for this set. An explicit SD of 0 stays 0."""
     mean, err, n = (t.values(i, k) for k in range(3))
-    m, e, k = (v[0] if v else None for v in (mean, err, n))
+    m, e, k = (v[row] if len(v) > row else None for v in (mean, err, n))
     if m is None or k is None or k < 1:
         return []
     k = round(k)
@@ -154,6 +158,29 @@ def _from_summary(t: DataTable, i: int) -> list:
     z = [j - (k - 1) / 2 for j in range(k)]  # centred, then scaled to a sample SD of exactly 1
     s = math.sqrt(sum(v * v for v in z) / (k - 1))
     return [m + sd * v / s for v in z]
+
+
+def _row_sds(t: DataTable, sets: list[int]) -> list[list]:
+    """Each data set's SD per row: of its replicates (None below two values), or the entered SD, or
+    SEM x sqrt(N); None where the table gives none."""
+    rows = t.n_rows
+    out = []
+    for i in sets:
+        subs = [(t.values(i, k) + [None] * rows)[:rows] for k in range(t.subcolumns_per_dataset)]
+        if t.data_format in REPLICATE_FORMATS:
+            sd = []
+            for r in range(rows):
+                v = [s[r] for s in subs if s[r] is not None and math.isfinite(s[r])]
+                sd.append(statistics.stdev(v) if len(v) > 1 else None)
+        elif t.data_format in ("y_sd_n", "y_sd"):
+            sd = subs[1]
+        elif t.data_format == "y_se_n":
+            sd = [e * math.sqrt(n) if e is not None and n is not None and n > 0 else None
+                  for e, n in zip(subs[1], subs[2], strict=True)]
+        else:
+            sd = [None] * rows
+        out.append(sd)
+    return out
 
 
 def _row_means(subs: list[list]) -> list:
@@ -412,7 +439,11 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
         idx = list(range(len(t.datasets))) if sets is None else list(sets)
         content = {**content, "_replicates": [[v for k in range(t.subcolumns_per_dataset) for v in t.values(j, k)]
                                               for j in idx]}
+    if analysis_class == "AREA_UNDER_CURVE" and t.subcolumns_per_dataset > 1:
+        content = {**content, "_sds": _row_sds(t, list(range(len(t.datasets))) if sets is None else list(sets))}
     out = engine.compute(analysis_class, content, i.columns, i.titles, i.row_titles, i.x_values)
+    if analysis_class == "AREA_UNDER_CURVE" and t.subcolumns_per_dataset > 1 and isinstance(out.get("status"), dict):
+        out["status"].setdefault("warning", []).append("AVERAGE_Y_VALUES_OF_SHARED_X")  # verified (E-audit4)
     if analysis_class == "ONE_WAY_ANOVA" and not as_stored:
         _real_discoveries(out, content)
     if i.row_means and isinstance(out.get("status"), dict) and \

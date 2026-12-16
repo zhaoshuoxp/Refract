@@ -22,7 +22,7 @@ from .zipio import ZipArchive
 
 Value = float | int | str | None
 
-SUBCOLS = {"y_single": 1, "y_sd_n": 3, "y_sd": 2, "y_se": 2, "y_high_low": 3}
+SUBCOLS = {"y_single": 1, "y_sd_n": 3, "y_se_n": 3, "y_sd": 2, "y_se": 2, "y_high_low": 3}
 TABLE_CLASS = {"xy": "XYDataTable", "survival": "XYDataTable"}
 DS_SCHEMA = "sheets/data_sheet/data_table/data_set.schema.json"
 
@@ -412,7 +412,7 @@ def dataset_json(kind: str, data_format: str, k: int, d: DataSet, n_rows: int, u
         dec_ = d.decimals if d.decimals is not None else max((decimals_of(sc) for sc in d.subcolumns), default=0)
         ds["replicate ranges"] = [{"range": f"0~{k - 1}" if k > 1 else "0",
                                    "replicate": _replicate(union, decimals=dec_)}]
-    elif data_format == "y_sd_n":
+    elif data_format in ("y_sd_n", "y_se_n"):  # mean, SD or SEM, N
         mean, sd, n = d.subcolumns
         ds["replicates"] = [
             _replicate(mean, decimals=dec(mean)),

@@ -33,6 +33,23 @@ class Case:
     name: str
     tables: list[TableSpec]
     analyses: list[tuple[str, dict, int, str]] = field(default_factory=list)  # (class, content, table idx, title)
+    excluded: list[tuple[int, int, int, int]] = field(default_factory=list)  # (table, data set (-1: X), subcolumn, row)
+
+
+def _exclude(arc, sheets: list[str], cells: list[tuple[int, int, int, int]]) -> None:
+    """Mark cells Excluded the way Prism stores it (refract.formats.cellmeta)."""
+    from refract.formats import cellmeta
+
+    for ti, di, sc, row in cells:
+        table = B.get_json(arc, f"data/sheets/{sheets[ti]}/sheet.json")["table"]
+        uid = table["xDataSet"] if di < 0 else table["dataSets"][di]
+        name = f"data/sets/{uid}.json"
+        ds = B.get_json(arc, name)
+        rep = ds["replicates"][sc]
+        want = cellmeta.decode(rep)
+        want["cellAttributes"].setdefault(row, []).append("EXCLUDED")
+        cellmeta.encode(rep, want)
+        B.put_json(arc, name, ds)
 
 
 def build(case: Case, path: str) -> None:
@@ -43,6 +60,7 @@ def build(case: Case, path: str) -> None:
         b.add_table(t)
     arc = b.build()
     sheets = B.get_json(arc, "document.json")["sheets"]["data"]
+    _exclude(arc, sheets, case.excluded)
     for cls, content, ti, title in case.analyses:
         add_analysis(arc, cls, content, sheets[ti], title=title)
     arc.save(path)

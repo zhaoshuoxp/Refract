@@ -112,8 +112,28 @@ def _segments(x, d):
     return segs
 
 
+def _area_se(xs: np.ndarray, sd: np.ndarray, x0: float, x1: float) -> float:
+    """Prism's SE of the area between x0 and x1 (verified, Prism 11.1, E-audit4, four tables with unequal
+    SD, N and X steps): each trapezoid adds (width / 2)^2 (SD_a^2 + SD_b^2), with the SD of its two
+    points (from the replicates, or the entered SD, or SEM x sqrt(N)), the trapezoids taken as
+    independent."""
+    var = 0.0
+    for a in range(len(xs) - 1):
+        w = min(xs[a + 1], x1) - max(xs[a], x0)
+        if w > 0:
+            var += (w / 2) ** 2 * (sd[a] ** 2 + sd[a + 1] ** 2)
+    return math.sqrt(var)
+
+
+def _area_ci(area: float, se: float) -> dict:
+    """95 % (normal) interval of an area, its lower end not below 0 (verified)."""
+    z = stats.norm.ppf(0.975)
+    return {"lower": max(0.0, area - z * se), "upper": area + z * se, "level": 95.0}
+
+
 def area_under_curve(params: dict, x, sets) -> dict:
-    """x: X values (None: row numbers 1, 2, ...); sets: Y columns."""
+    """x: X values (None: row numbers 1, 2, ...); sets: Y columns; params["_sds"] (optional): each
+    data set's SD per row (replicates or entered SD/SEM and N), for the SE of the areas."""
     calc = params.get("calc", {})
     base, peak = calc.get("baseline", {}), calc.get("peak", {})
     pos_only = peak.get("calcPositivePeaksOnly", True)
@@ -124,11 +144,17 @@ def area_under_curve(params: dict, x, sets) -> dict:
     adj = peak.get("width", {}).get("adjacentPointCount", 2)
     warn = []
     samples = {}
+    all_sds = params.get("_sds")
     for si, ys in enumerate(sets):
-        pts = [((x[r] if x is not None else r + 1.0), float(v)) for r, v in enumerate(ys)
+        sds = all_sds[si] if all_sds is not None and si < len(all_sds) else None
+        pts = [((x[r] if x is not None else r + 1.0), float(v), sds[r] if sds is not None and r < len(sds) else None)
+               for r, v in enumerate(ys)
                if v is not None and math.isfinite(v) and (x is None or (x[r] is not None and math.isfinite(x[r])))]
         xs = np.array([p[0] for p in pts])
         yv = np.array([p[1] for p in pts])
+        # the SE of the areas: only when every point has an SD
+        sd = np.array([p[2] for p in pts], float) if sds is not None and pts and \
+            all(p[2] is not None and math.isfinite(p[2]) for p in pts) else None
         if base.get("useSpecificValue", True):
             b = float(base.get("value", 0.0))
         else:
@@ -146,8 +172,12 @@ def area_under_curve(params: dict, x, sets) -> dict:
             if h < amp * rng or h < min_units or (narrow and len(s["pts"]) < adj):
                 continue
             ip = max(s["pts"], key=lambda i: abs(d[i]))
-            peaks.append({"firstX": float(s["x0"]), "lastX": float(s["x1"]), "peakX": float(xs[ip]), "peakY": float(yv[ip]),
-                          "area": abs(s["area"]), "_sign": s["sign"]})
+            peak = {"firstX": float(s["x0"]), "lastX": float(s["x1"]), "peakX": float(xs[ip]), "peakY": float(yv[ip]),
+                    "area": abs(s["area"]), "_sign": s["sign"]}
+            if sd is not None:
+                se = _area_se(xs, sd, s["x0"], s["x1"])
+                peak.update(areaStdError=se, areaConfidenceInterval=_area_ci(abs(s["area"]), se))
+            peaks.append(peak)
         pos_area = sum(p["area"] for p in peaks if p["_sign"] > 0)
         neg_area = sum(p["area"] for p in peaks if p["_sign"] < 0)
         tpa = pos_area + neg_area
@@ -155,12 +185,18 @@ def area_under_curve(params: dict, x, sets) -> dict:
         if not pos_only:
             summary.update({"positivePeakArea": pos_area, "negativePeakArea": neg_area})
         summary["totalArea"] = total
+        if sd is not None:
+            se = _area_se(xs, sd, float(xs[0]), float(xs[-1]))
+            summary.update(totalAreaStdError=se, totalAreaConfidenceInterval=_area_ci(total, se))
         if not pos_only:
             summary["netArea"] = pos_area - neg_area
         summary["totalPeakArea"] = tpa
+        if sd is not None:
+            se = math.sqrt(sum(p["areaStdError"] ** 2 for p in peaks))
+            summary.update(totalPeakAreaStdError=se, totalPeakAreaConfidenceInterval=_area_ci(tpa, se))
         for p in peaks:
-            p["areaPercentage"] = 100 * p["area"] / tpa if tpa else math.nan
             p.pop("_sign")
+            p["areaPercentage"] = 100 * p["area"] / tpa if tpa else math.nan
         samples[f"col{si}"] = {"id": {"col": {"title": chr(65 + si), "idx": si}},
                                "value": {"status": "VALID", "summary": summary,
                                          "peaks": {f"Peak {k + 1}": p for k, p in enumerate(peaks)}}}

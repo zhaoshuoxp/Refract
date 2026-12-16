@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -520,6 +521,30 @@ def _build_mv(choice: Choice, v: dict, table) -> dict[str, Any]:
     return {"variableDesign": vd, **c}
 
 
+def _expected_values(text, count: int) -> list[float] | None:
+    """The expected values typed for an observed-vs-expected analysis: None for a blank field (equal
+    shares); otherwise one number per observed category, separated by commas or semicolons. Anything
+    else is refused instead of being replaced by equal shares silently."""
+    text = str(text or "").strip()
+    if not text:
+        return None
+    tokens = [q.strip() for q in text.replace(";", ",").split(",")]
+    if tokens and tokens[-1] == "":  # a trailing separator
+        tokens.pop()
+    nums = []
+    for q in tokens:
+        try:
+            x = float(q)
+        except ValueError:
+            raise ValueError(f"expected values: {q!r} is not a number") from None
+        if not math.isfinite(x):
+            raise ValueError(f"expected values: {q!r} is not a finite number")
+        nums.append(x)
+    if len(nums) != count:
+        raise ValueError(f"expected values: {len(nums)} given for {count} observed categories")
+    return nums
+
+
 def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | None = None) -> dict[str, Any]:
     """Parameter content for a new analysis with these option values;
     table and sets (data-set indices; None: all): the data analysed, which
@@ -663,13 +688,8 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         calc = c.setdefault("calc", {})
         calc["test"], calc["ciMethod"] = v["test"], v["ci"]
         obs = [x for x in (table.values(i, 0) if table is not None else []) if x is not None]
-        nums = []
-        for q in str(v.get("expected") or "").replace(";", ",").split(","):
-            try:
-                nums.append(float(q))
-            except ValueError:
-                pass
-        if len(nums) < len(obs):  # not given: equal shares
+        nums = _expected_values(v.get("expected"), len(obs))
+        if nums is None:  # not given: equal shares
             nums = [100 / len(obs) if v["as"] == "PERCENTAGES" else sum(obs) / len(obs)] * len(obs) if obs else []
         tot = sum(obs) or 1.0
         rows = table.row_titles.subcolumns[0] if table is not None and table.row_titles is not None and \

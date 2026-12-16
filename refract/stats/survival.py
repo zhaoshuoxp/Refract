@@ -19,9 +19,11 @@ def _p(value: float, alpha: float) -> dict:
 
 
 def _subjects(x, codes, event=1, censor=0):
+    """Times and event flags of the subjects with a valid code. A time of zero or less is not a time:
+    Prism counts such a row as impossible data (verified for 0, Prism 11.1, E-audit4)."""
     t, e = [], []
     for xi, ci in zip(x, codes, strict=False):
-        if ci is None or xi is None:
+        if ci is None or xi is None or xi <= 0:
             continue
         if ci == event:
             t.append(float(xi)); e.append(1)
@@ -121,10 +123,16 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
     z = stats.norm.ppf(1 - (1 - level / 100) / 2)
     alpha = 1 - level / 100  # Prism ties the P-value level to the CI level
     subj = [_subjects(x, g, ev, ce) for g in groups]
-    out: dict = {"status": {"error": "VALID", "warning": []}}
+    warnings = []
+    if any(xi is not None and xi <= 0 and any(r < len(g) and g[r] in (ev, ce) for g in groups)
+           for r, xi in enumerate(x)):
+        warnings.append("X_NOT_TIME")  # verified (a coded subject at time 0)
+    out: dict = {"status": {"error": "VALID", "warning": warnings}}
     # the curves are compared over the data sets that have subjects (an empty data set is
     # not a group, as in the ANOVAs); with no event at all there is nothing to compare
     live = [s for s in subj if len(s[0])]
+    if len(live) < 2:  # one curve (or none): nothing to compare (verified: every single-curve analysis)
+        warnings.append("NOT_ENOUGH_DATA_FOR_LOGRANK_TEST")
     k = len(live) if len(live) >= 2 and np.trace(_logrank_parts(live)[1]) > 0 else 0
     cc = {}
     if k >= 2 and calc.get("logrankTest", True):
@@ -153,7 +161,7 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
         def ratio(a, b, sign):
             r = {}
             ma, mb = meds[a][0], meds[b][0]
-            if math.isfinite(ma) and math.isfinite(mb) and events[a] and events[b]:
+            if math.isfinite(ma) and math.isfinite(mb) and ma > 0 and mb > 0 and events[a] and events[b]:
                 mr = ma / mb
                 f = math.exp(zr * math.sqrt(1 / events[a] + 1 / events[b]))
                 r["medianSurvivalRatio"] = mr

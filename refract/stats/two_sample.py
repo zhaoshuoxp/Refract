@@ -249,7 +249,7 @@ def _two_tailed_t(t: float, df: float) -> float:
 def _variance_f(a: np.ndarray, b: np.ndarray, alpha: float) -> dict:
     if len(a) < 2 or len(b) < 2:
         return {"status": "TOO_FEW_POINTS"}
-    va, vb = a.var(ddof=1), b.var(ddof=1)
+    va, vb = (0.0 if no_spread(g) else g.var(ddof=1) for g in (a, b))
     if va == 0 or vb == 0:  # no ratio of variances
         return {"status": "INVALID"}
     if va >= vb:
@@ -274,7 +274,9 @@ def unpaired_t(a, b, swap=True, alpha=0.05, level=95.0, welch=False) -> dict:
         return _no_test(key, "TOO_FEW_POINTS")
     m1, m2 = float(a.mean()), float(b.mean())
     diff = (m2 - m1) * _sign(swap)
-    v1, v2 = (float(g.var(ddof=1)) if len(g) > 1 else 0.0 for g in (a, b))  # one value adds no variance
+    # one value adds no variance; identical values none either, whatever their floating-point mean
+    # (0.1 x 3 against 0.2 x 3 is SD_ZERO in Prism 11.1, E-audit4)
+    v1, v2 = (0.0 if no_spread(g) else float(g.var(ddof=1)) for g in (a, b))
     if v1 == 0 and v2 == 0:
         return _no_test(key, "SD_ZERO")
     if welch:
@@ -301,7 +303,9 @@ def _no_test(key: str, status: str) -> dict:
 
 def no_spread(d: np.ndarray) -> bool:
     """All values equal, up to rounding: log ratios such as log 1 - log 2 and log 2 - log 4 differ in
-    the last bit, and Prism calls them SD_ZERO (verified, E-audit3)."""
+    the last bit, and Prism calls them SD_ZERO (verified, E-audit3). The one test of "no spread" for
+    every t test: the variance of identical values such as 0.1 x 3 is not exactly 0 in floating point
+    (their mean is 0.10000000000000002), and Prism still calls them SD_ZERO (E-audit4)."""
     return len(d) > 0 and float(np.ptp(d)) <= 1e-12 * float(np.abs(d).max())
 
 

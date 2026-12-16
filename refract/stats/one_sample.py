@@ -12,7 +12,7 @@ import numpy as np
 from scipy import stats
 
 from .descriptive import describe
-from .two_sample import WILCOXON_EXACT_MAX, snap
+from .two_sample import WILCOXON_EXACT_MAX, no_spread, snap
 
 
 def _p(value: float, alpha: float) -> dict:
@@ -30,9 +30,9 @@ def t_test(x, mu: float, alpha: float = 0.05, level: float = 95.0) -> dict:
     desc = {k: d[k] for k in ("n", "mean", "sd", "meanSE", "meanCI") if k in d}
     if n < 2:
         return {"tTestModel": {"status": "TOO_FEW_POINTS"}, "descriptiveStatistics": desc}
-    sd = float(x.std(ddof=1))
-    if sd == 0:  # every value equal: no t (verified, Prism's status of the column's test)
+    if no_spread(x):  # every value equal (0.1 x 3 too, E-audit4): no t (verified, Prism's status of the test)
         return {"tTestModel": {"status": "VALID", "tTest": {"status": "SD_ZERO"}}, "descriptiveStatistics": desc}
+    sd = float(x.std(ddof=1))
     se = sd / math.sqrt(n)
     disc = float(x.mean() - mu)
     t = abs(disc) / se
