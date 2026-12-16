@@ -52,12 +52,7 @@ KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
          ("e", "sum_col_blank_sd"),
          # X = 1e13 + 0..19 against a descending Y: Prism's Spearman r is -0.8628 (it ties some distinct X
          # values, a rounding artefact); Refract ranks the values as entered, r = -1 (E-audit5)
-         ("g", "spearman_big_x"),
-         # not reproduced yet, recorded for fixes made separately (E-audit5: G03 descending X in the AUC,
-         # G17 an empty Y column in the AUC, G26 separation in logistic regression, G27 an empty Y column in
-         # a nonlinear fit); remove each entry once Refract agrees
-         ("g", "auc_sdn_desc"), ("g", "auc_empty_y"), ("g", "logistic_quasi"), ("g", "mvlog_sep"),
-         ("g", "nl_empty_line"), ("g", "nl_empty_log_4p")}
+         ("g", "spearman_big_x")}
 # Accepted differences in single fields: (set, case) -> path fragments
 KNOWN_FIELDS = {
     # the status strings only (every number agrees): a Mann-Whitney test of two constant groups is
