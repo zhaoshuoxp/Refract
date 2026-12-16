@@ -3034,3 +3034,18 @@ new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_s
 new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[9e-07-1000000000.0],regression,full,,fourth review fix regression test
 new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[-5e-07-100000000.0],regression,full,,fourth review fix regression test
 new,-,tests/test_audit4_integration.py::test_polish_corrects_an_optimiser_that_stops_short[-5e-07-1000000000.0],regression,full,,fourth review fix regression test
+performance-083,test_perf01_linear_xy,tests/audit/test_layer8_performance.py::test_perf01_linear_xy,8,quick,PERF-01,Performance and resource regression
+performance-083,test_perf02_hidden_sheets_refresh_on_demand,tests/audit/test_layer8_performance.py::test_perf02_hidden_sheets_refresh_on_demand,8,quick,PERF-02,Performance and resource regression
+performance-083,test_perf03_sparse_undo,tests/audit/test_layer8_performance.py::test_perf03_sparse_undo,8,quick,PERF-03,Performance and resource regression
+performance-083,test_perf04_background_save_and_rollback,tests/audit/test_layer8_performance.py::test_perf04_background_save_and_rollback,8,quick,PERF-04,Performance and resource regression
+performance-083,test_perf05_bounded_views,tests/audit/test_layer8_performance.py::test_perf05_bounded_views,8,quick,PERF-05,Performance and resource regression
+performance-083,test_perf06_layout_cache,tests/audit/test_layer8_performance.py::test_perf06_layout_cache,8,quick,PERF-06,Performance and resource regression
+performance-083,test_perf07_shared_media_and_atomic_stream,tests/audit/test_layer8_performance.py::test_perf07_shared_media_and_atomic_stream,8,quick,PERF-07,Performance and resource regression
+performance-083,test_perf08_background_open,tests/audit/test_layer8_performance.py::test_perf08_background_open,8,quick,PERF-08,Performance and resource regression
+performance-083,test_large_table_roundtrip,tests/audit/test_layer8_performance.py::test_large_table_roundtrip,8,full,,Performance and resource regression
+performance-083,test_dense_layout_budget,tests/audit/test_layer8_performance.py::test_dense_layout_budget,8,full,,Performance and resource regression
+performance-083,test_performance_manifest,tests/audit/test_layer8_performance.py::test_performance_manifest,8,quick,,Performance and resource regression
+performance-083,test_scatter_slot_equivalence,tests/audit/test_layer8_performance.py::test_scatter_slot_equivalence,8,quick,,Performance and resource regression
+performance-083,test_ragged_csv_across_batches,tests/audit/test_layer8_performance.py::test_ragged_csv_across_batches,8,quick,,Performance and resource regression
+performance-083,test_batch_graph_ids,tests/audit/test_layer8_performance.py::test_batch_graph_ids,8,full,,Performance and resource regression
+performance-083,test_sparse_edit_across_structure_and_save,tests/audit/test_layer8_performance.py::test_sparse_edit_across_structure_and_save,8,quick,,Performance and resource regression

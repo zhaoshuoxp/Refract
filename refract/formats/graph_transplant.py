@@ -81,12 +81,27 @@ class Seed:
                    fen(table.get("rowTitlesDataSet")), fen(table.get("xDataSet")), kind)
 
 
+class GraphIds:
+    """Running ID maxima for one uninterrupted batch of graph appends."""
+
+    def __init__(self, arc: ZipArchive):
+        doc = B.get_json(arc, "document.json")
+        self.fen = max((B.get_json(arc, f"graphs/{g}/sheet.json")["fenID"]
+                        for g in doc["sheets"].get("graphs", []) if arc.has(f"graphs/{g}/sheet.json")), default=-1)
+        self.maxima = doc_maxima(_graph_blobs(arc, doc))
+
+    def including(self, blob):
+        other = doc_maxima([blob])
+        return {k: max(v, other[k]) for k, v in self.maxima.items()}
+
+
 def transplant(arc: ZipArchive, seed: Seed, data_sheet_uid: str, title: str,
-               extra: str = "deleted", patch=None) -> str:
+               extra: str = "deleted", patch=None, ids: GraphIds | None = None) -> str:
     """Add a copy of the seed graph to the bundle, plotting the table's data
     sets. `extra` says what becomes of seed plots beyond the table's data sets:
     "deleted" binds them to the deleted marker. Returns the new graph uid."""
-    doc = B.get_json(arc, "document.json")
+    if ids is None:
+        ids = GraphIds(arc)
     t = B.get_json(arc, f"data/sheets/{data_sheet_uid}/sheet.json")["table"]
 
     def fen(uid):
@@ -104,10 +119,8 @@ def transplant(arc: ZipArchive, seed: Seed, data_sheet_uid: str, title: str,
     for f, role in ((seed.row_fen, "rowTitlesDataSet"), (seed.x_fen, "xDataSet")):
         if f is not None and t.get(role):
             fen_map[f] = fen(t[role])
-    gfens = [B.get_json(arc, f"graphs/{g}/sheet.json")["fenID"] for g in doc["sheets"].get("graphs", [])
-             if arc.has(f"graphs/{g}/sheet.json")]
-    gfen = max(gfens, default=-1) + 2
-    maxima = doc_maxima(_graph_blobs(arc, doc) + [seed.blob])
+    gfen = ids.fen + 2
+    maxima = ids.including(seed.blob)
     ch = family_copy_blob(seed.blob, maxima, fen_map, gfen)
     sheet_fen = B.get_json(arc, f"data/sheets/{data_sheet_uid}/sheet.json")["fenID"]
     for c in ch:  # 0x0014: the sheet fenIDs of the tables the graph plots (2098 of 2145 corpus graphs)
@@ -123,7 +136,10 @@ def transplant(arc: ZipArchive, seed: Seed, data_sheet_uid: str, title: str,
     gs.pop("floatingNotes", None)
     gs.pop("isAutoCreated", None)
     B.put_json(arc, f"graphs/{uid}/sheet.json", gs)
-    arc.put(f"graphs/{uid}/data.bin", serialize(ch))
+    blob = serialize(ch)
+    arc.put(f"graphs/{uid}/data.bin", blob)
+    ids.maxima = ids.including(blob)
+    ids.fen = gfen
 
     def upd(d):
         sheets = d["sheets"]

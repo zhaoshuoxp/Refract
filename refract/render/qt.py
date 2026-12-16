@@ -10,6 +10,7 @@ Qt note: Qt cannot find plugins that carry the macOS "hidden" file flag
 
 from __future__ import annotations
 
+import heapq
 import itertools
 import math
 import os
@@ -797,31 +798,28 @@ def spread(ys: list[float], size: float) -> list[float]:
     y), then each cluster of overlapping points is shifted so that its slots
     are centred (reproduces the default column scatter and grouped graphs,
     24 points). ys: page coordinates (y downwards)."""
-    n = len(ys)
-    slots = [0] * n
-    placed: list[int] = []
-    for i in sorted(range(n), key=lambda i: ys[i]):
-        k = 0
-        while any(slots[j] == _order(k) and abs(ys[j] - ys[i]) < size for j in placed):
-            k += 1
-        slots[i] = _order(k)
-        placed.append(i)
-    seen: set[int] = set()
-    out = [0.0] * n
-    for i in range(n):
-        if i in seen:
-            continue
-        comp, stack = [], [i]
-        while stack:
-            a = stack.pop()
-            if a in seen:
-                continue
-            seen.add(a)
-            comp.append(a)
-            stack += [b for b in range(n) if b not in seen and abs(ys[b] - ys[a]) < size]
-        mid = (min(slots[c] for c in comp) + max(slots[c] for c in comp)) / 2
-        for c in comp:
-            out[c] = slots[c] - mid
+    ordered = sorted(range(len(ys)), key=ys.__getitem__)
+    out = [0.0] * len(ys)
+    # Consecutive gaps split the connected components. Within each component
+    # recycle the lowest available slot when a point leaves the overlap window.
+    start = 0
+    while start < len(ordered):
+        end = start + 1
+        while end < len(ordered) and ys[ordered[end]] - ys[ordered[end - 1]] < size:
+            end += 1
+        free, ranks = [], []
+        left = start
+        for j in range(start, end):
+            while left < j and ys[ordered[j]] - ys[ordered[left]] >= size:
+                heapq.heappush(free, ranks[left - start])
+                left += 1
+            rank = heapq.heappop(free) if free else j - left
+            ranks.append(rank)
+        slots = [_order(rank) for rank in ranks]
+        mid = (min(slots) + max(slots)) / 2
+        for i, slot in zip(ordered[start:end], slots, strict=True):
+            out[i] = slot - mid
+        start = end
     return out
 
 
@@ -1488,6 +1486,16 @@ def _draw_marks(p, s: Series, lay: Layout, st: Style) -> None:
                     _symbol(p, s.symbol, lay.x(x), lay.y(y), s.symbol_size)
             for x, y in s.marks:
                 _symbol(p, s.symbol, lay.x(x), lay.y(y), s.symbol_size)
+        return
+    if (s.kind == "points" and not s.points and s.sizes is None and s.symbol == "circle"
+            and not any(v is not None for v in s.err_lo) and not any(v is not None for v in s.err_hi)):
+        # Keep exactly the same QPainter primitives and order, including alpha blending.
+        _symbol_pen(p, s)
+        p.setBrush(pcol)
+        radius = s.symbol_size / 2
+        for x, y in zip(s.xs, s.ys, strict=False):
+            if y is not None:
+                p.drawEllipse(QPointF(lay.x(x), lay.y(y)), radius, radius)
         return
     for i, x in enumerate(s.xs):
         y = s.ys[i] if i < len(s.ys) else None

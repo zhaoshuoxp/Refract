@@ -58,7 +58,7 @@ def cell(t: DataTable, ds: int, row: int, error: str = "sd"):
     """(centre, error low end, error high end, values) of one cell, from the
     table's data format. error: "sd", "sem", "ci" or "none"."""
     f = t.data_format
-    sub = [_num(t.values(ds, s)[row]) if row < len(t.values(ds, s)) else None for s in range(t.subcolumns_per_dataset)]
+    sub = [_num(t.value_at(ds, s, row)) for s in range(t.subcolumns_per_dataset)]
     if f in ("y_replicates", "y_single"):
         vals = [v for v in sub if v is not None]
         if not vals:

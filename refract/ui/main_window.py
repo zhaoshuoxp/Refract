@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QFont, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,6 +24,7 @@ from ..stats import catalog
 from . import look
 from .analyze import AnalyzeDialog, ParametersDialog, parameters_dialog
 from .document import Document
+from .file_job import run_file_job
 from .layout_view import NativeLayoutView, PrismLayoutView
 from .new_table import NewTableDialog
 from .ribbon import Ribbon
@@ -35,6 +36,8 @@ APP_NAME = "Refract"
 OPEN_FILTER = "Graph and statistics files (*.prism *.pzfx);;All files (*)"
 PRISM_FILTER = "Prism project (*.prism)"
 PZFX_FILTER = "Prism XML project (*.pzfx)"
+MAX_DRAWING_VIEWS = 12
+DRAWINGS = {"graphs", "ngraphs", "layouts", "nlayouts"}
 ROLE = Qt.UserRole
 NEW_ITEMS = {"Data Tables": "New Data Table…", "Results": "New Analysis…", "Graphs": "New Graph…",
              "Layouts": "New Layout…"}
@@ -46,8 +49,10 @@ class MainWindow(QMainWindow):
     def __init__(self, doc: Document | None = None):
         super().__init__()
         self.doc: Document | None = None
+        self._busy = False
+        self._pending_files: list[str] = []
         self.views: dict[tuple[str, int], object] = {}
-        self.stale: set[int] = set()  # graph indices to rebuild before showing
+        self.stale: set[tuple[str, int]] = set()
         self.by_family = look.setting("navigator/families", False)  # group the navigator by data table
         self._select_after = None  # navigator entry to show after the sheets change
         self._last_item = None  # the last sheet shown from the navigator
@@ -471,10 +476,34 @@ class MainWindow(QMainWindow):
                 v = Message(f"Unknown sheet {key}")
             self.views[(key, i)] = v
             self.stack.addWidget(v)
-        if key == "graphs" and i in self.stale:
+        ref = key, i
+        if ref in self.stale:
             v.refresh()
-            self.stale.discard(i)
+            self.stale.discard(ref)
+        if key in DRAWINGS:
+            # Dict order tracks use. Never evict a drawing still on screen.
+            self.views[ref] = self.views.pop(ref)
+            drawings = [k for k in self.views if k[0] in DRAWINGS]
+            if len(drawings) > MAX_DRAWING_VIEWS:
+                old = next(k for k in drawings if k != ref and self.views[k] is not self.current_view())
+                self._drop_view(old)
         return v
+
+    def _drop_view(self, ref) -> None:
+        self.stale.discard(ref)
+        view = self.views.pop(ref)
+        self.stack.removeWidget(view)
+        view.deleteLater()
+
+    def _invalidate(self, ref) -> None:
+        view = self.views.get(ref)
+        if view is None:
+            return
+        if view is self.current_view():
+            view.refresh()
+            self._update_actions(view)
+        else:
+            self.stale.add(ref)
 
     def _nav_clicked(self, item, _col=0) -> None:
         """The navigator's "New …" entries, and its Results heading: with the
@@ -598,13 +627,9 @@ class MainWindow(QMainWindow):
         tables = self.doc.project.tables
         for key in [k for k in self.views if k[0] == "tables"
                     and (k[1] >= len(tables) or getattr(self.views[k], "table", None) is not tables[k[1]])]:
-            w = self.views.pop(key)
-            self.stack.removeWidget(w)
-            w.deleteLater()
+            self._drop_view(key)
         for key in [k for k in self.views if k[0] in ("results", "ngraphs", "nlayouts")]:  # indices may have moved
-            w = self.views.pop(key)
-            self.stack.removeWidget(w)
-            w.deleteLater()
+            self._drop_view(key)
         want, self._select_after = self._select_after or ref, None
         for key, lst in (("results", self.doc.project.analyses), ("ngraphs", self.doc.project.native_graphs),
                          ("nlayouts", self.doc.project.native_layouts)):
@@ -1073,30 +1098,26 @@ class MainWindow(QMainWindow):
         p.end()
         return True
 
-    def _native_views(self, table=None):
-        for (k, _i), v in list(self.views.items()):
-            if k == "ngraphs" and (table is None or v.ng.table is table):
-                yield v
-
     def _native_changed(self, ng) -> None:
-        for v in self._native_views():
-            if v.ng is ng:
-                v.refresh()
-                self._update_actions(v)
+        for ref, view in list(self.views.items()):
+            if ref[0] == "ngraphs" and view.ng is ng:
+                self._invalidate(ref)
         self._refresh_layouts()
 
     def _prism_graph_changed(self, index: int) -> None:
-        v = self.views.get(("graphs", index))
-        if v is not None:
-            v.refresh()
-            self._update_actions(v)
+        self._invalidate(("graphs", index))
         self._refresh_layouts()
 
     def _refresh_layouts(self) -> None:
-        """Layouts show their graphs from the current data and formats."""
-        for (k, _i), v in list(self.views.items()):
-            if k in ("layouts", "nlayouts"):
-                v.refresh()
+        for ref in list(self.views):
+            if ref[0] in ("layouts", "nlayouts"):
+                self._invalidate(ref)
+
+    def _refresh_native(self, table) -> None:
+        for ref, view in list(self.views.items()):
+            if ref[0] == "ngraphs" and (table is None or view.ng.table is table):
+                self._invalidate(ref)
+        self._refresh_layouts()
 
     # ------------------------------------------------------------ layouts
     def new_layout(self) -> None:
@@ -1125,28 +1146,38 @@ class MainWindow(QMainWindow):
 
     def _analysis_changed(self, a) -> None:
         src = self.doc.source_of(a) if self.doc is not None else None
-        for v in self._native_views(src[0] if src else None):
-            v.refresh()
-        self._refresh_layouts()
+        self._refresh_native(src[0] if src else None)
 
     def _table_edited(self, table) -> None:
         from ..render import from_prism
 
-        for v in self._native_views(table):
-            v.refresh()
-        self._refresh_layouts()
+        self._refresh_native(table)
+        for ref in list(self.views):
+            if ref[0] == "graphs" and any(t is table for t in from_prism.source_tables(
+                    self.doc.project, ref[1], self.doc.archive)):
+                self._invalidate(ref)
 
-        for i in range(len(self.doc.project.graphs)):
-            if any(t is table for t in from_prism.source_tables(self.doc.project, i, self.doc.archive)):
-                v = self.views.get(("graphs", i))
-                if v is not None and v is self.current_view():
-                    v.refresh()
-                else:
-                    self.stale.add(i)
+    def _file_job(self, message, operation):
+        if self._busy:
+            raise RuntimeError("A file operation is already running")
+        self._busy = True
+        try:
+            return run_file_job(self, message, operation)
+        finally:
+            self._busy = False
+            if self._pending_files:
+                QTimer.singleShot(0, self._open_pending)
 
-    # --------------------------------------------------------------- files
+    def _open_pending(self):
+        if not self._busy and self._pending_files:
+            self.open_request(self._pending_files.pop(0))
+            if self._pending_files:
+                QTimer.singleShot(0, self._open_pending)
+
     def maybe_save(self) -> bool:
         """True when it is fine to drop the current document."""
+        if self._busy:
+            return False
         if self.doc is None or not self.doc.modified:
             return True
         r = QMessageBox.question(self, APP_NAME, f"Save changes to {self.doc.name}?",
@@ -1156,7 +1187,14 @@ class MainWindow(QMainWindow):
         return r == QMessageBox.Discard
 
     def open_path(self, path: str) -> None:
-        self.set_document(Document.open(path))
+        gui_thread = self.thread()
+
+        def load():
+            doc = Document.open(path)
+            doc.moveToThread(gui_thread)  # includes its child undo stack
+            return doc
+
+        self.set_document(self._file_job("Opening project…", load))
         look.add_recent(path)
 
     def open_recent(self, path: str) -> None:
@@ -1204,6 +1242,9 @@ class MainWindow(QMainWindow):
     def open_request(self, path: str) -> None:
         """A file the system asks to open (Finder "Open With", a document dropped
         on the Dock icon, Windows "Open with"; refract.ui.app)."""
+        if self._busy:
+            self._pending_files.append(path)
+            return
         if self.doc is not None and self.doc.path and os.path.abspath(self.doc.path) == os.path.abspath(path):
             self.raise_()
             return
@@ -1282,8 +1323,10 @@ class MainWindow(QMainWindow):
         return self._save_to(None)
 
     def _save_to(self, path: str | None) -> bool:
+        if self._busy:
+            return False
         try:
-            touched = self.doc.save(path)
+            touched = self.doc.save(path, run=lambda fn: self._file_job("Saving project…", fn))
         except PzfxUnsupported as e:
             return self._offer_prism(e)
         except Exception as e:  # noqa: BLE001

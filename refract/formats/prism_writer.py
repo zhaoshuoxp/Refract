@@ -17,6 +17,7 @@ import copy
 import csv
 import io
 import json
+from itertools import islice, zip_longest
 
 from ..model.document import DataSet, DataTable, Project, subcolumns_for, to_number
 from . import bundle as B
@@ -27,7 +28,7 @@ from .prism_reader import _title, read_table
 from .zipio import ZipArchive, write_atomic
 
 
-def table_grid(t: DataTable) -> list[list[str]]:
+def _columns(t: DataTable) -> list[list[str]]:
     """Inverse of the reader's column mapping."""
     cols: list[list[str]] = []
     if t.row_titles is not None:
@@ -36,11 +37,24 @@ def table_grid(t: DataTable) -> list[list[str]]:
         cols.extend(t.x.subcolumns)
     for d in t.datasets:
         cols.extend(d.subcolumns)
-    n = t.n_rows
-    return [[(c[r] if r < len(c) else "") for c in cols] for r in range(n)]
+    return cols
 
 
-def write_csv(grid: list[list[str]]) -> bytes:
+def _rows(t: DataTable):
+    columns = _columns(t)
+    emitted = 0
+    for row in islice(zip_longest(*columns, fillvalue=""), t.n_rows):
+        emitted += 1
+        yield list(row)
+    for _ in range(emitted, t.n_rows):
+        yield [""] * len(columns)
+
+
+def table_grid(t: DataTable) -> list[list[str]]:
+    return list(_rows(t))
+
+
+def write_csv(grid) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
     for row in grid:
@@ -125,8 +139,11 @@ def _shape(t: DataTable) -> tuple:
 
 def table_changed(arc: ZipArchive, t: DataTable) -> bool:
     current = read_table(arc, t.sheet_uid, [])
-    return (table_grid(current) != table_grid(t) or current.n_rows != t.n_rows or _meta(current) != _meta(t)
-            or _shape(current) != _shape(t))
+    if current.n_rows != t.n_rows or _meta(current) != _meta(t) or _shape(current) != _shape(t):
+        return True
+    if _columns(current) == _columns(t):
+        return False
+    return any(a != b for a, b in zip(_rows(current), _rows(t), strict=True))
 
 
 def _refit_formatting(rich: dict, old_len: int, new_len: int) -> None:
@@ -211,11 +228,10 @@ def write_table(arc: ZipArchive, t: DataTable) -> list[str]:
         if len(t.x.subcolumns) != subcolumns_for(fmt):
             raise ValueError(f"{t.title}: X column count does not match the saved table format")
     touched = _structure(arc, t)
-    grid = table_grid(t)
     base = f"data/tables/{t.table_uid}"
-    BB._put(arc, f"{base}/data.csv", write_csv(grid))
+    BB._put(arc, f"{base}/data.csv", write_csv(_rows(t)))
     touched.append(f"{base}/data.csv")
-    ncols = len(grid[0]) if grid else t.column_count()
+    ncols = len(_columns(t)) if t.n_rows else t.column_count()
     if arc.has(f"{base}/content.json"):
         content = B.get_json(arc, f"{base}/content.json")
     else:  # an empty table Prism saved without its storage folder: made here, as for a new table
@@ -247,9 +263,17 @@ def save_project(src: str | bytes, project: Project, out_path: str | None = None
     results of the analyses of a changed table, and of those chained off
     theirs, are emptied (Prism recomputes them on open; nothing reads the old
     values as current), in the file and in `project`."""
+    arc = ZipArchive.from_bytes(src) if isinstance(src, bytes) else ZipArchive.open(src)
+    touched = update_project(arc, project)
+    out = arc.to_bytes()
+    if out_path:
+        write_atomic(out_path, out)
+    return out, touched
+
+
+def update_project(arc: ZipArchive, project: Project) -> list[str]:
     from . import analysis_writer as AW
 
-    arc = ZipArchive.from_bytes(src) if isinstance(src, bytes) else ZipArchive.open(src)
     touched: list[str] = []
     changed: set[str] = set()
     for t in project.tables:
@@ -262,10 +286,7 @@ def save_project(src: str | bytes, project: Project, out_path: str | None = None
         for a in project.analyses:
             if a.uid in stale and "content" in a.results:
                 a.results = {}
-    out = arc.to_bytes()
-    if out_path:
-        write_atomic(out_path, out)
-    return out, touched
+    return touched
 
 
 # ------------------------------------------------------------------ new tables

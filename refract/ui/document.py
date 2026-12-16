@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import os
+from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QUndoCommand, QUndoStack
@@ -15,7 +16,7 @@ from ..formats import native_graphs as NG
 from ..formats import open_document
 from ..formats import prism_writer as PW
 from ..formats import pzfx_writer as XW
-from ..formats.prism_writer import save_project
+from ..formats.prism_reader import read_archive
 from ..formats.zipio import ZipArchive, write_atomic
 from ..model.document import (
     Analysis,
@@ -51,7 +52,7 @@ class Document(QObject):
         super().__init__()
         self.project = project
         self.path = path
-        self.source = source
+        self._source = source
         self.archive = ZipArchive.from_bytes(source) if source and project.source_format == "prism" else None
         self.undo = QUndoStack(self)
         self.undo.cleanChanged.connect(self._clean_changed)
@@ -100,6 +101,13 @@ class Document(QObject):
         return cls(open_document(data), path, data)
 
     @property
+    def source(self) -> bytes | None:
+        """Materialize saved bytes only for consumers that explicitly need a flat buffer."""
+        if self._source is None and self.archive is not None:
+            return self.archive.to_bytes()
+        return self._source
+
+    @property
     def name(self) -> str:
         return os.path.basename(self.path) if self.path else "Untitled"
 
@@ -110,7 +118,7 @@ class Document(QObject):
     def can_save(self) -> bool:
         """.prism sources take every edit; .pzfx sources their table edits in
         place (save_pzfx), anything else after Save As .prism (convert)."""
-        return self.project.source_format in ("prism", "pzfx") and self.source is not None
+        return self.project.source_format in ("prism", "pzfx") and (self.archive is not None or self._source is not None)
 
     @property
     def is_pzfx(self) -> bool:
@@ -147,7 +155,7 @@ class Document(QObject):
             out.append("X error values of " + ", ".join(dropped) + ": a .prism file written here holds X values only")
         return out
 
-    def save(self, path: str | None = None) -> list[str]:
+    def save(self, path: str | None = None, *, run=None) -> list[str]:
         """Write the edits into the original bundle (everything else stays
         byte-identical). Returns the bundle entries that were rewritten. A
         .pzfx source is saved in place to a .pzfx target (table edits only,
@@ -159,13 +167,21 @@ class Document(QObject):
             raise ValueError("a new project needs a file name (Save As)")
         state = self._save_state()
         try:
-            return self._save(target)
+            touched, converted = self._save(target) if run is None else run(lambda: self._save(target))
         except BaseException:  # nothing was written: what is recorded as saved must not change either
             self._restore_state(state)
             raise
 
+        # Only the calling GUI thread changes Qt objects, after the file is committed.
+        if state["format"] != self.project.source_format:
+            self.sheetsChanged.emit()
+        for table in converted:
+            self.tableEdited.emit(table)
+        self.undo.setClean()
+        return touched
+
     # what a save records of the file it writes: restored when the save fails
-    _SAVE_STATE = ("source", "path", "archive", "new_tables", "tables_written", "written", "written_content",
+    _SAVE_STATE = ("_source", "path", "archive", "new_tables", "tables_written", "written", "written_content",
                    "prism_copies", "prism_companions", "last_report", "prism_formats", "prism_formats_written",
                    "original_blobs", "saved_params")
 
@@ -210,34 +226,28 @@ class Document(QObject):
         if converted:  # a .pzfx document a failed Save As .prism had begun to convert
             self.sheetsChanged.emit()
 
-    def _save(self, target: str) -> list[str]:
+    def _save(self, target: str) -> tuple[list[str], list[DataTable]]:
         converted = []
         if self.is_pzfx:
             if target.lower().endswith(".pzfx"):
-                return self._save_pzfx(target)
+                return self._save_pzfx(target), []
             converted = [t for t in self.project.tables if not t.is_result and PW.x_error_dropped(t)]
             self._convert_to_prism()
-        out, touched = save_project(self.source, self.project, None)
+        arc = self.archive.fork()
+        touched = PW.update_project(arc, self.project)
         self._table_notes: list[str] = []
-        out, more = self._write_tables(out)
-        touched += more
-        out, more = self._write_analyses(out)  # before the graphs: a survival graph may plot one of them
-        touched += more
-        out, more = self._write_prism_graphs(out)
+        touched += self._write_tables(arc)
+        touched += self._write_analyses(arc)  # a survival graph may plot one of these
+        touched += self._write_prism_graphs(arc)
         self.last_report[:0] = self._table_notes
-        touched += more
-        out, more = self._write_prism_formats(out)
-        touched += more
-        self._record_prism_bases(out)
-        out, more = self._write_native_graphs(out)
-        touched += more
-        write_atomic(target, out)  # whole or not at all: the file that was there survives a failed write
-        self.source, self.path = out, target
-        self.archive = ZipArchive.from_bytes(out)
-        for t in converted:
-            self.tableEdited.emit(t)  # refresh the grid's cached X/Y column mapping
-        self.undo.setClean()
-        return touched
+        touched += self._write_prism_formats(arc)
+        self._record_prism_bases(arc)
+        touched += self._write_native_graphs(arc)
+        write_atomic(target, arc)
+        self.archive, self.path, self._source = arc, target, None
+        self._changed_cache.clear()
+        self._sheets_cache = None
+        return touched, converted
 
     def _save_pzfx(self, target: str) -> list[str]:
         blockers = self.pzfx_blockers()
@@ -246,9 +256,8 @@ class Document(QObject):
                                      + ", ".join(blockers) + " need Save As .prism")
         out, touched = XW.save_pzfx(self.source, self.project)
         write_atomic(target, out)  # whole or not at all: the file that was there survives a failed write
-        self.source, self.path = out, target
+        self._source, self.path = out, target
         self.last_report = []
-        self.undo.setClean()
         return touched
 
     def _convert_to_prism(self) -> None:
@@ -270,8 +279,8 @@ class Document(QObject):
             if any(c.strip() and to_number(c) is None for c in xs):
                 raise XW.PzfxUnsupported(f"{t.title}: X values that are not numbers (e.g. times) cannot be "
                                          "written to .prism yet")
-        self.source = b.build().to_bytes()
-        self.archive = ZipArchive.from_bytes(self.source)
+        self.archive = b.build()
+        self._source = None
         self.project.source_format = "prism"
         self.project.graphs = []  # the Template: not carried over (convert_loss)
         for t in self.project.tables:
@@ -279,17 +288,15 @@ class Document(QObject):
                 t.table_uid = None
                 self.new_tables[id(t)] = t
         self.original_blobs = {}
-        self.sheetsChanged.emit()
 
-    def _write_tables(self, out: bytes) -> tuple[bytes, list[str]]:
+    def _write_tables(self, arc: ZipArchive) -> list[str]:
         """Tables created here: inserted into the bundle (their later edits are
         then saved like any other table's), removed again when undone."""
         live = {id(t) for t in self.project.tables}
         add = [t for k, t in self.new_tables.items() if k in live and k not in self.tables_written]
         drop = [k for k in self.tables_written if k not in live]
         if not (add or drop):
-            return out, []
-        arc = ZipArchive.from_bytes(out)
+            return []
         touched: list[str] = []
         for k in drop:
             BB.remove_table(arc, self.tables_written.pop(k))
@@ -299,7 +306,7 @@ class Document(QObject):
             uid = PW.insert_new_table(arc, t, getattr(self, "_table_notes", None))  # told what the bundle cannot hold
             self.tables_written[id(t)] = uid
             touched.append(f"data/sheets/{uid}/")
-        return arc.to_bytes(), touched + ["document.json"]
+        return touched + ["document.json"]
 
     def add_table(self, table: DataTable, with_graph: bool = True, graph_style: str | None = None) -> DataTable:
         """A new data table at the end of the data tables, with its graph (as
@@ -480,7 +487,7 @@ class Document(QObject):
             GT.remove_graph(arc, ng.prism_uid)
         return MW.add_graph(arc, ng.format.get("title", ng.title), graph)
 
-    def _record_prism_bases(self, out: bytes) -> None:
+    def _record_prism_bases(self, arc: ZipArchive) -> None:
         """Each Prism copy as just saved, summarised (prism_sync.summary): a
         later difference is a change made in Prism."""
         from ..render import prism_sync as PSY
@@ -488,13 +495,13 @@ class Document(QObject):
         copies = [ng for ng in self.project.native_graphs if ng.prism_uid]
         if not copies:
             return
-        p = open_document(out)
+        p = read_archive(arc)
         index = {g.uid: i for i, g in enumerate(p.graphs) if g.uid}
         for ng in copies:
             i = index.get(ng.prism_uid)
             ng.prism_base = PSY.summary(p, i) if i is not None else None
 
-    def _write_prism_graphs(self, out: bytes) -> tuple[bytes, list[str]]:
+    def _write_prism_graphs(self, arc: ZipArchive) -> list[str]:
         """Refract's graphs written as Prism graphs (seed and patch, PLAN §2.4
         level B), so Prism shows them; rewritten when their options or data
         sets change (data edits Prism redraws by itself). What cannot be
@@ -511,7 +518,6 @@ class Document(QObject):
         tables = {id(t) for t in self.project.tables}
         live = {g.uid: g for g in self.project.native_graphs if id(g.table) in tables and g.table.sheet_uid}
         lib = seeds.library()
-        arc = ZipArchive.from_bytes(out)
         touched: list[str] = []
         for nguid, puid in list(self.prism_copies.items()):
             if nguid in live:
@@ -527,6 +533,7 @@ class Document(QObject):
         companions = set(self.prism_companions.values())
         from ..render import graph_types as GTY
 
+        ids = None
         for ng in live.values():
             gtype = GTY.resolve(ng.table.kind, ng.style)
             pstyle, pnote = GTY.prism_style(gtype)
@@ -547,6 +554,7 @@ class Document(QObject):
             if exists and ng.prism_sig == sig:
                 continue
             if ng.table.kind == "multivariable":  # Prism's MV graphs are JSON, not a PCFF blob (E-mv)
+                ids = None
                 previous = ng.prism_uid
                 uid = self._write_mv_graph(arc, ng, gtype, exists, report)
                 if exists and ng.prism_uid is None:
@@ -619,6 +627,7 @@ class Document(QObject):
                     GP.on_side(ch, side)
 
             if exists:
+                ids = None
                 GT.remove_graph(arc, ng.prism_uid)
             if ng.prism_analysis and arc.has(f"analyses/{ng.prism_analysis}/sheet.json"):
                 SW.remove_analysis(arc, ng.prism_analysis)
@@ -636,7 +645,9 @@ class Document(QObject):
                     self.prism_companions[ng.uid] = ng.prism_analysis
                     companions.add(ng.prism_analysis)  # never taken for another graph's own analysis
                     touched.append(f"analyses/{ng.prism_analysis}/")
-            uid = GT.transplant(arc, seed, plotted, ng.format.get("title", ng.title), patch=patch)
+            if ids is None:
+                ids = GT.GraphIds(arc)
+            uid = GT.transplant(arc, seed, plotted, ng.format.get("title", ng.title), patch=patch, ids=ids)
             if g.significance:
                 notes.append("significance stars (Prism can add them: Analyze ▸ pairwise comparisons on the graph)")
             if exists:
@@ -646,7 +657,7 @@ class Document(QObject):
             ng.prism_uid, ng.prism_sig = uid, sig
             self.prism_copies[ng.uid] = uid
             touched.append(f"graphs/{uid}/")
-        return (arc.to_bytes(), touched + ["document.json"]) if touched else (out, [])
+        return touched + ["document.json"] if touched else []
 
     # ------------------------------------- formatting graphs from the file
     def prism_format(self, index: int) -> dict:
@@ -668,7 +679,7 @@ class Document(QObject):
         g = from_prism.graph(self.project, index, self.archive, use_cached=not edited)
         return formatting.apply(g, self.prism_format(index))
 
-    def _write_prism_formats(self, out: bytes) -> tuple[bytes, list[str]]:
+    def _write_prism_formats(self, arc: ZipArchive) -> list[str]:
         """Formatting of graphs from the file patched into their own blobs
         (PLAN §2.4 level A), always from the blob as opened, so undoing a
         change and saving restores the original bytes."""
@@ -680,8 +691,7 @@ class Document(QObject):
         uids = set(self.prism_formats) | set(self.prism_formats_written)
         changed = [u for u in uids if self.prism_formats.get(u, {}) != self.prism_formats_written.get(u, {})]
         if not changed:
-            return out, []
-        arc = ZipArchive.from_bytes(out)
+            return []
         touched = []
         by_uid = {g.uid: i for i, g in enumerate(self.project.graphs) if g.uid}
         for uid in changed:
@@ -703,7 +713,7 @@ class Document(QObject):
             arc.put(name, blob)
             touched.append(name)
             self.prism_formats_written[uid] = copy.deepcopy(fmt)
-        return arc.to_bytes(), touched
+        return touched
 
     def prism_copy_uids(self) -> set[str]:
         """Prism graphs that are copies of Refract's graphs (not listed separately)."""
@@ -713,14 +723,13 @@ class Document(QObject):
         """Analyses written only for those copies to plot (survival graphs): not listed."""
         return {g.prism_analysis for g in self.project.native_graphs if g.prism_analysis}
 
-    def _write_native_graphs(self, out: bytes) -> tuple[bytes, list[str]]:
+    def _write_native_graphs(self, arc: ZipArchive) -> list[str]:
         tables = {id(t) for t in self.project.tables}
         graphs = [g for g in self.project.native_graphs if id(g.table) in tables and g.table.sheet_uid]
-        arc = ZipArchive.from_bytes(out)
         touched = [NG.ENTRY] if NG.write(arc, graphs) else []
         if NG.write_layouts(arc, self.project.native_layouts):
             touched.append(NG.LAYOUTS)
-        return (arc.to_bytes(), touched) if touched else (out, [])
+        return touched
 
     # ----------------------------------------------------------- layouts
     def graph_refs(self) -> list[tuple[str, str]]:
@@ -808,7 +817,7 @@ class Document(QObject):
             n += 1
         return f"Data {n}"
 
-    def _write_analyses(self, out: bytes) -> tuple[bytes, list[str]]:
+    def _write_analyses(self, arc: ZipArchive) -> list[str]:
         """Analyses created here: added to the bundle with their parameters
         (Prism computes their results when it opens the file), updated when
         their parameters changed, removed when they were undone."""
@@ -828,8 +837,7 @@ class Document(QObject):
         fixed = [a for a in self.project.analyses if not a.all_data and a.analysis_class in INP.SINGLE_SERIES
                  and (id(a) not in live or id(a) in self.written) and self._table_edited(a)]
         if not (todo_add or todo_set or todo_del or stale or all_data or fixed):
-            return out, []
-        arc = ZipArchive.from_bytes(out)
+            return []
         touched: list[str] = []
         for k in todo_del:
             uid = self.written.pop(k)
@@ -875,8 +883,8 @@ class Document(QObject):
                 a.input_datasets = list(sets)
                 touched.append(f"analyses/{uid}/sheet.json")
         if not touched:
-            return out, []
-        return arc.to_bytes(), touched + (["document.json"] if todo_add or todo_del else [])
+            return []
+        return touched + (["document.json"] if todo_add or todo_del else [])
 
     def _table_edited(self, a: Analysis) -> bool:
         src = self.source_of(a)
@@ -1068,24 +1076,24 @@ class Document(QObject):
             self.analysisChanged.emit(x)
 
     # ------------------------------------------------------------ editing
-    # Every change is one undo step: the table's cells, cell metadata and row
-    # count are captured before and after it (docs/ui-spec.md §4).
-    def change(self, table: DataTable, label: str, fn, *, row_map=None, structural=False) -> bool:
+    # Structural edits keep a table snapshot. Typing and pasting store only the affected cells.
+    def change(self, table: DataTable, label: str, fn, *, row_map=None, structural=False, cells=None) -> bool:
         brackets = [] if structural else self._bracket_edits(table, row_map)
-        before = _state(table)
+        before = _state(table) if cells is None else _cell_state(table, cells)
+        previous = list(table.datasets)
         numeric = [_numeric(d) for d in table.datasets] if table.kind == "multivariable" else None
         names = _variable_names(table) if numeric is not None else []
         fn()
-        after = _state(table)
-        if _same(before, after):
+        after = _state(table) if cells is None else _cell_state(table, cells)
+        if (_same(before, after) if cells is None else before == after):
             return False
         follow = self._follow_variable_types(table, numeric) if numeric is not None and \
-            [id(d) for d in before[2]] == [id(d) for d in after[2]] else []  # added or removed: _follow_datasets
+            [id(d) for d in previous] == [id(d) for d in table.datasets] else []  # added or removed: _follow_datasets
         graphs = []
         if names and names != _variable_names(table):
             for ng in self.project.native_graphs:
                 if ng.table is table and ng.options:
-                    options = _follow_graph_variables(ng.options, names, before[2], table)
+                    options = _follow_graph_variables(ng.options, names, previous, table)
                     if options != ng.options:
                         graphs.append((ng, options))
         if not follow and not graphs:
@@ -1154,7 +1162,7 @@ class Document(QObject):
                 if text and row >= table.n_rows:
                     table.n_rows = row + 1
 
-        return self.change(table, label, fn)
+        return self.change(table, label, fn, cells=cells)
 
     def insert_rows(self, table: DataTable, at: int, n: int = 1) -> bool:
         def fn():
@@ -1200,7 +1208,7 @@ class Document(QObject):
                 if not names:
                     del ds.cell_attributes[(sub, row)]
 
-        return self.change(table, "Exclude" if excluded else "Include", fn)
+        return self.change(table, "Exclude" if excluded else "Include", fn, cells=cells)
 
     def _restore(self, table: DataTable, state) -> None:
         n_rows, title, datasets, sets = state
@@ -1216,6 +1224,9 @@ class Document(QObject):
             ds.subcolumns = copy.deepcopy(subs)
             for name, v in zip(META, meta, strict=True):
                 setattr(ds, name, copy.deepcopy(v))
+        self._notify_edit(table, renamed)
+
+    def _notify_edit(self, table, renamed=False):
         self.edited.add(id(table))
         self._edit_count[id(table)] = self._edit_count.get(id(table), 0) + 1
         self.tableEdited.emit(table)
@@ -1715,13 +1726,51 @@ class _SetParameters(QUndoCommand):
         self.doc._parameters_changed(self.a)
 
 
+@dataclass
+class _CellState:
+    rows: int
+    columns: dict
+
+
+def _cell_state(table, cells):
+    # Preserve column lengths too: blank pastes can extend a column without growing the table.
+    columns = {}
+    for ds, sub, row, *_ in cells:
+        col = ds.subcolumns[sub]
+        values = columns.setdefault((id(ds), sub), (ds, len(col), {}))[2]
+        flags = ds.cell_attributes.get((sub, row))
+        values[row] = (col[row] if row < len(col) else "", None if flags is None else flags.copy())
+    return _CellState(table.n_rows, columns)
+
+
+def _apply_change(doc, table, state):
+    if not isinstance(state, _CellState):
+        doc._restore(table, state)
+        return
+    table.n_rows = state.rows
+    for (_, sub), (ds, length, values) in state.columns.items():
+        if sub >= len(ds.subcolumns):  # X errors removed by conversion from PZFX
+            continue
+        col = ds.subcolumns[sub]
+        del col[length:]
+        col.extend([""] * (length - len(col)))
+        for row, (value, flags) in values.items():
+            if row < length:
+                col[row] = value
+            if flags is None:
+                ds.cell_attributes.pop((sub, row), None)
+            else:
+                ds.cell_attributes[sub, row] = flags.copy()
+    doc._notify_edit(table)
+
+
 class _Change(QUndoCommand):
     def __init__(self, doc: Document, table: DataTable, label: str, before, after):
         super().__init__(label)
         self.doc, self.table, self.before, self.after = doc, table, before, after
 
     def redo(self) -> None:  # also the first push: the change is already made, this re-emits it
-        self.doc._restore(self.table, self.after)
+        _apply_change(self.doc, self.table, self.after)
 
     def undo(self) -> None:
-        self.doc._restore(self.table, self.before)
+        _apply_change(self.doc, self.table, self.before)

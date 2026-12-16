@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from itertools import islice, zip_longest
 from typing import Any
 
 from ..model.document import (
@@ -108,6 +109,29 @@ def read_csv(data: bytes) -> list[list[str]]:
     return list(csv.reader(io.StringIO(data.decode("utf-8"), newline="")))
 
 
+def _columns(data: bytes, width: int | None, height: int | None):
+    rows = csv.reader(io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", newline=""))
+    columns = []
+    count = 0
+    while batch := list(islice(rows, 2048)):
+        if height is not None:
+            batch = batch[:max(0, height - count)]
+        for i, cells in enumerate(zip_longest(*batch, fillvalue="")):
+            if width is not None and i >= width:
+                break
+            if i == len(columns):
+                columns.append([""] * count)
+            columns[i].extend(cells)
+        count += len(batch)
+        for column in columns:
+            if len(column) < count:
+                column.extend([""] * (count - len(column)))
+    if height is not None and height > count:
+        for column in columns:
+            column.extend([""] * (height - count))
+    return columns, count
+
+
 def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTable:
     sheet = json.loads(arc.read(f"data/sheets/{sheet_uid}/sheet.json"))
     t = sheet["table"]
@@ -118,17 +142,17 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
     else:  # an empty table has no storage folder (seen in Prism-saved documents)
         content = {"numberOfRows": 0, "numberOfColumns": 0}
         warnings.append(f"table {tuid}: no content.json (empty table)")
-    rows = read_csv(arc.read(f"data/tables/{tuid}/data.csv")) if arc.has(f"data/tables/{tuid}/data.csv") else []
-    n_rows = content.get("numberOfRows", len(rows))
-    n_cols = content.get("numberOfColumns", max((len(r) for r in rows), default=0))
-    grid = [(r + [""] * n_cols)[:n_cols] for r in rows]
-    grid += [[""] * n_cols for _ in range(n_rows - len(grid))]
+    data_path = f"data/tables/{tuid}/data.csv"
+    data = arc.read(data_path) if arc.has(data_path) else b""
+    # Store columns directly. Only a small batch of CSV rows is live at a time.
+    columns, count = _columns(data, content.get("numberOfColumns"), content.get("numberOfRows"))
+    n_rows = content.get("numberOfRows", count)
+    n_cols = content.get("numberOfColumns", len(columns))
     col = 0
 
     def take(k: int) -> list[list[str]]:
         nonlocal col
-        # a table holding fewer columns than its format implies (seen in Prism's own result tables): blanks
-        subs = [[grid[r][col + i] if col + i < n_cols else "" for r in range(n_rows)] for i in range(k)]
+        subs = [columns[i] if i < len(columns) else [""] * n_rows for i in range(col, col + k)]
         col += k
         return subs
 
@@ -177,6 +201,10 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
 
 def read_prism(path_or_bytes: str | bytes, include_results: bool = False) -> Project:
     arc = ZipArchive.from_bytes(path_or_bytes) if isinstance(path_or_bytes, bytes) else ZipArchive.open(path_or_bytes)
+    return read_archive(arc, include_results)
+
+
+def read_archive(arc: ZipArchive, include_results: bool = False) -> Project:
     doc: dict[str, Any] = json.loads(arc.read("document.json"))
     sheets = doc.get("sheets", {})
     p = Project("prism", created_by=doc.get("createdBy", {}))

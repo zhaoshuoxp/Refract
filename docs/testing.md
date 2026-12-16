@@ -2,7 +2,7 @@
 
 Refract's statistics must agree with Prism and with independent references. They must also stay
 correct as the code changes. The permanent audit grew out of the fourth external audit, which
-found 31 problems across 49 reproductions. It has seven layers, all in the repository:
+found 31 problems across 49 reproductions. It has eight layers, all in the repository:
 `tests/audit/` holds the tests and `tools/audit/` the runner and the data generators. Every
 input is synthetic and every expected value is reviewed and committed.
 
@@ -10,8 +10,8 @@ input is synthetic and every expected value is reviewed and committed.
 
 | Command | What it runs | When |
 |---|---|---|
-| `python -m tools.audit` | quick: ruff, the 49 original reproductions and R01–R16, the earlier external checks (194) and controls (276), deterministic references, layers 1, 2, 3 (20 examples), 4-light, 5, 6-light and 7, then the mandatory-case manifest check | every change, push and PR (about 1 minute) |
-| `python -m tools.audit --full` | everything: the whole project suite (`tests/`), all 98 exported-script reruns, layer-4 stress (4,000 shifted matrices, mixed models, seed 812), 200 randomized examples per test | nightly, on dispatch, before every package build |
+| `python -m tools.audit` | quick: ruff, the 49 original reproductions and R01–R16, the earlier external checks (194) and controls (276), deterministic references, layers 1, 2, 3 (20 examples), 4-light, 5, 6-light, 7 and 8-light, then the mandatory-case manifest check | every change, push and PR (about 1 minute) |
+| `python -m tools.audit --full` | everything: the whole project suite (`tests/`), all 98 exported-script reruns, layer-4 stress (4,000 shifted matrices, mixed models, seed 812), 200 randomized examples per test and layer-8 stress | nightly, on dispatch, before every package build |
 | `python -m tools.audit --local-prism` | adds the private Prism reference checks (below) | only on the licensed development machine |
 | `pytest tests/audit` | the same tests without the manifest check | while developing |
 
@@ -43,7 +43,7 @@ settings file (`tests/audit/conftest.py` sets the same defaults for a plain `pyt
 - `junit.xml`, `pytest.log`, `report.json`, `ruff.log`.
 - `counterexamples/`: one JSON file per failing randomized case.
 
-## The seven layers
+## The eight layers
 
 1. **Entry coverage** (`test_layer1_coverage.py`).
    - The expected set comes from the live catalog (`refract.stats.catalog`).
@@ -108,6 +108,19 @@ settings file (`tests/audit/conftest.py` sets the same defaults for a plain `pyt
 
    The golden comparison reports added and removed fields, status, decision and warning
    changes, and numbers that drift beyond 1e-6 relative.
+
+8. **Performance and resources** (`test_layer8_performance.py`)
+
+   Quick checks cover PERF-01 through PERF-08. They count column reads, inspect deferred
+   redraws and cache eviction, check sparse undo and redo, and verify that Qt processes
+   events while a worker reads or writes. Media tests require shared immutable payloads,
+   streamed atomic replacement and exact attachment bytes. A failed write must leave the
+   original and its undo state intact. The tests use temporary projects and isolated settings.
+
+   The full run also saves and reopens a million cells, renders 64 panels of 1,000 points
+   each within a generous 15-second CI budget, and checks graph identifier allocation.
+   Structural limits on reads, retained widgets and copies apply across platforms. The
+   manifest makes missing or skipped checks fail the audit.
 
 The follow-up review at `2aea9d2` added R01–R16. Each reproduction runs in quick and full mode.
 The manifest records its finding ID under `review-2aea9d2`. Layer 7 verifies the register.

@@ -121,6 +121,14 @@ class DataTable:
         return [None if (not include_excluded and self.x.is_excluded(0, r)) else to_number(c)
                 for r, c in enumerate(self.x.subcolumns[0])]
 
+    def value_at(self, ds: int, sub: int, row: int) -> float | None:
+        """Read one plotted cell without converting the rest of its column."""
+        d = self.datasets[ds]
+        cells = d.subcolumns[sub]
+        if row >= len(cells) or d.is_excluded(sub, row) or (self.x is not None and self.x.is_excluded(0, row)):
+            return None
+        return to_number(cells[row])
+
     def values(self, ds: int, sub: int = 0, include_excluded: bool = False) -> list[float | None]:
         d = self.datasets[ds]
         out = []

@@ -66,13 +66,16 @@ def page(project: Project, index: int, archive) -> Page:
     by_fen = {g.fen: i for i, g in enumerate(project.graphs) if g.fen is not None}
     items: list[Placement] = []
     notes: list[str] = []
+    graphs = {}
     for obj in placed(lay.blob):
         if obj.fen is None or obj.fen not in by_fen:
             notes.append("an object that is not a graph of this project (text, picture or table)")
             continue
         gi = by_fen[obj.fen]
         try:
-            g = from_prism.graph(project, gi, archive)
+            if gi not in graphs:
+                graphs[gi] = from_prism.graph(project, gi, archive)
+            g = graphs[gi]
         except NotImplementedError as e:
             notes.append(f"graph {project.graphs[gi].title!r}: {e}")
             continue

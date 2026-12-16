@@ -276,16 +276,30 @@ class NativeLayoutView(_Base):
         self.canvas.removeRequested.connect(self.remove_item)
         self.canvas.selectionChanged.connect(self._selection_changed)
         self.scroll.setWidget(self.canvas)
+        self._graphs = {}
         doc.layoutChanged.connect(self._changed)
         self.refresh()
 
     def _changed(self, nl) -> None:
         if nl is self.nl:
-            self.refresh()
+            self._arrange()
 
     def refresh(self, *_a) -> None:
+        self._graphs.clear()
+        self._arrange()
+
+    def _arrange(self):
+        # Moving/resizing a panel does not invalidate its data or styling.
         nl = self.nl
-        self.page = PG.native_page(nl, self.doc.graph_for)
+        live = {it.graph for it in nl.items}
+        self._graphs = {k: v for k, v in self._graphs.items() if k in live}
+
+        def graph(ref):
+            if ref not in self._graphs:
+                self._graphs[ref] = self.doc.graph_for(ref)
+            return self._graphs[ref]
+
+        self.page = PG.native_page(nl, graph)
         self.canvas.set_page(self.page, [(it.x, it.y, it.w, it.h) for it in nl.items])
         self.page_size.blockSignals(True)
         k = next((i for i, (_n, s) in enumerate(PAGES.items()) if abs(s[0] - nl.width) < 1 and abs(s[1] - nl.height) < 1),

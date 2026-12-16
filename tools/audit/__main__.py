@@ -1,11 +1,11 @@
 """Refract's audit runner - the same command locally and in CI (see docs/testing.md).
 
     python -m tools.audit                  quick: lint, the original reproductions, R01-R16, earlier checks,
-                                           deterministic references, layers 1/2/3/4-light/5/6-light/7,
+                                           deterministic references, layers 1/2/3/4-light/5/6-light/7/8-light,
                                            mandatory-case manifest check
     python -m tools.audit --full           everything: the full project suite, all exported-script
                                            reruns, layer-4 stress (4,000 shifts, mixed models),
-                                           more randomized examples
+                                           more randomized examples and layer-8 resource stress
     python -m tools.audit --local-prism    adds the private local Prism reference checks
                                            (licensed machine only; refused in CI)
 
@@ -41,6 +41,7 @@ REQUIRED_FILES = [
     "tests/audit/__init__.py",
     "tests/audit/conftest.py",
     "tests/audit/support.py",
+    "tests/audit/test_layer8_performance.py",
     "tests/audit/MANIFEST.csv",
     "tests/audit/cases.csv",
     "tests/audit/coverage.csv",

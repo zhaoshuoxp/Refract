@@ -28,23 +28,19 @@ PRISM_LEVEL = 2
 PRISM_MEMLEVEL = 9
 
 
-def write_atomic(path: str, data: bytes) -> None:
+def write_atomic(path: str, data: bytes | ZipArchive) -> None:
     """Write a file whole or not at all: into a temporary file beside it,
     which then takes its place. An error part-way (a full disk, a crash)
     leaves the file that was there as it was."""
     target = os.path.realpath(path)  # a link keeps pointing at the file written
-    try:
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix="." + os.path.basename(target) + ".",
-                                   suffix=".tmp")
-    except PermissionError:
-        if not os.path.isfile(target):
-            raise
-        with open(target, "wb") as f:  # a folder that takes no new files: the file itself can still be written
-            f.write(data)
-        return
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix="." + os.path.basename(target) + ".",
+                               suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            if isinstance(data, ZipArchive):
+                f.writelines(data.chunks())
+            else:
+                f.write(data)
             f.flush()
             os.fsync(f.fileno())
         try:
@@ -71,7 +67,7 @@ class ZipEntry:
     name: str
     local_header: bytearray  # 30 fixed bytes + name + extra, verbatim
     cd_record: bytearray  # 46 fixed bytes + name + extra + comment, verbatim
-    compressed: bytes
+    compressed: bytes | memoryview
     trailer: bytes = b""  # bytes between this entry's data and the next local header
     modified: bool = field(default=False, compare=False)
 
@@ -89,7 +85,7 @@ class ZipEntry:
 
     def read(self) -> bytes:
         if self.method == 0:
-            return self.compressed
+            return bytes(self.compressed)
         if self.method == 8:
             return zlib.decompress(self.compressed, -15)
         raise ValueError(f"{self.name}: unsupported compression method {self.method}")
@@ -115,6 +111,7 @@ class ZipArchive:
 
     def __init__(self, entries: list[ZipEntry], eocd_tail: bytes, prefix: bytes = b""):
         self.entries = entries
+        self._index = {e.name: e for e in reversed(entries)}  # first entry wins, including duplicate names
         self.eocd_tail = eocd_tail  # EOCD comment, verbatim
         self.prefix = prefix  # any bytes before the first local header
 
@@ -162,7 +159,8 @@ class ZipArchive:
                     name=name,
                     local_header=bytearray(buf[loff:data_start]),
                     cd_record=rec,
-                    compressed=bytes(buf[data_start:data_end]),
+                    compressed=(memoryview(buf)[data_start:data_end] if name.startswith("media/") and
+                                isinstance(buf, bytes) else bytes(buf[data_start:data_end])),
                     trailer=bytes(buf[data_end:nxt]),
                 )
             )
@@ -178,10 +176,13 @@ class ZipArchive:
         return [e.name for e in self.entries]
 
     def entry(self, name: str) -> ZipEntry:
-        for e in self.entries:
-            if e.name == name:
-                return e
-        raise KeyError(name)
+        return self._index[name]
+
+    def fork(self) -> ZipArchive:
+        """Isolate all mutable headers while sharing immutable compressed payloads."""
+        entries = [ZipEntry(e.name, e.local_header.copy(), e.cd_record.copy(), e.compressed, e.trailer)
+                   for e in self.entries]
+        return ZipArchive(entries, self.eocd_tail, self.prefix)
 
     def read(self, name: str) -> bytes:
         return self.entry(name).read()
@@ -192,10 +193,11 @@ class ZipArchive:
         return cls([], b"")
 
     def has(self, name: str) -> bool:
-        return any(e.name == name for e in self.entries)
+        return name in self._index
 
     def remove(self, name: str) -> None:
         self.entries = [e for e in self.entries if e.name != name]
+        self._index.pop(name, None)
 
     def add(self, name: str, data: bytes = b"", *, index: int | None = None,
             timestamp: tuple[int, int, int, int, int, int] = (2026, 1, 1, 0, 0, 0)) -> ZipEntry:
@@ -222,6 +224,7 @@ class ZipArchive:
             self.entries.append(e)
         else:
             self.entries.insert(index, e)
+        self._index[name] = e
         return e
 
     def put(self, name: str, data: bytes) -> None:
@@ -238,23 +241,25 @@ class ZipArchive:
         self.add(name, data)
 
     # ---- writing -------------------------------------------------------
-    def to_bytes(self) -> bytes:
-        out = bytearray(self.prefix)
+    def chunks(self):
+        """Yield ZIP records in file order, without assembling a second copy of large media."""
+        yield self.prefix
+        offset = len(self.prefix)
         cd = bytearray()
         for e in self.entries:
-            offset = len(out)
-            out += e.local_header
-            out += e.compressed
-            out += e.trailer
             rec = bytearray(e.cd_record)
             struct.pack_into("<I", rec, 42, offset)
             cd += rec
-        cd_off = len(out)
-        out += cd
+            for block in (e.local_header, e.compressed, e.trailer):
+                yield block
+                offset += len(block)
+        yield cd
         n = len(self.entries)
-        out += struct.pack("<4sHHHHIIH", EOCD_SIG, 0, 0, n, n, len(cd), cd_off, len(self.eocd_tail))
-        out += self.eocd_tail
-        return bytes(out)
+        yield struct.pack("<4sHHHHIIH", EOCD_SIG, 0, 0, n, n, len(cd), offset, len(self.eocd_tail))
+        yield self.eocd_tail
+
+    def to_bytes(self) -> bytes:
+        return b"".join(self.chunks())
 
     def save(self, path: str) -> None:
-        write_atomic(path, self.to_bytes())
+        write_atomic(path, self)

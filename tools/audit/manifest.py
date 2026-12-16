@@ -132,7 +132,7 @@ def collect() -> dict:
 def layer_of(pid: str) -> str:
     name = pid.split("::")[0].rsplit("/", 1)[-1]
     for k, layer in (("layer1", "1"), ("layer2", "2"), ("layer3", "3"), ("layer4", "4"), ("layer5", "5"),
-                     ("layer6", "6"), ("layer7", "7"), ("test_findings", "findings"), ("test_prior", "2/6"),
+                     ("layer6", "6"), ("layer7", "7"), ("layer8", "8"), ("test_findings", "findings"), ("test_prior", "2/6"),
                      ("test_ref_models", "2/3"), ("test_ref_lifecycle", "2/3/6"), ("test_ref_more", "2"),
                      ("test_enforcement", "enforcement")):
         if k in name:
