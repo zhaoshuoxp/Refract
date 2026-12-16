@@ -11,6 +11,8 @@ import math
 import numpy as np
 from scipy import stats
 
+from .two_sample import reference
+
 SPEARMAN_CI_MIN_N = 11
 
 
@@ -28,7 +30,7 @@ def pearson(x, y, level: float = 95.0, alpha: float = 0.05) -> dict:
     a, b = _pairs(x, y)
     n = len(a)
     _enough(n, a, b)
-    r = max(-1.0, min(1.0, float(np.corrcoef(a, b)[0, 1])))
+    r = _clamped(float(np.corrcoef(a, b)[0, 1]))
     if abs(r) < 1:
         p = 2 * stats.t.sf(abs(r * math.sqrt((n - 2) / (1 - r * r))), n - 2)
     else:  # every point on one line
@@ -41,7 +43,9 @@ def pearson(x, y, level: float = 95.0, alpha: float = 0.05) -> dict:
         ci = {"lower": r, "upper": r, "level": level}
     else:  # Fisher's z has no variance with three points
         ci = {"lower": "undefined", "upper": "undefined", "level": level}
-    return {"status": "VALID", "n": float(n), "r": r, "r2": r * r, "rCI": ci, "pValue": _p(p, alpha)}
+    # every point on one line: Prism's status PERFECT_LINE (XY correlation and correlation matrix, E-audit5)
+    return {"status": "VALID" if abs(r) < 1 else "PERFECT_LINE", "n": float(n), "r": r, "r2": r * r, "rCI": ci,
+            "pValue": _p(p, alpha)}
 
 
 def _enough(n: int, a: np.ndarray, b: np.ndarray) -> None:
@@ -52,8 +56,28 @@ def _enough(n: int, a: np.ndarray, b: np.ndarray) -> None:
         raise ValueError("correlation is undefined: every value of one data set is the same")
 
 
-def _snap(v: np.ndarray) -> np.ndarray:
-    return np.array([float(f"{t:.12g}") for t in v])
+def _clamped(r: float) -> float:
+    """A correlation coefficient into [-1, 1]; a coefficient that is not a number is no correlation."""
+    if not math.isfinite(r):
+        raise ValueError("correlation is undefined: no variation to correlate")
+    return max(-1.0, min(1.0, r))
+
+
+def _ranks(v: np.ndarray) -> np.ndarray:
+    """Average ranks of the values as entered, values a few ulps apart tied: means of replicates such as
+    7.3 and 7.300000000000001 are ties for Prism (verified), while distinct values on a large baseline
+    (1e13 + i) keep their order (E-audit5: Prism collapses some of them, Refract does not)."""
+    from .two_sample import DERIVED_ULPS
+
+    order = np.argsort(v, kind="stable")
+    s = v[order]
+    ranks = np.empty(len(v))
+    start = 0
+    for k in range(1, len(s) + 1):
+        if k == len(s) or s[k] - s[k - 1] > DERIVED_ULPS * max(abs(s[k]), abs(s[k - 1])):
+            ranks[order[start:k]] = (start + k + 1) / 2
+            start = k
+    return ranks
 
 
 def spearman(x, y, level: float = 95.0, alpha: float = 0.05) -> dict:
@@ -61,11 +85,11 @@ def spearman(x, y, level: float = 95.0, alpha: float = 0.05) -> dict:
 
     a, b = _pairs(x, y)
     n = len(a)
-    # Prism ranks values equal to ~12 significant digits as ties (averaged
-    # replicates such as 7.3 vs 7.300000000000001; verified)
     _enough(n, a, b)
-    ra, rb = stats.rankdata(_snap(a)), stats.rankdata(_snap(b))
-    r = max(-1.0, min(1.0, float(np.corrcoef(ra, rb)[0, 1])))
+    ra, rb = _ranks(a), _ranks(b)
+    if np.ptp(ra) == 0 or np.ptp(rb) == 0:  # values apart only by rounding: every rank tied
+        raise ValueError("correlation is undefined: every value of one data set is the same")
+    r = _clamped(float(np.corrcoef(ra, rb)[0, 1]))
     t = r * math.sqrt((n - 2) / (1 - r * r)) if abs(r) < 1 else math.inf
     approx = float(2 * stats.t.sf(abs(t), n - 2))
     z = math.atanh(r) if abs(r) < 1 else math.copysign(math.inf, r)
@@ -165,7 +189,10 @@ def _inverse(yv, icpt, slope, tc, syx, sxx, n, m, c0, level):
     {x: (yv - a - b x)^2 <= t^2 s^2 (c0 + (x - m)^2 / Sxx)}: c0 = 1/n, m = mean X
     for an ordinary fit, c0 = 0, m = x0 for a line through a fixed point.
     When the slope is not significant the set is two half-lines; Prism
-    reports the one holding the estimate (e.g. [13.9, +inf))."""
+    reports the one holding the estimate (e.g. [13.9, +inf)). A slope of exactly 0
+    never reaches yv: estimate and interval undefined (Prism 11.1, E-audit5)."""
+    if slope == 0:
+        return "undefined", {"lower": "undefined", "upper": "undefined", "level": level}
     xv = (yv - icpt) / slope
     u, k = yv - icpt, (tc * syx) ** 2
     qa = slope * slope - k / sxx
@@ -275,22 +302,31 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
         if n < (1 if fixed else 2) or float(((xa - (x0 if fixed else xa.mean())) ** 2).sum()) == 0:
             raise ValueError(f"linear regression of {titles[i]!r} needs points at two different X values"
                              if not fixed else f"linear regression of {titles[i]!r} needs a point away from the fixed X")
-        xb, yb = xa.mean(), ya.mean()
+        # every sum from values centred on a value of the data (or the fixed point), which keeps a large
+        # baseline of X or Y out of the rounding (E-audit5)
+        rx, ry = (x0, y0f) if fixed else (reference(xa), reference(ya))
+        xc, yc = xa - rx, ya - ry
+        xbc, ybc = float(xc.mean()), float(yc.mean())
+        xb = rx + xbc
         if fixed:  # line through (x0, y0): one free parameter
-            sxx = float(((xa - x0) ** 2).sum())
-            slope = float(((xa - x0) * (ya - y0f)).sum() / sxx)
+            sxx = float((xc ** 2).sum())
+            slope = float((xc * yc).sum() / sxx)
             icpt = y0f - slope * x0
             df = n - 1
             m, c0 = x0, 0.0
+            res = yc - slope * xc
         else:
-            sxx = float(((xa - xb) ** 2).sum())
-            slope = float(((xa - xb) * (ya - yb)).sum() / sxx)
-            icpt = float(yb - slope * xb)
+            sxx = float(((xc - xbc) ** 2).sum())
+            slope = float(((xc - xbc) * (yc - ybc)).sum() / sxx)
+            icpt = float(ry + (ybc - slope * (rx + xbc)))
             df = n - 2
             m, c0 = xb, 1 / n
-        res = ya - (icpt + slope * xa)
+            res = (yc - ybc) - slope * (xc - xbc)
+            res = res - res.mean()  # an ordinary fit's residuals sum to 0
         ss = float(res @ res)
-        if df < 1 or ss <= 1e-24 * max(float((ya ** 2).sum()), 1e-300):
+        sst = float(((yc - ybc) ** 2).sum())
+        # no scatter about the line, relative to the scatter of Y about the centre (independent of a baseline)
+        if df < 1 or ss <= 1e-24 * max(float((yc ** 2).sum()) if fixed else sst, 1e-300):
             # no scatter about the line (or as many parameters as points): the line, without SE, interval or test
             models[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}},
                                  "value": _perfect_line(slope, icpt, df, fixed, n, skipped, avg, len(subs), level)}
@@ -300,7 +336,6 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
         se_i = syx * math.sqrt(c0 + m * m / sxx)
         tc = stats.t.ppf(1 - (1 - level / 100) / 2, df)
         f = (slope / se_s) ** 2
-        sst = float(((ya - yb) ** 2).sum())
 
         xi, xci = _inverse(0.0, icpt, slope, tc, syx, sxx, n, m, c0, level)
         parameters = {
@@ -321,7 +356,8 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
             parameters["Y value when X"] = {"name": f"Y when X={xq:g}", "estimate": yv, "se": se_y,
                                             "ci": {"lower": yv - tc * se_y, "upper": yv + tc * se_y, "level": level}}
         value = {
-            "model": {"status": "COMPLETED", "equation": f"Y = {slope:.4g}*X {'-' if icpt < 0 else '+'} {abs(icpt):.4g}",
+            "model": {"status": "COMPLETED", "equation": (f"Y = {icpt:#.4g}" if slope == 0 else  # Prism: "Y = 1.800"
+                                                          f"Y = {slope:.4g}*X {'-' if icpt < 0 else '+'} {abs(icpt):.4g}"),
                       "parameters": parameters,
                       "goodnessOfFit": {"df": float(df), "lfv": ss, "r2": "undefined" if fixed else 1 - ss / sst, "syx": syx}}}
         if calc.get("departureFromLinearityTest"):
@@ -381,14 +417,22 @@ def correlation_matrix(params: dict, ys: list, titles: list[str]) -> dict:
     rows = max((len(y) for y in ys), default=0)
     ys = [(list(y) + [None] * rows)[:rows] for y in ys]
 
+    key = "spearmanTestModel" if spear else "pearsonTestModel"
     if opt.get("excludeIncompleteRows"):  # only the rows where every variable has a value
         keep = [all(ok(y[r]) for y in ys) for r in range(rows)]
         ys = [[v if keep[r] else None for r, v in enumerate(y)] for y in ys]
+        if k and not any(keep):  # no complete row: no correlation at all (Prism 11.1, E-audit5)
+            return {"status": {"error": "VALID", "warning": []}, key: {}, "_tables": {}}
     res = [[None] * k for _ in range(k)]
+    warning = []
     for i in range(k):
         for j in range(i, k):
-            if i == j:
-                n = float(sum(1 for v in ys[i] if ok(v)))
+            n_pairs = len(_pairs(ys[i], ys[j])[0])
+            if n_pairs < 3:  # a variable or pair with fewer than three values (Prism 11.1, E-audit5)
+                v = {"status": "TOO_FEW_POINTS", "n": float(n_pairs)}
+                warning = ["INVALID_INDIVIDUAL_CORRELATIONS"]
+            elif i == j:
+                n = float(n_pairs)
                 p0 = _p(0.0, alpha)
                 v = {"status": "PERFECT_LINE", "n": n, "r": 1.0}
                 if not spear:
@@ -400,14 +444,13 @@ def correlation_matrix(params: dict, ys: list, titles: list[str]) -> dict:
             else:
                 try:
                     v = fn(ys[i], ys[j], level, alpha)
-                except ValueError:  # too few pairs, or a constant variable: this pair only
+                except ValueError:  # a constant variable: this pair only
                     u = {"value": "undefined", "level": alpha, "isSignificant": False, "state": "P_VALUE_EQUAL"}
                     v = {"status": "INVALID", "n": float(len(_pairs(ys[i], ys[j])[0])), "r": "undefined",
                          "rCI": {"lower": "undefined", "upper": "undefined", "level": level}, "pValue": u}
                 if one_tail:
                     _one_tailed(v, alpha)
             res[i][j] = res[j][i] = v
-    key = "spearmanTestModel" if spear else "pearsonTestModel"
 
     def ident(i):
         return {"col": {"title": names[i], "idx": idx[i]}}
@@ -422,12 +465,12 @@ def correlation_matrix(params: dict, ys: list, titles: list[str]) -> dict:
     def num(v):
         return v if isinstance(v, (int, float)) else None
 
-    tables = {"Spearman r" if spear else "Pearson r": matrix(lambda i, j: num(res[i][j]["r"])),
-              "P values": matrix(lambda i, j: None if i == j else num(res[i][j]["pValue"]["value"]))}
+    tables = {"Spearman r" if spear else "Pearson r": matrix(lambda i, j: num(res[i][j].get("r"))),
+              "P values": matrix(lambda i, j: None if i == j else num(res[i][j].get("pValue", {}).get("value")))}
     if spear:
         tables["P value type"] = matrix(lambda i, j: "" if i == j else (
             "Exact" if isinstance(res[i][j].get("pValueExact", {}).get("value"), float) else "Approximate"))
     tables["Sample size"] = matrix(lambda i, j: res[i][j]["n"])
     tables["Confidence interval of rs" if spear else "Confidence interval of r"] = \
-        matrix(lambda i, j: "" if i == j else _ci_text(res[i][j]["rCI"]))
-    return {"status": {"error": "VALID", "warning": []}, **out, "_tables": tables}
+        matrix(lambda i, j: "" if i == j else _ci_text(res[i][j].get("rCI", {})))
+    return {"status": {"error": "VALID", "warning": warning}, **out, "_tables": tables}

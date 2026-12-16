@@ -36,7 +36,15 @@ def complete_rows(groups) -> np.ndarray:
 
 # ------------------------------------------------------------------ ordinary
 def ordinary(groups, alpha: float = 0.05) -> dict:
+    from .two_sample import no_spread, reference
+
     g = clean_groups(groups)
+    if all(no_spread(x) for x in g):
+        # no residual variance (every group's values identical, 0.1 x 3 too: exact comparisons, translation
+        # invariant): Prism 11.1 reports the model's status only, no ANOVA table, test or post test (E-audit5)
+        return {"ordinaryAnovaModel": {"status": "VALID"}}
+    ref = reference(*g)
+    g = [x - ref for x in g]  # sums of squares about a value of the data: no baseline in their rounding
     allv = np.concatenate(g)
     k, n = len(g), len(allv)
     gm = allv.mean()
@@ -243,7 +251,10 @@ def gg_epsilon(x: np.ndarray) -> float:
 
 
 def repeated_measures(groups, alpha: float = 0.05, assume_sphericity: bool = False) -> dict:
+    from .two_sample import reference
+
     x = complete_rows(groups)
+    x = x - reference(x)  # sums of squares about a value of the data: no baseline in their rounding
     n, k = x.shape
     gm = x.mean()
     ss_t = float(((x - gm) ** 2).sum())

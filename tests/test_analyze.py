@@ -380,7 +380,7 @@ def test_stack_of_p_values_and_smoothing():
     want = np.minimum.accumulate((np.array(ps) * len(ps) / np.arange(1, len(ps) + 1))[::-1])[::-1]
     assert np.allclose(q, want) and bh["summary"]["discoveryCount"] == 2
     hs = PV.stack({"multipleComparisons": {"type": "STATISTICAL", "statistical": {"test": "HOLM_SIDAK"}}}, [ps])
-    assert hs["rows"]["row0"]["value"]["pValueAdjusted"]["value"] == 1 - (1 - 0.001) ** 10
+    assert hs["rows"]["row0"]["value"]["pValueAdjusted"]["value"] == pytest.approx(1 - (1 - 0.001) ** 10, rel=1e-12)
     x = [float(i) for i in range(12)]
     y = [v * v for v in x]
     out = SM.smooth_curve({"calc": {"type": "FIRST_DERIVATIVE", "smoothing": {"enabled": False}}}, x, [y], ["A"])

@@ -49,19 +49,29 @@ KNOWN = {("b", "mw_100_1000"), ("a", "mw_60_2000"),
          ("d", "pca_pa_0"), ("d", "pca_pa_1"), ("d", "pca_pa_2"),
          # Mean/SD/N with a blank SD (N > 1): Prism takes the SD as the largest double (SE 5.7e307) and
          # reports t = 0, P = 1 next to a variance test with P = 0; Refract has no data for that group
-         ("e", "sum_col_blank_sd")}
+         ("e", "sum_col_blank_sd"),
+         # X = 1e13 + 0..19 against a descending Y: Prism's Spearman r is -0.8628 (it ties some distinct X
+         # values, a rounding artefact); Refract ranks the values as entered, r = -1 (E-audit5)
+         ("g", "spearman_big_x"),
+         # not reproduced yet, recorded for fixes made separately (E-audit5: G03 descending X in the AUC,
+         # G17 an empty Y column in the AUC, G26 separation in logistic regression, G27 an empty Y column in
+         # a nonlinear fit); remove each entry once Refract agrees
+         ("g", "auc_sdn_desc"), ("g", "auc_empty_y"), ("g", "logistic_quasi"), ("g", "mvlog_sep"),
+         ("g", "nl_empty_line"), ("g", "nl_empty_log_4p")}
 # Accepted differences in single fields: (set, case) -> path fragments
 KNOWN_FIELDS = {
     # the status strings only (every number agrees): a Mann-Whitney test of two constant groups is
-    # EQUAL_VALUES, the variance test of one value against three UNKNOWN, a perfect line PERFECT_LINE
+    # EQUAL_VALUES, the variance test of one value against three UNKNOWN
     ("c", "t_const"): ("mannWhitneyTest/status",),
     ("c", "t_single"): ("varianceTest/status",),
-    ("c", "xy_line"): ("pearsonTestModel/col-1/col0/status",),
     # Refract has no compact letter display for a two-way comparison of every cell
     ("e", "tw_norep_cells"): ("compactLetterDisplay",),
     # Dunnett's interval at df = 3: Prism's critical value is 3.86664, the exact one 3.86651 (its P values
     # agree with Refract's to 13 digits, so only Prism's inversion of the distribution is off)
     ("f", "rm_const_diff"): ("dunnett|meansDifferenceCI",),
+    # Y = [0, 1, 2, 0, 1, 2] + 1e13: Prism calls the fit PERFECT_FIT (no SE, no test) next to its own R2 of
+    # 0.2286 and Sy.x of 0.878, a perfect-fit test relative to the baseline; Refract fits it (E-audit5)
+    ("g", "lin_big_y"): ("model/status", "Slope/significanceTest/status"),
 }
 
 
@@ -548,7 +558,124 @@ def set_f() -> list[Case]:
     return cases
 
 
-SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d, "e": set_e, "f": set_f}
+def set_g() -> list[Case]:
+    """Fifth audit (2026-12-15, third external review): identical columns in a repeated-measures
+    one-way ANOVA (every paired difference 0), data on a large baseline (t test, Spearman, linear
+    regression), groups without spread in an ordinary one-way ANOVA, a zero slope, Holm-Sidak of a
+    tiny P value, one category in observed vs expected, a negative SD or a fractional N, a
+    correlation matrix without complete rows or of Mean/SD/N data; and, for the record: the AUC of a
+    descending X, an empty Y column next to a curve (AUC, nonlinear fit), the X50 interval of an
+    unbalanced logistic fit, separation in logistic regression."""
+    from refract.model.document import DataSet as MDS
+    from refract.model.document import DataTable
+
+    cases: list[Case] = []
+    big = 10.0 ** 13
+
+    def col(*sets, fmt="y_single", rows=None):
+        return TableSpec("C", "column", fmt, [DataSet(chr(65 + i), s if fmt != "y_single" else [s])
+                                               for i, s in enumerate(sets)], row_titles=rows)
+
+    def xy(x, *ys, fmt="y_single"):
+        return TableSpec("XY", "xy", fmt, [DataSet(chr(65 + i) if fmt == "y_single" else "A", y if fmt != "y_single" else [y])
+                                           for i, y in enumerate(ys)], x_title="X", x_values=[float(v) for v in x])
+
+    def tt(design): return catalog.build(catalog.by_key("t_test"), {"design": design})
+
+    # G01: A = B, every paired difference 0
+    def rm(test):
+        return catalog.build(catalog.by_key("one_way"), {"design": "REPEATED_MEASURES_ANOVA", "test": test})
+    cases.append(Case("rm_identical", [col([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], [3.0, 6.0, 5.0, 1.0])],
+                      [("ONE_WAY_ANOVA", rm(t), 0, t.lower()) for t in ("HOLM_SIDAK", "TUKEY", "FDR", "FISHER_LSD")]))
+    cases.append(Case("rm_identical_more", [col([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], [3.0, 6.0, 5.0, 1.0])],
+                      [("ONE_WAY_ANOVA", rm("BONFERRONI_SIDAK"), 0, "sidak"),
+                       ("ONE_WAY_ANOVA", catalog.build(catalog.by_key("one_way"), {
+                           "design": "REPEATED_MEASURES_ANOVA", "test": "DUNNET", "compare": "CONTROL_VS_ALL"}), 0, "dunnett")]))
+    # G02: an unpaired t test on a large baseline
+    a, b = [-5.0, 0.0, 5.0], [4.0, 10.0, 16.0]
+    for name, off in (("t_shift0", 0.0), ("t_shift13", big)):
+        cases.append(Case(name, [col([v + off for v in a], [v + off for v in b])],
+                          [("T_TESTS_AND_NONPARAMETRIC", tt(d), 0, d) for d in ("UNPAIRED_T_TEST", "WELCH_T_TEST")]))
+    # G13: Spearman, X on a large baseline; G14: linear regression, Y on a large baseline
+    cases.append(Case("spearman_big_x", [xy([big + i for i in range(20)], [float(19 - i) for i in range(20)])],
+                      [("CORRELATION", catalog.build(catalog.by_key("correlation"), {"design": d}), 0, d)
+                       for d in ("NONPARAMETRIC", "PARAMETRIC")]))
+    lin = catalog.build(catalog.by_key("linear"), {})
+    cases.append(Case("lin_big_y", [xy(range(1, 7), [big + v for v in (0, 1, 2, 0, 1, 2)])],
+                      [("SIMPLE_LINEAR_REGRESSION", lin, 0, "lin")]))
+    # G22: ordinary one-way, groups without spread
+    for name, k in (("ow_const_int", 1.0), ("ow_const_dec", 0.1)):
+        cases.append(Case(name, [col([k] * 3, [2 * k] * 3, [3 * k] * 3)],
+                          [("ONE_WAY_ANOVA", catalog.build(catalog.by_key("one_way"), {}), 0, "ow")]))
+    # G23: slope exactly 0
+    cases.append(Case("lin_zero_slope", [xy(range(5), [1.0, 2.0, 3.0, 2.0, 1.0])],
+                      [("SIMPLE_LINEAR_REGRESSION", lin, 0, "lin")]))
+    # G19: Holm-Sidak of 1e-20
+    cases.append(Case("pv_tiny", [col([1e-20, 0.5])],
+                      [("MULTIPLE_COMPARISONS", catalog.build(catalog.by_key("p_values"), {"method": m}), 0, m)
+                       for m in ("HOLM_SIDAK", "BONFERRONI_SIDAK")]))
+    # G20: one category
+    m = DataTable("C", "column", "y_single", [MDS("O", [["100"]], uid="u0")], 1, sheet_uid="s0")
+    cases.append(Case("oe_one", [col([100.0], rows=["K1"])],
+                      [("CHI2", catalog.build(catalog.by_key("observed_expected"), {"expected": "100"}, m, [0]), 0, "chi2")]))
+    # G21: Mean/SD/N with a negative SD, a fractional N
+    for name, sd, n in (("sdn_neg_sd", -1.0, 10.0), ("sdn_frac_n", 1.0, 2.5)):
+        cases.append(Case(name, [col([[1.0], [sd], [n]], [[4.0], [1.0], [10.0]], fmt="y_sd_n")],
+                          [("T_TESTS_AND_NONPARAMETRIC", tt(d), 0, d) for d in ("UNPAIRED_T_TEST", "WELCH_T_TEST")]))
+    for name, n in (("sdn_n_2p4", 2.4), ("sdn_n_1p5", 1.5), ("sdn_n_0p4", 0.4)):
+        cases.append(Case(name, [col([[1.0], [1.0], [n]], [[4.0], [1.0], [10.0]], fmt="y_sd_n")],
+                          [("T_TESTS_AND_NONPARAMETRIC", tt("UNPAIRED_T_TEST"), 0, "t")]))
+    # G18: Q outside (0, 100) % (catalog.build refuses it: set in the parameters directly)
+    def bh(q):
+        c = catalog.build(catalog.by_key("p_values"), {"method": "BENJAMINI_HOCHBERG", "q": 5.0})
+        c["multipleComparisons"]["fdr"]["options"]["discoveryLevel"] = q
+        return c
+    cases.append(Case("pv_q", [col([0.4, 0.8, 0.01])],
+                      [("MULTIPLE_COMPARISONS", bh(q), 0, f"q{q:g}") for q in (150.0, 100.0, 0.0, -5.0, 99.0)]))
+    # G16: no complete row
+    cm = catalog.by_key("corr_matrix")
+    cases.append(Case("cm_no_rows", [col([None, 2.0, 3.0, 4.0], [1.0, None, None, None], [1.0, 3.0, 2.0, 5.0])],
+                      [("CORRELATION", catalog.build(cm, {"complete": True}, None, [0, 1, 2]), 0, "complete"),
+                       ("CORRELATION", catalog.build(cm, {}, None, [0, 1, 2]), 0, "pairwise")]))
+    for name, b in (("cm_one_row", [1.0, None, None, None]), ("cm_two_rows", [None, 1.0, 5.0, None])):
+        cases.append(Case(name, [col([1.0, 2.0, 3.0, 4.0], b, [1.0, 3.0, 2.0, 5.0])],
+                          [("CORRELATION", catalog.build(cm, {"complete": True}, None, [0, 1, 2]), 0, "complete")]))
+    # G15: grouped Mean/SD/N, identical means, different N
+    sets = [DataSet("A", [[1.0, 2.0, 3.0, 4.0], [1.0] * 4, [100.0, 5.0, 5.0, 5.0]]),
+            DataSet("B", [[1.0, 2.0, 3.0, 4.0], [1.0] * 4, [5.0, 5.0, 5.0, 100.0]]),
+            DataSet("C", [[2.0, 1.0, 4.0, 3.0], [2.0] * 4, [10.0] * 4])]
+    cases.append(Case("cm_sdn", [TableSpec("G", "grouped", "y_sd_n", sets, row_titles=["R1", "R2", "R3", "R4"])],
+                      [("CORRELATION", catalog.build(cm, {}, None, [0, 1, 2]), 0, "pearson"),
+                       ("CORRELATION", catalog.build(cm, {"design": "NONPARAMETRIC"}, None, [0, 1, 2]), 0, "spearman")]))
+
+    # for the record (G03): AUC of a Mean/SD/N table with X descending, and ascending
+    auc = catalog.build(catalog.by_key("auc"), {})
+    for name, x in (("auc_sdn_desc", [2, 1, 0]), ("auc_sdn_asc", [0, 1, 2])):
+        cases.append(Case(name, [xy(x, [[1.0, 3.0, 1.0], [1.0] * 3, [10.0] * 3], fmt="y_sd_n")],
+                          [("AREA_UNDER_CURVE", auc, 0, "auc")]))
+    # (G17) AUC with an empty Y column
+    cases.append(Case("auc_empty_y", [xy(range(3), [1.0, 3.0, 1.0], [None] * 3)], [("AREA_UNDER_CURVE", auc, 0, "auc")]))
+    # (G25) logistic, events only at X = 1 and 2
+    lg = catalog.build(catalog.by_key("logistic"), {})
+    cases.append(Case("logistic_unbal", [xy(range(10), [0.0, 1.0, 1.0] + [0.0] * 7)],
+                      [("SIMPLE_LOGISTIC_REGRESSION", lg, 0, "logistic")]))
+    # (G26) quasi-complete separation (simple), complete separation (multiple)
+    cases.append(Case("logistic_quasi", [xy([0, 1, 2, 2, 3, 4], [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])],
+                      [("SIMPLE_LOGISTIC_REGRESSION", lg, 0, "logistic")]))
+    spec, model = _mv([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], [float(i) for i in range(6)]], ["Y", "X"])
+    cases.append(Case("mvlog_sep", [spec], [("MULTIPLE_LOGISTIC_REGRESSION",
+                                             catalog.build(catalog.by_key("mv_logistic"), {"y": 0}, model), 0, "mvlog")]))
+    # (G27) nonlinear fit with an empty Y column
+    y = [1.0, 1.3, 2.0, 3.0, 5.0, 6.0, 6.5, 7.0]
+    nl = catalog.by_key("nonlinear")
+    for eq in ("line", "log_4p"):
+        cases.append(Case(f"nl_empty_{eq}", [xy(range(8), y, [None] * 8)],
+                          [("NONLINEAR_REGRESSION", catalog.build(nl, {"equation": eq}, None, [0, 1]), 0, "both"),
+                           ("NONLINEAR_REGRESSION", catalog.build(nl, {"equation": eq}, None, [0]), 0, "first")]))
+    return cases
+
+
+SETS = {"a": set_a, "b": set_b, "c": set_c, "d": set_d, "e": set_e, "f": set_f, "g": set_g}
 
 
 def statuses(d, path: str = "") -> dict[str, str]:

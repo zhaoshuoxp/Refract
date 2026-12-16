@@ -642,6 +642,8 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
     elif k == "p_values":
         mc = c.setdefault("multipleComparisons", {})
         if v["method"].startswith("BENJAMINI"):
+            if not 0 < float(v["q"]) < 100:  # Prism computes any stored Q (150 %: every P a discovery, E-audit5)
+                raise ValueError(f"the false discovery rate Q must be between 0 and 100 %, not {float(v['q']):g} %")
             mc["type"] = "FDR"
             f = mc.setdefault("fdr", {})
             f["test"] = v["method"]

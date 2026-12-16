@@ -206,7 +206,7 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
     key = next(iter(model))
     body = model[key]
     pt_warn: list[str] = []
-    if pt.get("type") == "PAIRWISE_TESTS":
+    if pt.get("type") == "PAIRWISE_TESTS" and body != {"status": "VALID"}:  # no residual variance: none (E-audit5)
         pd_ = pw.get("pairwiseDesign", {})
         pair_design = pd_.get("type", "ALL_VS_ALL")
         if pair_design not in ("ALL_VS_ALL", "CONTROL_VS_ALL", "SELECTED_VS_SELECTED"):
@@ -238,7 +238,9 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
         mc["tests"] = nested
         body["multipleComparisons"] = mc
         if pair_design == "ALL_VS_ALL" and mc_type != "FDR":  # none with an untestable pair (verified, E-audit4)
-            untestable = any(t.get("status") == "TOO_FEW_POINTS" for t in tests.values())
+            # a pair without a statistic: too few subjects, or every paired difference 0 (E-audit5)
+            untestable = any(t.get("status") == "TOO_FEW_POINTS" or (t.get("status") == "SD_ZERO" and "statistic" not in t)
+                             for t in tests.values())
             body["compactLetterDisplay"] = {"status": "INVALID"} if untestable else _letters(columns, tests, titles)
         pt_warn += [{"CORRECTION_NOT_APPLICABLE": "POSTTEST_NOT_APPLICABLE",
                      "INVALID_INDIVIDUAL_TTEST": "POSTTEST_INVALID_INDIVIDUAL_TTEST"}.get(mc["status"], "")]

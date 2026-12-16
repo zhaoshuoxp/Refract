@@ -252,12 +252,23 @@ def _variance_f(a: np.ndarray, b: np.ndarray, alpha: float) -> dict:
     va, vb = (0.0 if no_spread(g) else g.var(ddof=1) for g in (a, b))
     if va == 0 or vb == 0:  # no ratio of variances
         return {"status": "INVALID"}
-    if va >= vb:
-        f, d1, d2 = va / vb, len(a) - 1, len(b) - 1
+    if va >= vb * (1 - DERIVED_ULPS):  # equal variances (up to rounding): the first group's df first (E-audit5)
+        f, d1, d2 = max(va / vb, 1.0), len(a) - 1, len(b) - 1
     else:
         f, d1, d2 = vb / va, len(b) - 1, len(a) - 1
     p = min(1.0, 2 * stats.f.sf(f, d1, d2))
     return {"status": "VALID", "f": float(f), "dfNumerator": float(d1), "dfDenominator": float(d2), "pValue": _p(float(p), alpha)}
+
+
+def reference(*arrays) -> float:
+    """A value of the data (the first): subtracting it from every value before means and sums keeps a
+    large common baseline out of their rounding (translation invariance, E-audit5); 0 without data."""
+    for v in arrays:
+        v = np.asarray(v, float).ravel()
+        v = v[np.isfinite(v)]
+        if len(v):
+            return float(v[0])
+    return 0.0
 
 
 def _sign(swap: bool) -> int:
@@ -273,7 +284,8 @@ def unpaired_t(a, b, swap=True, alpha=0.05, level=95.0, welch=False) -> dict:
     if min(n1, n2) < (2 if welch else 1) or n1 + n2 < 3:
         return _no_test(key, "TOO_FEW_POINTS")
     m1, m2 = float(a.mean()), float(b.mean())
-    diff = (m2 - m1) * _sign(swap)
+    ref = reference(a, b)
+    diff = float((b - ref).mean() - (a - ref).mean()) * _sign(swap)
     # one value adds no variance; identical values none either, whatever their floating-point mean
     # (0.1 x 3 against 0.2 x 3 is SD_ZERO in Prism 11.1, E-audit4)
     v1, v2 = (0.0 if no_spread(g) else float(g.var(ddof=1)) for g in (a, b))
@@ -302,18 +314,40 @@ def _no_test(key: str, status: str) -> dict:
 
 
 def no_spread(d: np.ndarray) -> bool:
-    """All values equal, up to rounding: log ratios such as log 1 - log 2 and log 2 - log 4 differ in
-    the last bit, and Prism calls them SD_ZERO (verified, E-audit3). The one test of "no spread" for
-    every t test: the variance of identical values such as 0.1 x 3 is not exactly 0 in floating point
-    (their mean is 0.10000000000000002), and Prism still calls them SD_ZERO (E-audit4)."""
-    return len(d) > 0 and float(np.ptp(d)) <= 1e-12 * float(np.abs(d).max())
+    """Raw values without spread: every value exactly equal. 0.1 x 3 is SD_ZERO in Prism (E-audit4)
+    although its binary mean is 0.10000000000000002 and its computed variance is not exactly 0; an
+    exact comparison, unlike a tolerance relative to the values, is translation invariant
+    ([-5, 0, 5] + 1e13 keeps its variance of 25 in Prism, E-audit5)."""
+    return len(d) > 0 and float(np.ptp(d)) == 0
 
 
-def _paired_status(d: np.ndarray) -> str | None:
+# a few ulps: how far apart values computed from the same entered numbers can be
+DERIVED_ULPS = 8 * float(np.finfo(float).eps)
+
+
+def no_spread_derived(d: np.ndarray, scale: float) -> bool:
+    """Computed values (paired differences, log ratios) without spread: equal up to a few ulps of the
+    operands they were computed from (scale: the largest magnitude of those operands), not of the
+    result. Log ratios such as log 1 - log 2 and log 2 - log 4 differ in the last bit and Prism calls
+    them SD_ZERO (E-audit3); differences of values on a large baseline keep their spread (E-audit5)."""
+    return len(d) > 0 and float(np.ptp(d)) <= DERIVED_ULPS * scale
+
+
+def differences_scale(a: np.ndarray, b: np.ndarray) -> float:
+    """The operand scale of the differences b - a (no_spread_derived)."""
+    return float(max(np.abs(a).max(initial=0.0), np.abs(b).max(initial=0.0)))
+
+
+def log_ratio_scale(lr: np.ndarray) -> float:
+    """The operand scale of log ratios: a ratio's relative rounding is an absolute error of its log."""
+    return 1.0 + float(np.abs(lr).max(initial=0.0))
+
+
+def _paired_status(d: np.ndarray, scale: float) -> str | None:
     """Why paired differences cannot be tested (verified: equal differences are SD_ZERO)."""
     if len(d) < 2:
         return "TOO_FEW_POINTS"
-    if no_spread(d):
+    if no_spread_derived(d, scale):
         return "SD_ZERO"
     return None
 
@@ -322,7 +356,7 @@ def _pearson(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
     """r of the pairing and its two-tailed P; (nan, nan) when a column is constant."""
     if np.ptp(a) == 0 or np.ptp(b) == 0:
         return math.nan, math.nan
-    r, pr = stats.pearsonr(a, b)
+    r, pr = stats.pearsonr(a - reference(a), b - reference(b))  # no baseline in the rounding
     return float(r), float(pr)
 
 
@@ -336,8 +370,9 @@ def paired_t(a, b, swap=True, alpha=0.05, level=95.0) -> dict:
     a, b = _pairs(a, b)
     d = (b - a) * _sign(swap)
     n = len(d)
-    if _paired_status(d):
-        return _no_test("pairedTTest", _paired_status(d))
+    status = _paired_status(d, differences_scale(a, b))
+    if status:
+        return _no_test("pairedTTest", status)
     mean, sd = float(d.mean()), float(d.std(ddof=1))
     se = sd / math.sqrt(n)
     df = n - 1
@@ -357,8 +392,9 @@ def ratio_paired_t(a, b, swap=True, alpha=0.05, level=95.0) -> dict:
         return {"ratioPairedTTestModel": {"status": "INVALID_VALUES"}}
     lr = np.log10(b / a) * _sign(swap)
     n = len(lr)
-    if _paired_status(lr):
-        return _no_test("ratioPairedTTest", _paired_status(lr))
+    status = _paired_status(lr, log_ratio_scale(lr))
+    if status:
+        return _no_test("ratioPairedTTest", status)
     mean, sd = float(lr.mean()), float(lr.std(ddof=1))
     se = sd / math.sqrt(n)
     df = n - 1

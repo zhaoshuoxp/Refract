@@ -93,8 +93,10 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
         return Inputs(columns, titles)
     if analysis_class == "CORRELATION" and t.x is None:
         # a correlation matrix names data sets by their index in the table: every data set is passed,
-        # those not analysed (and categorical variables) without values, and left out
-        columns = [[col(i, k) if i in chosen else [] for k in range(n)] for i in range(len(t.datasets))]
+        # those not analysed (and categorical variables) without values, and left out. Replicates are
+        # averaged per row; of an entered mean with SD/SEM/N only the mean counts (Prism 11.1, E-audit5)
+        ks = range(n) if t.data_format in REPLICATE_FORMATS else range(min(n, 1))
+        columns = [[col(i, k) if i in chosen else [] for k in ks] for i in range(len(t.datasets))]
         return Inputs(columns, [_title(t, i) for i in range(len(t.datasets))])
     if analysis_class in NESTED:
         columns = [[_trim(col(i, k)) for k in range(len(t.datasets[i].subcolumns))] for i in sets]
@@ -144,12 +146,16 @@ def _summary_rows(t: DataTable, sets: list[int]) -> list[int]:
 def _from_summary(t: DataTable, i: int, row: int = 0) -> list:
     """N values with exactly the entered mean and SD (those of `row`; SD from SEM x sqrt(N)): what the
     parametric tests compute from (E-stats8: Prism's t tests and one-way ANOVA of such tables).
-    A blank mean, N, or (N > 1) SD/SEM: no data for this set. An explicit SD of 0 stays 0."""
+    A blank mean, N, or (N > 1) SD/SEM: no data for this set. An explicit SD of 0 stays 0. A fractional N
+    is rounded half up (2.4 -> 2, 2.5 -> 3, 0.4 -> no data); a negative SD counts as its magnitude, as
+    the variance it squares to (Prism 11.1, E-audit5; summary_variance_unknown flags the F test)."""
     mean, err, n = (t.values(i, k) for k in range(3))
     m, e, k = (v[row] if len(v) > row else None for v in (mean, err, n))
-    if m is None or k is None or k < 1:
+    if m is None or k is None:
         return []
-    k = round(k)
+    k = math.floor(k + 0.5)
+    if k < 1:
+        return []
     if e is None and k > 1:
         return []
     sd = (e or 0.0) * (math.sqrt(k) if t.data_format == "y_se_n" else 1.0)
@@ -158,6 +164,12 @@ def _from_summary(t: DataTable, i: int, row: int = 0) -> list:
     z = [j - (k - 1) / 2 for j in range(k)]  # centred, then scaled to a sample SD of exactly 1
     s = math.sqrt(sum(v * v for v in z) / (k - 1))
     return [m + sd * v / s for v in z]
+
+
+def summary_variance_unknown(t: DataTable, sets: list[int]) -> bool:
+    """An entered SD or SEM below 0 in data sets `sets` of a Mean/SD(SEM)/N table."""
+    return t.data_format in SUMMARY_FORMATS and any(
+        v is not None and v < 0 for i in sets if len(t.datasets[i].subcolumns) > 1 for v in t.values(i, 1))
 
 
 def _row_sds(t: DataTable, sets: list[int]) -> list[list]:
@@ -505,11 +517,19 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
         out["status"].setdefault("warning", []).append("AVERAGE_Y_VALUES_OF_SHARED_X")  # verified (E-audit4)
     if analysis_class == "ONE_WAY_ANOVA" and not as_stored:
         _real_discoveries(out, content)
+    if analysis_class == "CORRELATION" and t.x is None and t.data_format == "y_sd_n" and \
+            isinstance(out.get("status"), dict):  # the means of a Mean/SD/N table (Prism 11.1, E-audit5)
+        out["status"].setdefault("warning", []).append("SDN_ANALYZED")
     if i.row_means and isinstance(out.get("status"), dict) and \
             "MEAN_VALUES_ANALYZED" not in out["status"].setdefault("warning", []):
         out["status"]["warning"].append("MEAN_VALUES_ANALYZED")  # Prism 11.1 probe (E-audit3)
     if i.summary:
-        return engine.from_summary(analysis_class, out, i.columns, i.titles, content)
+        out = engine.from_summary(analysis_class, out, i.columns, i.titles, content)
+        if summary_variance_unknown(t, list(range(len(t.datasets))) if sets is None else list(sets)):
+            for body in out.values():  # Prism 11.1: the t test uses |SD|, the F test is UNKNOWN (E-audit5)
+                if isinstance(body, dict) and isinstance(body.get("varianceTest"), dict):
+                    body["varianceTest"] = {"status": "UNKNOWN"}
+        return out
     if analysis_class == "T_TESTS_AND_NONPARAMETRIC" and (t.kind in ("xy", "grouped") or (
             (content.get("report") or {}).get("descriptiveStatistics") and not content.get("_mv"))):
         out = engine.two_group_descriptives(out, i.columns, i.titles, content)

@@ -253,6 +253,8 @@ class ParametersDialog(QDialog):
             w.setSingleStep(0.01)
         elif f.key == "level":
             w.setRange(50, 99.99)
+        elif f.key == "q" and self.choice.key == "p_values":  # a false discovery rate in (0, 100) %
+            w.setRange(0.0001, 99.9999)
         if value is None and f.key in ("from", "to") and self.table.x is not None:  # the table's X range
             xs = [q for q in self.table.x_values() if q is not None]
             value = (min(xs) if f.key == "from" else max(xs)) if xs else 0.0

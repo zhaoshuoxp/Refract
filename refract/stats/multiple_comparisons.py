@@ -20,7 +20,7 @@ from scipy import stats
 
 from . import distributions as D
 from .one_way import clean_groups, complete_rows
-from .two_sample import no_spread
+from .two_sample import DERIVED_ULPS, differences_scale, no_spread_derived, reference
 
 UNDEFINED_P = "undefined"
 
@@ -38,8 +38,12 @@ def pairs(k: int, design: str, control: int = 0, selected: list[tuple[int, int]]
     return [(i, j) for i in range(k) for j in range(i + 1, k)]
 
 
-def _sidak(p: float, m: int) -> float:
-    return 1 - (1 - p) ** m  # naive form, as Prism (differs from -expm1(m*log1p(-p)) by ~1e-16)
+def sidak(p: float, m: int) -> float:
+    """1 - (1 - p)^m without cancellation: Prism adjusts 1e-20 to 2e-20 for two tests (Holm-Sidak and
+    Sidak, E-audit5), where the naive form gives exactly 0."""
+    if 0 <= p < 1:
+        return -math.expm1(m * math.log1p(-p))
+    return 1 - (1 - p) ** m  # p = 1, or outside [0, 1]
 
 
 def _holm_sidak(ps: list[float]) -> list[float]:
@@ -48,7 +52,7 @@ def _holm_sidak(ps: list[float]) -> list[float]:
     adj = [0.0] * m
     running = 0.0
     for rank, i in enumerate(order):
-        running = max(running, _sidak(ps[i], m - rank))
+        running = max(running, sidak(ps[i], m - rank))
         adj[i] = min(1.0, running)
     return adj
 
@@ -156,7 +160,7 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
             tc = stats.t.ppf(1 - ac / 2, df)
             tests[(i, j)] = {"status": "VALID", "meansDifference": diff, "meansDifferenceSE": se,
                              "meansDifferenceCI": {"lower": diff - tc * se, "upper": diff + tc * se, "level": level},
-                             "statistic": t, "df": df, "pValueAdjusted": _p(_sidak(p, ms), alpha)}
+                             "statistic": t, "df": df, "pValueAdjusted": _p(sidak(p, ms), alpha)}
         name = "Bonferroni-Šídák" if method == "BONFERRONI_SIDAK" else "Tamhane T2"
     elif method == "HOLM_SIDAK":
         adj = _holm_sidak([r[6] for r in raw])
@@ -235,6 +239,8 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
         else:
             means = np.array([a.mean() for a in g])
             ns = np.array([len(a) for a in g])
+        ref = reference(*g)  # differences of means about a value of the data: no baseline in their rounding
+        centred = means - ref if (kind == "rm" and full is not None) else np.array([(a - ref).mean() for a in g])
         if kind == "ordinary" and ms_error is None:
             big_n = ns.sum()
             ms_error = float(sum(((a - a.mean()) ** 2).sum() for a in g) / (big_n - k))
@@ -244,8 +250,9 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
         # subjects with both values -> TOO_FEW_POINTS (see _untestable); equal differences -> SD_ZERO with
         # SE 0, no statistic and P = 0, which stays in the family
         flat: set[tuple[int, int]] = set()
+        zero: set[tuple[int, int]] = set()
         for i, j in prs:
-            diff = float(means[i] - means[j])
+            diff = float(centred[i] - centred[j])
             if kind == "ordinary":
                 se = math.sqrt(ms_error * (1 / ns[i] + 1 / ns[j]))
                 df = df_error
@@ -268,12 +275,20 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
                     d = a - b
                     diff = float(d.mean())
                 else:
-                    d = g[i] - g[j]
+                    a, b = g[i], g[j]
+                    d = a - b
                 if len(d) < 2:
                     too_few[(i, j)] = diff
                     continue
                 df = float(len(d) - 1)
-                if no_spread(d):
+                scale = differences_scale(a, b)
+                if no_spread_derived(d, scale) and float(np.abs(d).max()) <= DERIVED_ULPS * scale:
+                    # every difference 0 (identical columns): SD_ZERO with the mean difference only, out of
+                    # the family like a pair without two subjects (Prism 11.1, E-audit5)
+                    too_few[(i, j)] = 0.0
+                    zero.add((i, j))
+                    continue
+                if no_spread_derived(d, scale):
                     flat.add((i, j))
                     raw.append((i, j, diff, 0.0, math.inf, df, 0.0))
                     continue
@@ -297,7 +312,7 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
                 t["pValueAdjusted"] = {**t["pValueAdjusted"], "value": 1e-15, "state": "P_VALUE_LESS"}
             tests[pr] = t
         if too_few:
-            status = _untestable(tests, too_few, prs, raw, alpha, method, mc_type)
+            status = _untestable(tests, too_few, prs, raw, alpha, method, mc_type, zero)
     elif kind in ("kruskal", "friedman"):
         if kind == "kruskal":
             g = clean_groups(groups)
@@ -340,18 +355,20 @@ def compare(groups, method: str, design: str = "ALL_VS_ALL", kind: str = "ordina
     if mc_type == "FDR":
         return {"status": status, "method": name, "comparisonCount": len(tests), "discoveryCount": int(disc), "tests": tests}
     if status != "CORRECTION_NOT_APPLICABLE":
-        sig = sum(1 for t in tests.values() if t.get("status") != "TOO_FEW_POINTS"
-                  and (t.get("pValueAdjusted") or t.get("pValueIndividual"))["isSignificant"])
+        sig = sum(1 for t in tests.values()
+                  if isinstance(pv := t.get("pValueAdjusted") or t.get("pValueIndividual"), dict) and pv["isSignificant"])
     return {"status": status, "method": name, "comparisonCount": len(tests), "significantCount": sig, "tests": tests}
 
 
-def _untestable(tests: dict, too_few: dict, prs: list, raw: list, alpha: float, method: str, mc_type: str) -> str:
+def _untestable(tests: dict, too_few: dict, prs: list, raw: list, alpha: float, method: str, mc_type: str,
+                zero: set | frozenset = frozenset()) -> str:
     """A family with a pair that has fewer than two subjects with both values (Prism 11.1, E-audit4).
     That pair keeps its mean difference only (TOO_FEW_POINTS). The others: no correction -> unchanged
     (VALID); Tukey and Sidak -> corrected as usual, the family still counting the untestable pair
     (INVALID_INDIVIDUAL_TTEST); Holm-Sidak, Dunnett and FDR -> no corrected P or q value, Dunnett's interval
     the uncorrected t interval (CORRECTION_NOT_APPLICABLE). Rewrites tests in Prism's pair order; returns
-    the family's status."""
+    the family's status. zero: the pairs among too_few whose differences are all 0 (status SD_ZERO, the
+    same family rules, E-audit5)."""
     if mc_type == "NO_CORRECTION":
         status = "VALID"
     elif mc_type == "STATISTICAL" and method in ("TUKEY", "BONFERRONI_SIDAK"):
@@ -362,7 +379,7 @@ def _untestable(tests: dict, too_few: dict, prs: list, raw: list, alpha: float, 
     out = {}
     for pr in prs:
         if pr in too_few:
-            out[pr] = {"status": "TOO_FEW_POINTS", "meansDifference": too_few[pr]}
+            out[pr] = {"status": "SD_ZERO" if pr in zero else "TOO_FEW_POINTS", "meansDifference": too_few[pr]}
             continue
         t = dict(tests[pr])
         if status == "CORRECTION_NOT_APPLICABLE":

@@ -41,7 +41,9 @@ def observed_expected(params: dict, columns: list) -> dict:
     # INVALID_INPUT_DATA_DS_INVALID_VALUES, 0 and 0 INVALID_INPUT_DATA_DS_VALUES_SUM_TO_ZERO)
     if any(o < 0 or o != math.floor(o) for o in obs):
         return {"status": {"error": "INVALID_INPUT_DATA_DS_INVALID_VALUES", "warning": []}}
-    if obs and not any(obs):
+    if len(obs) < 2:  # one category: nothing to compare (Prism 11.1, E-audit5)
+        return {"status": {"error": "INVALID_INPUT_DATA_DS_ONE_VALUE", "warning": []}}
+    if not any(obs):
         return {"status": {"error": "INVALID_INPUT_DATA_DS_VALUES_SUM_TO_ZERO", "warning": []}}
     outs = calc.get("outcomes") or []
     n = sum(obs)

@@ -17,7 +17,7 @@ import numpy as np
 from scipy import stats
 
 from . import two_sample as T2
-from .multiple_comparisons import _bky_qvalues, _holm_sidak
+from .multiple_comparisons import _bky_qvalues, _holm_sidak, sidak
 
 U = "undefined"
 
@@ -93,7 +93,8 @@ def paired(a, b, sign: int) -> dict:
                 "fields": {"t": U, "df": float(n - 2)},
                 "extra": ("meanOfDifferences", {"mean1": mean1, "mean2": mean2,
                                                 "meanOfDifferences": float(d.mean()) if n else U, "stdErrorOfDifferences": U})}
-    if T2.no_spread(d):  # every difference equal: SD_ZERO, as the single paired t test (verified)
+    if T2.no_spread_derived(d, T2.differences_scale(x, y)):  # every difference equal: SD_ZERO, as the single
+        # paired t test (verified)
         return {"key": "pairedTTestModel", "test": "pairedTTest", "status": "SD_ZERO", "p": None,
                 "fields": {"t": U, "df": float(n - 1)},
                 "extra": ("meanOfDifferences", {"mean1": mean1, "mean2": mean2, "meanOfDifferences": float(d.mean()),
@@ -120,7 +121,8 @@ def ratio_paired(a, b, sign: int) -> dict:
     if n < 2:
         return {"key": "ratioPairedTTestModel", "test": "ratioPairedTTest", "status": "TOO_FEW_POINTS", "p": None,
                 "fields": {"t": U, "df": float(n - 2)}, "extra": ("ratioOfPairs", {**base, "stdErrorOfLogRatios": U})}
-    if T2.no_spread(d):  # every ratio equal; Prism then reports the mean log ratio as the geometric mean
+    if T2.no_spread_derived(d, 1 + T2.differences_scale(lx, ly)):  # every ratio equal; Prism then reports the
+        # mean log ratio as the geometric mean
         return {"key": "ratioPairedTTestModel", "test": "ratioPairedTTest", "status": "SD_ZERO", "p": None,
                 "fields": {"t": U, "df": float(n - 1)},
                 "extra": ("ratioOfPairs", {**base, "geometricMeanOfRatios": float(d.mean()), "stdErrorOfLogRatios": 0.0})}
@@ -223,7 +225,7 @@ def correct(ps: list[float], mc: dict) -> dict:
             return {"name": "Bonferroni-Dunn", "adjusted": [min(1.0, p * m) for p in ps], "alpha": a,
                     "threshold": a / m if m else U, "fdr": False}
         if test == "BONFERRONI_SIDAK":
-            return {"name": "Bonferroni-Šídák", "adjusted": [min(1.0, 1 - (1 - p) ** m) for p in ps], "alpha": a,
+            return {"name": "Bonferroni-Šídák", "adjusted": [min(1.0, sidak(p, m)) for p in ps], "alpha": a,
                     "threshold": 1 - (1 - a) ** (1 / m) if m else U, "fdr": False}
         if test == "HOLM_SIDAK":
             adj = _holm_sidak(ps)
