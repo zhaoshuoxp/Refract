@@ -31,7 +31,7 @@ NAMES = {"set": "Data set", "bracket": "Significance bracket", "shape": "Drawn o
 
 
 def _width_spin(lo: float = 0.0, hi: float = 20.0, step: float = 0.25) -> QDoubleSpinBox:
-    w = QDoubleSpinBox()
+    w = look.spin_box(QDoubleSpinBox())
     w.setRange(lo, hi)
     w.setSingleStep(step)
     w.setDecimals(2)

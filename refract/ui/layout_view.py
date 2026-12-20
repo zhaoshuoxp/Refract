@@ -257,7 +257,7 @@ class NativeLayoutView(_Base):
             self.page_size.addItem(name, size)
         self.graphs = QComboBox()
         self.add_button = QPushButton("Add Graph")
-        self.cols = QSpinBox()
+        self.cols = look.spin_box(QSpinBox())
         self.cols.setRange(1, 6)
         self.cols.setValue(2)
         self.cols.setPrefix("columns: ")

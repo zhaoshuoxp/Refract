@@ -31,6 +31,7 @@ from ..render import formatting as F
 from ..render import qt
 from ..render.model import Graph
 from ..render.style import DEFAULT
+from . import look
 
 
 class ColorButton(QPushButton):
@@ -61,7 +62,7 @@ class ColorButton(QPushButton):
 
 
 def _size_spin(lo=4.0, hi=72.0, step=0.5) -> QDoubleSpinBox:
-    w = QDoubleSpinBox()
+    w = look.spin_box(QDoubleSpinBox())
     w.setRange(lo, hi)
     w.setSingleStep(step)
     w.setDecimals(1)
@@ -202,8 +203,8 @@ class FormatGraphDialog(QDialog):
         self.legend.setChecked(bool(f.get("legend", g.legend)))
         self.legend.setEnabled(g.family not in ("column", "pie"))
         left, top, right, bottom = self.lay.plot
-        self.width_ = QDoubleSpinBox()
-        self.height_ = QDoubleSpinBox()
+        self.width_ = look.spin_box(QDoubleSpinBox())
+        self.height_ = look.spin_box(QDoubleSpinBox())
         for w, key, cur in ((self.width_, "width", (right - left) / F.POINTS_PER_INCH),
                             (self.height_, "height", (bottom - top) / F.POINTS_PER_INCH)):
             w.setRange(0.5, 12.0)
@@ -282,7 +283,7 @@ class FormatAxesDialog(QDialog):
             w["log"] = QCheckBox("Logarithmic (log10)")
             w["log"].setChecked(bool(f.get("log", ax.log)))
             form.addRow("", w["log"])
-            w["minor"] = QSpinBox()
+            w["minor"] = look.spin_box(QSpinBox())
             w["minor"].setRange(0, 10)
             w["minor"].setValue(int(f.get("minor", ax.minor)))
             w["minor"].setToolTip("Minor intervals per major tick (log axes: any value shows 2-9 per decade)")

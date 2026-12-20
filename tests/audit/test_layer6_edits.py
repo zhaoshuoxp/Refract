@@ -314,3 +314,60 @@ def test_table_undo_releases_storage_and_restores_on_redo(tmp_path):
     doc.save()
     again, = Document.open(path).project.tables
     assert again.datasets[0].subcolumns == t.datasets[0].subcolumns
+
+
+def test_graph_numbers_with_suzhou_digits(monkeypatch):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QLocale
+    from PySide6.QtWidgets import QAbstractSpinBox, QDoubleSpinBox
+
+    from refract.model import templates
+    from refract.render import build, qt
+    from refract.ui.format_graph import FormatAxesDialog, FormatGraphDialog
+    from refract.ui.object_panel import ObjectPanel
+
+    # System digit overrides are unavailable in Qt's named locales on CI.
+    class SuzhouLocale(QLocale):
+        def zeroDigit(self):
+            return "\u3007"
+
+    monkeypatch.setattr(QAbstractSpinBox, "locale", lambda box: SuzhouLocale("zh_CN"))
+    g = build.from_table(templates.make("grouped", "Data", sample=True))
+    g.legend_style.size = 11
+    lay = qt.layout(g)
+    fmt = {"title_size": 14, "width": 3, "height": 2}
+    dialog = FormatGraphDialog(fmt, g, lay, page="graph")
+    axes = FormatAxesDialog({}, g, lay, "y")
+    panel = ObjectPanel(SimpleNamespace(graph=g))
+    panel.show_for("legend")
+    # A subsequent parent locale change must not reintroduce substituted digits.
+    for parent in (dialog, axes, panel):
+        parent.setLocale(QLocale("ar_EG"))
+    assert panel.findChild(QDoubleSpinBox, "panel_size").text() == "11.0 pt"
+    assert dialog.title_size.text() == "14.0 pt"
+    assert dialog.width_.text() == "3.00 in" and dialog.height_.text() == "2.00 in"
+    assert axes.fields["y"]["minor"].text().isascii()
+    assert dialog.result_format() == fmt
+    dialog.title_size.lineEdit().setText("15.5 pt")
+    dialog.title_size.interpretText()
+    dialog.width_.stepUp()
+    assert dialog.result_format() == {**fmt, "title_size": 15.5, "width": 3.25}
+
+
+def test_graph_numbers_keep_decimal_comma():
+    from PySide6.QtCore import QLocale
+
+    from refract.ui.format_graph import _size_spin
+
+    original = QLocale()
+    try:
+        QLocale.setDefault(QLocale("de_DE"))
+        size = _size_spin()
+        size.setValue(12.5)
+        assert size.text() == "12,5 pt"
+        size.lineEdit().setText("13,5 pt")
+        size.interpretText()
+        assert size.value() == 13.5
+    finally:
+        QLocale.setDefault(original)

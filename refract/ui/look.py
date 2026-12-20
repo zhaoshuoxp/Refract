@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QLocale, QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QFrame,
     QLabel,
@@ -91,6 +92,15 @@ def setup_platform(app: QApplication) -> None:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
         except (AttributeError, OSError):
             pass
+
+
+def spin_box[Box: QAbstractSpinBox](box: Box) -> Box:
+    """Use the region's standard digits when the system requests Suzhou numerals."""
+    locale = box.locale()
+    if locale.zeroDigit() == "\u3007":
+        # A named locale omits the native digit override (QTBUG-85409).
+        box.setLocale(QLocale(locale.name()))
+    return box
 
 
 def submenu(action):

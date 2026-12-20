@@ -3053,3 +3053,5 @@ review-083,test_survival_imbalanced_hazard_limits,tests/audit/test_layer5_bounda
 review-083,test_survival_extreme_median_ratio,tests/audit/test_layer5_boundary.py::test_survival_extreme_median_ratio,5,quick,SURV-02,Extreme survival times
 review-083,test_analysis_undo_releases_cached_results,tests/audit/test_layer6_edits.py::test_analysis_undo_releases_cached_results,6,quick,UNDO-01,Analysis identity after undo
 review-083,test_table_undo_releases_storage_and_restores_on_redo,tests/audit/test_layer6_edits.py::test_table_undo_releases_storage_and_restores_on_redo,6,quick,UNDO-02,Table lifetime after undo
+ui-locale,test_graph_numbers_with_suzhou_digits,tests/audit/test_layer6_edits.py::test_graph_numbers_with_suzhou_digits,6,quick,UI-LOCALE-01,Graph controls with native digit overrides
+ui-locale,test_graph_numbers_keep_decimal_comma,tests/audit/test_layer6_edits.py::test_graph_numbers_keep_decimal_comma,6,quick,UI-LOCALE-02,Preserve decimal comma editing

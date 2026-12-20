@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from ..model.document import DataTable
 from ..stats import catalog
 from ..stats.catalog import TEST_NAMES, Choice, Field
+from . import look
 
 KIND_NAMES = {"column": "Column", "grouped": "Grouped", "xy": "XY", "survival": "Survival",
               "contingency": "Contingency", "parts_of_whole": "Parts of whole", "multivariable": "Multiple variables",
@@ -252,7 +253,7 @@ class ParametersDialog(QDialog):
             w = QCheckBox(f.label)
             w.setChecked(bool(value))
             return w
-        w = QDoubleSpinBox()
+        w = look.spin_box(QDoubleSpinBox())
         w.setDecimals(4)
         w.setRange(-1e9, 1e9)
         if f.key == "alpha":
