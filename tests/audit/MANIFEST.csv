@@ -2693,7 +2693,6 @@ new,-,tests/test_audit4_identity.py::test_h24_h26_h29_graph_stars_follow_the_dec
 new,-,tests/test_audit4_identity.py::test_h24_h26_h29_graph_stars_follow_the_decision[True-h26_unavailable_with_p],regression,full,,fourth review fix regression test
 new,-,tests/test_audit4_identity.py::test_h24_h26_h29_graph_stars_follow_the_decision[True-sd_zero_constant_difference],regression,full,,fourth review fix regression test
 new,-,tests/test_audit4_identity.py::test_h24_h26_h29_graph_stars_follow_the_decision[True-h29_one_unavailable],regression,full,,fourth review fix regression test
-new,-,tests/test_audit4_identity.py::test_h26_prism_graph_bracket_labels_skip_unavailable,regression,full,,fourth review fix regression test
 new,-,tests/test_audit4_identity.py::test_h26_compact_letters_ignore_an_unavailable_comparison,regression,full,,fourth review fix regression test
 new,-,tests/test_audit4_identity.py::test_identity_graph_formatting_follows_its_data_set,regression,full,,fourth review fix regression test
 new,-,tests/test_audit4_identity.py::test_identity_graph_brackets_follow_the_compared_data_sets,regression,full,,fourth review fix regression test

@@ -1163,9 +1163,8 @@ E-compare has the probes.
   +30 low 16 bits = 1089/600 in, the high bits are set). Refract draws the
   segment that holds the data, without the break.
 - **Pairwise comparison brackets from an analysis:** their text object
-  stores "???"; Prism fills in the summary (***) from the analysis and hides
-  the brackets of comparisons not shown. Refract draws the stored text and
-  every bracket: still to do.
+  stores the label Prism drew (see "Pairwise comparison brackets" below);
+  the brackets of comparisons not shown are hidden.
 - **Violins (refit, E-compare probe 8):** Prism's density uses about half
   Silverman's bandwidth (0.47-0.57 of 1.06 sd n^-1/5 on six violins of 6, 12
   and 25 values) and is drawn out to about 3.6 bandwidths past the extremes;
@@ -1192,11 +1191,75 @@ E-compare has the probes.
   drawn with its subcolumns averaged as replicates (not written).
 - **Floating bars:** not found (style codes 4-6 with the range error codes
   draw boxes or bars with error bars).
-- **Pairwise comparison brackets** (0x8020 type 3 with 0x80D8 +4 / 0x2010:
-  the comparison's index; header +28 bit 0x02: hidden, as on text objects)
-  are each followed by a text object storing "???": Prism draws the
-  comparison's P value summary there (the analysis results; *** on the
-  asterisks sample, the two ns comparisons hidden).
+- **Pairwise comparison brackets** (0x8020 type 3 with 0x80D8; header +28
+  bit 0x02: hidden, as on text objects) are each followed by a text object
+  storing the label as Prism drew it: "ns", a P value, or the stars. Prism's
+  own star is outside the text's code page and is stored as "?", one per
+  star: "?" is *, "????" is **** (13 labels of a Prism 11.0.2 Windows file
+  against Prism's screenshot; *** on the asterisks sample). Other files store
+  "*" itself. 0x80D8 +4 is the line's own id, counted through the whole
+  document, not the comparison's index. Refract draws the stored label.
+- **Graph title over brackets:** when brackets reach the title's default
+  place, Prism's title is above them, at its stored height (4 graphs of the
+  same file); Refract uses that height when it clears the brackets. Only for
+  an analysis's comparisons (label with 0x802B +8 bit 0x4000, a text Prism
+  writes itself): the title over hand-drawn brackets is where it always is,
+  overlapping them (3 corpus graphs).
+
+## Which marks a graph draws (E-marks, 2026-12-29)
+
+Method: every Prism export in the local corpus (2,989 graphs drawn by both)
+scored against Refract's drawing of the same graph, the lowest ones looked at
+side by side; the stored fields of 4,009 distinct graph blobs tabulated.
+The regression tests are tests/test_prism_marks.py.
+
+- **The graph's kind decides, not the table's.** 0x0013 +14: 0 XY, 1 grouped,
+  2 grouped on its side, 3-8 and 11 column graphs. A *column* table with kind
+  1 or 2 is drawn row by row, a bar or symbol per row and data set (27
+  graphs); a grouped table with kind 5 as one bar per data set (its one row
+  with values).
+- **Each data set has its own style** (0x009C +133); one graph can mix them
+  (scatter with the bar flag, bars, means). +133 = 8 on a grouped plot: the
+  values alone.
+- **0x009C +32 = 3: overlaid** on the data set before it, at the same place
+  in the row (connected means of several data sets, points over bars).
+- **Centre:** 0x8028 +59 bit 0x40 with the low bits 0: no centre line and no
+  error bars. +112 bit 0x20 with the mean centre: the geometric mean, +12 = 3
+  with its 95 % CI.
+- **Pie:** style 9 with a 0x80D6 chunk, on any table (grouped ones too).
+  Style 9 without 0x80D6 is no pie.
+- **Heat map:** 0x0013 +42 = 0x28 (99 of 99 graphs with the 0x009C +15 heat
+  bit, and older graphs that lack that bit).
+- **Order:** column and grouped plots are stored in the graph's own order of
+  the data sets, which can differ from the table's; stacked graphs, grouped
+  graphs of kind 0 and XY graphs store them last first. 0x009C +313 (fen id)
+  names each plot's data set, so settings are paired by it.
+- **Stacked bars of both signs:** negative values are stacked down from zero,
+  apart from the positive ones (the bundled bars extending left and right).
+- **Legend entries** are paired with data sets by their text; an entry that
+  was deleted leaves its data set out of the legend.
+- **An XY graph can plot several tables**, among them the result sheets of
+  analyses: the curve a fit wrote is an input data set of the graph, in the
+  sheet "<analysis>:Curve". Graphs of other results (histograms,
+  Bland-Altman, ROC, transforms, elbow plots) plot the result sheet's own
+  data sets. Refract draws the values Prism last stored; after an edit of the
+  data it does not draw them (they would be out of date).
+- **0x8028 +6: the Y axis,** 1 left, 2 right (all corpus graphs with a right
+  axis, and the difference of an estimation plot). The right axis's range is
+  the 0x8025 at position 6, its title the third 0x0017's text.
+- **0x8028 +60 = 15** (a bar at each X) is a setting of each data set, not of
+  the graph.
+- **Unused axis segments** hold 0 to 100 by 10 whatever their id: an axis
+  that ends at 0 is not continued by them. A broken X axis is drawn whole.
+- **0x0023 +0 is a u16** width code; +2 holds flags (1 on a dashed line).
+- **0x009C +8 = 5:** a vector, a line with an arrow head (drawn without the
+  head).
+
+Still not drawn as Prism does: percentage dot plots, X values that are times
+or dates, a logarithmic or broken axis beside a right axis (each reported as
+not drawn); grid lines and shaded zones, per-point colours, number formats
+and prefixes on the axis labels, a probability axis, dashed connecting lines
+and arrow heads, error bars on stacked bars (the graph is drawn without them).
 
 ## Graph types from Prism's own graphs (phase 7, E-types)
 

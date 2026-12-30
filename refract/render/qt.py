@@ -428,6 +428,18 @@ def bar_pitch(g: Graph, st: Style = DEFAULT) -> float:
     return 1 / (k + st.grouped_gap)
 
 
+def _comparisons_top(g: Graph) -> float:
+    """The top of the highest pairwise comparison bracket from Prism and its
+    label (inf: none). Prism's title makes room for these, not for brackets
+    drawn by hand."""
+    tops = []
+    for k, a in enumerate(g.annotations):
+        if a["kind"] == "bracket" and a.get("comparison"):
+            tops += [y for _, y in a["points"]]
+            tops += [b["top"] for b in g.annotations[k + 1:k + 2] if b["kind"] == "text"]  # its label
+    return min(tops, default=math.inf)
+
+
 def layout(g: Graph, st: Style = DEFAULT) -> Layout:
     """Everything is placed relative to the plot rectangle (titles, legend and
     annotations from Prism's stored positions when present, else Prism's
@@ -488,7 +500,11 @@ def layout(g: Graph, st: Style = DEFAULT) -> Layout:
         if g.title_pos is not None:
             px, py = g.title_pos
             title_cx = title_cx if px is None else px
-            if py is not None and (g.title_snap is None or abs(py - title_top) <= g.title_snap):
+            high = big.ascent() + big.descent()
+            marks = _comparisons_top(g)
+            if py is not None and (g.title_snap is None or abs(py - title_top) <= g.title_snap
+                                   # comparisons reach the default place: Prism's, when it clears them
+                                   or marks < title_top + high and py + high <= marks):
                 title_top = py
         title_cx, title_top = title_cx + _off(g, "title")[0], title_top + _off(g, "title")[1]
         tw = text_width(big, g.title, TRACK_TEXT)
@@ -567,11 +583,20 @@ def layout(g: Graph, st: Style = DEFAULT) -> Layout:
         k0, k1 = math.ceil((ylo - base) / yt - 1e-9), math.floor((yhi - base) / yt + 1e-9)
         right_ticks = [(sy(base + k * yt), fmt_tick(k * yt, yt)) for k in range(k0, k1 + 1)]
         rw = max((text_width(lab, txt) for _, txt in right_ticks), default=0.0)
+    elif g.right_axis is not None:
+        ra = g.right_axis
+        sy = Scale(ra.min, ra.max, ra.tick, ylen, 0.0, False)
+        right_ticks = [(sy(v), fmt_tick(v, ra.tick)) for v in sy.ticks()]
+        rw = max((text_width(_metrics(_sfont(g, ra.label_style, st.tick_label_size, True)), txt)
+                  for _, txt in right_ticks), default=0.0)
+    if right_ticks:
+        title, tstyle = (g.right_axis.title, g.right_axis.title_style) if g.right_axis is not None else \
+            (g.estimation["right_title"], g.estimation.get("right_style") or g.y_axis.title_style)
         lab_right = xlen + st.tick_length + st.y_label_gap + rw
         boxes.append((xlen, -above, lab_right, ylen))
-        rts = _metrics(_sfont(g, g.estimation.get("right_style") or g.y_axis.title_style, st.axis_title_size, True))
+        rts = _metrics(_sfont(g, tstyle, st.axis_title_size, True))
         right_title_left = lab_right + EST_TITLE_GAP
-        half = text_width(rts, g.estimation["right_title"], TRACK_TEXT) / 2
+        half = text_width(rts, title, TRACK_TEXT) / 2
         boxes.append((right_title_left, ylen / 2 - half, right_title_left + rts.ascent() + rts.descent(), ylen / 2 + half))
     # annotations
     am = _metrics(_sfont(g, g.legend_style, st.legend_size, False))
@@ -1075,12 +1100,17 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
             p.drawLine(QPointF(left, sc.p0 + (hw if i == 0 else 0.0)), QPointF(left, sc.p1))
             if i + 1 < len(lay.y.parts):
                 p.drawLine(QPointF(left - st.tick_length, sc.p1), QPointF(left + st.tick_length, sc.p1))
-    else:
+    elif g.left_axis:
         p.drawLine(QPointF(left, bottom + hw), QPointF(left, top))
+    if g.right_axis is not None:
+        ra = g.right_axis
+        p.drawLine(QPointF(right, bottom + hw), QPointF(right, top))
+        _draw_right_axis(p, g, lay, st, pen, ra.title, ra.title_style, ra.label_style)
+        p.setPen(pen)
     lab_f = _sfont(g, g.y_axis.label_style, st.tick_label_size, True)
     p.setFont(lab_f)
     m = _metrics(lab_f)
-    y_minor = minor_ticks(g.y_axis, lay.y)
+    y_minor = minor_ticks(g.y_axis, lay.y) if g.left_axis else 0
     if lay.y.log and y_minor:
         for v in lay.y.ticks(1.0):
             p.drawLine(QPointF(left - st.minor_tick_length, lay.y(v)), QPointF(left + hw, lay.y(v)))
@@ -1097,7 +1127,7 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
             if round(v / lay.x.tick, 9) in majors:
                 continue
             p.drawLine(QPointF(lay.x(v), bottom - hw), QPointF(lay.x(v), bottom + st.minor_tick_length))
-    for v in lay.y.ticks():
+    for v in lay.y.ticks() if g.left_axis else ():
         yy = lay.y(v)
         p.setPen(pen)
         p.drawLine(QPointF(left - st.tick_length, yy), QPointF(left + hw, yy))
@@ -1219,6 +1249,30 @@ EST_MEAN_BAR = 31.66 / 43.17  # mean-difference bar width, in category pitches (
 EST_CAP = 15.83 / 43.17  # its confidence interval's caps
 
 
+def _draw_right_axis(p, g: Graph, lay: Layout, st: Style, pen, title: str, title_style, label_style) -> None:
+    """The right Y axis's ticks, labels and title (the axis line is the caller's)."""
+    from PySide6.QtCore import QPointF
+
+    _left, top, right, bottom = lay.plot
+    lab_f = _sfont(g, label_style, st.tick_label_size, True)
+    m = _metrics(lab_f)
+    p.setFont(lab_f)
+    for y, txt in lay.right_ticks:
+        p.setPen(pen)
+        p.drawLine(QPointF(right - st.axis_width / 2, y), QPointF(right + st.tick_length, y))
+        p.setPen(_qcolor(label_style.color))
+        draw_text(p, right + st.tick_length + st.y_label_gap, y + m.capHeight() / 2, txt)
+    tf = _sfont(g, title_style, st.axis_title_size, True)
+    tm = _metrics(tf)
+    p.setFont(tf)
+    p.setPen(_qcolor(title_style.color))
+    p.save()  # reads top to bottom
+    p.translate(lay.right_title_left + tm.descent(), (top + bottom) / 2 - text_width(tm, title, TRACK_TEXT) / 2)
+    p.rotate(90)
+    draw_text(p, 0, 0, title, TRACK_TEXT)
+    p.restore()
+
+
 def _draw_estimation(p, g: Graph, lay: Layout, st: Style) -> None:
     """The parts of an estimation plot (measured on Prism's PDF of a paired
     t test's plot): a frame line on top, a divider between the groups and the
@@ -1241,25 +1295,8 @@ def _draw_estimation(p, g: Graph, lay: Layout, st: Style) -> None:
     p.drawLine(QPointF(right, top), QPointF(right, bottom + hw))
     div = lay.x(1.5)
     p.drawLine(QPointF(div, top), QPointF(div, bottom))
-    lab_f = _sfont(g, g.y_axis.label_style, st.tick_label_size, True)
-    m = _metrics(lab_f)
-    p.setFont(lab_f)
-    for y, txt in lay.right_ticks:
-        p.setPen(pen)
-        p.drawLine(QPointF(right - hw, y), QPointF(right + st.tick_length, y))
-        p.setPen(_qcolor(g.y_axis.label_style.color))
-        draw_text(p, right + st.tick_length + st.y_label_gap, y + m.capHeight() / 2, txt)
-    ts = e.get("right_style") or g.y_axis.title_style
-    tf = _sfont(g, ts, st.axis_title_size, True)
-    tm = _metrics(tf)
-    p.setFont(tf)
-    p.setPen(_qcolor(ts.color))
-    w = text_width(tm, e["right_title"], TRACK_TEXT)
-    p.save()  # reads top to bottom
-    p.translate(lay.right_title_left + tm.descent(), (top + bottom) / 2 - w / 2)
-    p.rotate(90)
-    draw_text(p, 0, 0, e["right_title"], TRACK_TEXT)
-    p.restore()
+    _draw_right_axis(p, g, lay, st, pen, e["right_title"], e.get("right_style") or g.y_axis.title_style,
+                     g.y_axis.label_style)
     dots = QPen(black, st.axis_width)
     dots.setCapStyle(Qt.RoundCap)
     dots.setDashPattern([0.01, 1.6])  # round dots (pattern in pen widths)
@@ -1460,7 +1497,14 @@ def _draw_marks(p, s: Series, lay: Layout, st: Style) -> None:
             path.moveTo(xx, yy) if k == 0 else path.lineTo(xx, yy)
         p.setPen(QPen(_qcolor(s.line_color or s.color), s.line_width))
         p.setBrush(Qt.NoBrush)
+        from PySide6.QtCore import QRectF
+
+        p.save()
+        left, top, right, bottom = lay.plot  # a curve that leaves the axes' range ends there
+        p.setClipRect(QRectF(left - s.line_width, top - s.line_width, right - left + 2 * s.line_width,
+                             bottom - top + 2 * s.line_width))
         p.drawPath(path)
+        p.restore()
     if s.kind == "line":
         return
     if s.kind == "steps":

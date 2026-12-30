@@ -679,18 +679,6 @@ def test_h24_h26_h29_graph_stars_follow_the_decision(name, show_ns):
     assert drawn == expected
 
 
-def test_h26_prism_graph_bracket_labels_skip_unavailable():
-    """A Prism graph's bracket texts (stored order): an unavailable comparison gets no star."""
-    from refract.model.document import Analysis, Project
-    from refract.render import from_prism
-
-    res, want = _family(FAMILIES["h26_unavailable_with_p"][0]), FAMILIES["h26_unavailable_with_p"][1]
-    t = DataTable("T", "column", "y_single", [DataSet(k, [["1"]]) for k in "ABC"], 1)
-    t.sheet_uid = "S1"
-    a = Analysis("one-way", "ONE_WAY_ANOVA", {"content": {}}, res, ["S1"], [])
-    assert from_prism.comparison_summaries(Project("prism", tables=[t], analyses=[a]), t) == want
-
-
 def test_h26_compact_letters_ignore_an_unavailable_comparison():
     from refract.stats import engine
 

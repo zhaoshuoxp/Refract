@@ -343,6 +343,11 @@ def summary(vals: list[float], plot: str | None) -> tuple[float | None, float | 
         return med, None, None
     if plot == "mean_range":
         return mean, v[0], v[-1]
+    if plot in ("geomean", "geomean_ci"):  # of positive values, its CI from their logs
+        if v[0] <= 0:
+            return None, None, None
+        c, lo, hi = summary([math.log(x) for x in v], "mean" if plot == "geomean" else "mean_ci")
+        return tuple(None if x is None else math.exp(x) for x in (c, lo, hi))
     if plot in ("mean", "none") or n < 2:
         return (None if plot == "none" else mean), None, None
     sd = math.sqrt(sum((x - mean) ** 2 for x in v) / (n - 1))
@@ -568,12 +573,17 @@ def _grouped_series(g: Graph, rows, sets, vals, k: str, plot: str | None, offset
                         col, symbol=sym, symbol_size=4.73, spread_step=2.6, width=0.8 * pitch)
         g.series.append(s_)
     if k == "grp_stacked":
-        base = [0.0] * n
+        up, down = [0.0] * n, [0.0] * n  # negative values are stacked down from zero, apart from the positive ones
         for j, s_ in enumerate(g.series[-len(sets):]):
-            tops = [base[r] + (summary(vals[r][j], plot or "mean")[0] or 0.0) for r in range(n)]
-            s_.base, s_.ys = list(base), tops
+            means = [summary(vals[r][j], plot or "mean")[0] or 0.0 for r in range(n)]
+            s_.base = [down[r] if v < 0 else up[r] for r, v in enumerate(means)]
+            s_.ys = [b + v for b, v in zip(s_.base, means, strict=True)]
             s_.border_width = 0.0  # Prism's stacked bars have no border (E-types)
-            base = tops
+            for r, v in enumerate(means):
+                if v < 0:
+                    down[r] = s_.ys[r]
+                else:
+                    up[r] = s_.ys[r]
         g.legend_reverse = True  # Prism lists a stack's parts top down
         g.x_as_columns, g.x_columns_length = True, STACKED_LENGTH  # one bar per row (E-types)
         for s_ in g.series[-len(sets):]:

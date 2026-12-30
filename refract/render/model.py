@@ -142,6 +142,10 @@ class Graph:
     # {"paired", "a", "b" (values), "pairs" [(a, b)], "diffs", "lo", "mean", "hi",
     #  "mean_a", "mean_b", "right_title", "color", "symbol_size", "line_width"}
     estimation: dict | None = None
+    # a second Y axis on the right, drawn with its own numbers; the values of its data sets are already on
+    # the left axis's scale (refract.render.from_prism). left_axis False: only the right one is drawn
+    right_axis: Axis | None = None
+    left_axis: bool = True
     # text objects moved on the canvas: id ("title", "x.title", "y.title",
     # "legend.<i>", "sig.<j>") -> (dx, dy) points (refract.render.formatting "texts")
     offsets: dict[str, tuple[float, float]] = field(default_factory=dict)

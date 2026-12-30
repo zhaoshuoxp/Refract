@@ -7,6 +7,7 @@ import struct
 
 import pytest
 
+from refract.model.document import DataSet, DataTable
 from refract.render import from_prism
 from refract.render.color import to_srgb
 
@@ -163,6 +164,57 @@ def test_bracket_and_free_text_annotations():
     assert tx["text"] == "n.s" and tx["cx"] == pytest.approx((1100 - 600) * U)
     assert tx["top"] == pytest.approx((500 + from_prism.TEXT_PAD - 600) * U)
     assert from_prism.annotations(ch, rect, used={5}) == [br]  # a title is no free text
+
+
+def _comparison(text, hidden=False, line_id=7, text_id=5):
+    """A comparison's bracket (its own id, not its index) and label, as Prism stores them."""
+    import refract.formats.pcff.fields as F
+
+    flags = bytes(10) + bytes((2 if hidden else 0,)) + bytes(9)
+    legs = [struct.pack("<I2I", 0, x, y) for x, y in ((700, 740), (900, 740), (800, 686))]
+    return [_Chunk(0x8020, struct.pack("<H4h", 3, 700, 650, 900, 760) + bytes(8) + flags),
+            _Chunk(0x80D8, struct.pack("<2I", 2, line_id) + bytes(24)), *(_Chunk(0x00D9, x) for x in legs),
+            _Chunk(0x8020, struct.pack("<H4h", 2, 700, 560, 900, 700) + bytes(8) + flags),
+            _Chunk(0x802B, struct.pack("<H", text_id) + bytes(16)), _Chunk(F.TAG_TEXT, text)]
+
+
+@pytest.mark.parametrize(("stored", "drawn"), [(b"?", "*"), (b"??", "**"), (b"???", "***"), (b"????", "****"),
+                                               (b"***", "***"), (b"ns", "ns"), (b"0.0469", "0.0469"),
+                                               (b"P=?", "P=?")])
+def test_comparison_label_stars_stored_as_question_marks(stored, drawn):
+    out = from_prism.annotations(_comparison(stored), (600, 600, 1800, 1400), used=set())
+    assert [a["text"] for a in out if a["kind"] == "text"] == [drawn]
+
+
+def test_question_mark_in_a_free_text_stays():
+    rect = (600, 600, 1800, 1400)
+    free = _comparison(b"?", text_id=6)[5:]
+    assert [a["text"] for a in from_prism.annotations(free, rect, used=set())] == ["?"]
+    # only the text right after the bracket is its label; a hidden comparison draws nothing
+    out = from_prism.annotations(_comparison(b"??") + free, rect, used=set())
+    assert [a["text"] for a in out if a["kind"] == "text"] == ["**", "?"]
+    assert from_prism.annotations(_comparison(b"?", hidden=True), rect, used=set()) == []
+
+
+def test_title_above_brackets_uses_prisms_place():
+    from refract.render import build, qt
+
+    t = DataTable("T", "column", "y_single", [DataSet(k, [["1", "2", "3"]]) for k in "AB"], 3)
+
+    def top(title_y, label_y, comparison=True):
+        g = build.from_table(t, title="Title")
+        g.title_pos, g.title_snap = (None, title_y), from_prism.TITLE_SNAP
+        if label_y is not None:
+            g.annotations = [{"kind": "bracket", "points": [(10.0, 0.0), (10.0, label_y), (50.0, label_y), (50.0, 0.0)],
+                              "width": 1.0, "color": (0, 0, 0, 255), "arrow": False, "comparison": comparison}]
+        lay = qt.layout(g)
+        return lay.title_baseline - lay.plot[1]
+
+    default = top(-500.0, None)
+    assert top(-120.0, -90.0) < default - 50  # the brackets reach the title's place: Prism's
+    assert top(-120.0, 20.0) == pytest.approx(default)  # they do not: the default rule
+    assert top(-85.0, -90.0) == pytest.approx(default)  # a stale height, inside the brackets
+    assert top(-120.0, -90.0, comparison=False) == pytest.approx(default)  # a drawn bracket: Prism's title overlaps it
 
 
 def test_titles_placed_from_file_match_default_layout():

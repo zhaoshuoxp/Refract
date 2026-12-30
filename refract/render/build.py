@@ -315,11 +315,14 @@ def add_significance(g: Graph, pairs: list[tuple[float, float, str] | tuple[floa
     return g
 
 
-def column_bars(g: Graph, t: DataTable, error: str = "sd", st: Style = DEFAULT) -> Graph:
+def column_bars(g: Graph, t: DataTable, error: str = "sd", st: Style = DEFAULT, only: int | None = None) -> Graph:
     """Column table as bars (mean, SD error bars, the values as points) in
-    place of the default scatter; one bar per column."""
+    place of the default scatter; one bar per column (only: that one)."""
     out = []
     for j, s in enumerate(g.series):
+        if only is not None and j != only:
+            out.append(s)
+            continue
         vals = s.points[0] if s.points else []
         b = Series(s.title, "bar", [float(j)], [], width=COLUMN_BAR_WIDTH, fill=BAR_FILLS[j % len(BAR_FILLS)],
                    points=[vals], symbol_size=s.symbol_size, spread_step=s.spread_step)
@@ -340,10 +343,12 @@ def column_bars(g: Graph, t: DataTable, error: str = "sd", st: Style = DEFAULT) 
 COLUMN_BAR_WIDTH = 0.6  # of the column slot (PROVISIONAL: not measured yet)
 
 
-def mean_symbols(g: Graph, error: str = "sd") -> Graph:
+def mean_symbols(g: Graph, error: str = "sd", only: int | None = None) -> Graph:
     """Bars / column scatter -> the mean as a symbol with error bars (Prism
-    plot styles 7 and 8)."""
+    plot styles 7 and 8); only: that data set."""
     for j, s in enumerate(g.series):
+        if only is not None and j != only:
+            continue
         vals_list = s.points or []
         if s.kind == "scatter":  # column scatter: recompute mean and SD from the values
             vals = vals_list[0] if vals_list else []
