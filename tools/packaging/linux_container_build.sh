@@ -46,7 +46,17 @@ echo "== test suite ($PYSIDE)"
 rm -rf /tmp/venv-test
 "$UV" venv -q --python 3.12 /tmp/venv-test
 "$UV" pip install -q --python /tmp/venv-test/bin/python -e ".[dev]" "$PYSIDE"
-QT_QPA_PLATFORM=offscreen /tmp/venv-test/bin/python -m pytest -q -p no:cacheprovider
+export QT_QPA_PLATFORM=offscreen
+/tmp/venv-test/bin/python -m pytest -q -p no:cacheprovider || {
+  status=$?
+  if [ "$status" -ge 128 ]; then  # a crash: Python only names the line, so run again under gdb for Qt's own stack
+    echo "== crashed ($status): once more under gdb"
+    if command -v dnf >/dev/null; then dnf install -y -q gdb >/dev/null; else apt-get install -y -qq gdb >/dev/null; fi
+    gdb -batch -ex "handle SIGPIPE nostop noprint" -ex run -ex "bt 60" -ex "info sharedlibrary" \
+      --args /tmp/venv-test/bin/python -m pytest -q -x -p no:cacheprovider -p no:faulthandler 2>&1 | tail -250 || true
+  fi
+  exit "$status"
+}
 
 echo "== build venv"
 rm -rf .venv-build
