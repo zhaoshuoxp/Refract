@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -1013,7 +1013,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
     def _gallery_changed(self, _index: int) -> None:
         """A change or an undo while all sheets of a section are shown: show them as they are now."""
         if self._gallery is not None and self.doc is not None:
-            QTimer.singleShot(0, self._redraw_gallery)
+            look.later(self, self._redraw_gallery)
 
     def _redraw_gallery(self) -> None:
         if self._gallery is not None and self.doc is not None:
@@ -1316,9 +1316,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         v = self._graph_view()
         d = SD.DefineSchemeDialog(schemes.colors_of(v.graph) if v is not None else [], parent=self)
         if start:
-            from PySide6.QtCore import QTimer
-
-            QTimer.singleShot(0, d.start.showPopup)  # the list of schemes to start from, once shown
+            look.later(d, d.start.showPopup)  # the list of schemes to start from, once shown
         if import_file and not d._import_file():
             return None
         return self._save_scheme(d)
@@ -1556,13 +1554,13 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         finally:
             self._busy = False
             if self._pending_files:
-                QTimer.singleShot(0, self._open_pending)
+                look.later(self, self._open_pending)
 
     def _open_pending(self):
         if not self._busy and self._pending_files:
             self.open_request(self._pending_files.pop(0))
             if self._pending_files:
-                QTimer.singleShot(0, self._open_pending)
+                look.later(self, self._open_pending)
 
     def maybe_save(self) -> bool:
         """True when it is fine to drop the current document."""

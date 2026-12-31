@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -1387,7 +1387,7 @@ class GraphView(QWidget):
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         if self.zoom is None:
-            QTimer.singleShot(0, self.zoomChanged.emit)  # fitted: the scale follows the view's size
+            look.later(self, self.zoomChanged)  # fitted: the scale follows the view's size
 
     def zoom_to(self, k: float, anchor=None) -> None:
         """Zoom to scale k (pinch, Ctrl/Cmd + wheel), keeping the page point
@@ -1846,8 +1846,6 @@ class NativeGraphView(GraphView):
         super().showEvent(e)
         if not self.ng.style and not self._asked:  # the first look at a new graph sheet asks for its type
             self._asked = True
-            from PySide6.QtCore import QTimer
-
-            QTimer.singleShot(0, self.choose_type)
+            look.later(self, self.choose_type)
 
 

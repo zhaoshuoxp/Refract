@@ -6,7 +6,16 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import QLocale, QPointF, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QLocale,
+    QObject,
+    QPointF,
+    QSettings,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -100,6 +109,16 @@ def spin_box[Box: QAbstractSpinBox](box: Box) -> Box:
         # A named locale omits the native digit override (QTBUG-85409).
         box.setLocale(QLocale(locale.name()))
     return box
+
+
+def later(owner: QObject, call) -> None:
+    """Call `call` once the events at hand are done, unless `owner` is deleted first. (QTimer.singleShot calls
+    a deleted widget's method all the same with PySide 6.8.0, the Qt of the Linux arm64 packages, and crashes.)"""
+    t = QTimer(owner)  # deleted with its owner
+    t.setSingleShot(True)
+    t.timeout.connect(call)
+    t.timeout.connect(t.deleteLater)
+    t.start(0)
 
 
 def submenu(action):
