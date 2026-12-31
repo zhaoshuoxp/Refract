@@ -242,6 +242,73 @@ def check_parts(arc: ZipArchive) -> None:
             raise ValueError(f"the file is damaged: its part {n} is not readable")
 
 
+def _count_analysed(a: Analysis, tables: list[DataTable]) -> None:
+    """Prism counts the data sets of its table; where Refract counts those an analysis reads (the compared
+    ones and the results, stats.inputs.refs_by_table), an analysis of some data sets is turned to that count.
+    analysis_writer._fill_compared turns it back."""
+    from ..stats import inputs as INP
+
+    content = a.parameters.get("content")
+    t = next((t for t in tables if t.sheet_uid and t.sheet_uid in a.input_sheets), None)
+    if a.all_data or t is None or not isinstance(content, dict):
+        return
+    uids = [d.uid for d in t.datasets]
+    read = [u for u in a.input_datasets if u in uids]
+    if read == uids[:len(read)] or INP.refs_by_table(a.analysis_class, content, t, [uids.index(u) for u in read]):
+        return
+
+    def turn(o) -> None:
+        if isinstance(o, dict):
+            c = o.get("col")
+            if isinstance(c, dict) and c.get("uid") in read and isinstance(c.get("idx"), int):
+                c["idx"] = read.index(c["uid"])
+            elif isinstance(c, dict) and c.get("uid") in uids and isinstance(c.get("idx"), int):
+                c["idx"] = None  # not analysed any more: to be chosen again
+            for v in o.values():
+                turn(v)
+        elif isinstance(o, list):
+            for v in o:
+                turn(v)
+
+    design = compared_of(content)
+    if a.analysis_class in BY_ANALYSED:
+        # Prism names these by their place in the table, but compares those at the same place among the analysed
+        # ones: what it shows is what is read (E-compared-count)
+        sets = {d.uid: d for d in t.datasets}
+        for col in compared_columns(design):
+            if isinstance(col.get("idx"), int) and 0 <= col["idx"] < len(read):
+                d = sets[read[col["idx"]]]
+                col.update(uid=d.uid, title=d.title)
+    turn(design)
+    pairs = design.get("selectedPairIDList")
+    if isinstance(pairs, list):
+        alive = [p for p in pairs if not any(isinstance(q, dict) and (q.get("col") or {"idx": 0}).get("idx", 0) is None
+                                             for q in (p if isinstance(p, list) else []))]
+        design["selectedPairIDList"] = alive or pairs
+    turn(a.results.get("content"))
+
+
+# whose chosen data sets Prism 11.1 checks by the place in the table and computes by the place among the analysed ones;
+# past the last of these it crashes. So these are written counting the analysed ones: computed right, or left out
+# (analysis_writer.compared_otherwise says which)
+BY_ANALYSED = {"TWO_WAY_ANOVA", "THREE_WAY_ANOVA"}
+
+
+def compared_columns(design: dict) -> list[dict]:
+    """The data-set references of a pairwiseDesign: its control's, then its chosen pairs'."""
+    pairs = design.get("selectedPairIDList")
+    refs = [design.get("controlID"), *(q for p in (pairs if isinstance(pairs, list) else []) if isinstance(p, list) for q in p)]
+    return [r["col"] for r in refs if isinstance(r, dict) and isinstance(r.get("col"), dict)]
+
+
+def compared_of(content: dict) -> dict:
+    """The pairwiseDesign of an ANOVA's comparisons: its control and chosen pairs ({}: none)."""
+    o = content
+    for k in ("postTests", "pairwiseTests", "pairwiseDesign"):
+        o = o.get(k) if isinstance(o, dict) else None
+    return o if isinstance(o, dict) else {}
+
+
 def read_archive(arc: ZipArchive, include_results: bool = False) -> Project:
     doc: dict[str, Any] = json.loads(arc.read("document.json"))
     sheets = doc.get("sheets", {})
@@ -274,6 +341,7 @@ def read_archive(arc: ZipArchive, include_results: bool = False) -> Project:
                                    [x["uid"] for x in s.get("inputSheets", [])],
                                    [x["uid"] for x in s.get("inputDataSets", [])], u,
                                    bool(s.get("isAllDataAnalyzed"))))
+        _count_analysed(p.analyses[-1], p.tables)
     for kind, target in (("graphs", p.graphs), ("layouts", p.layouts)):
         for u in sheets.get(kind, []):
             sj = f"{kind}/{u}/sheet.json"

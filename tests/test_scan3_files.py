@@ -118,6 +118,99 @@ def test_chosen_pairs_of_some_data_sets_are_written_by_their_own_titles(tmp_path
     assert [q["col"]["uid"] for q in design(content)["selectedPairIDList"][0]] == [t.datasets[1].uid, t.datasets[3].uid]
 
 
+def places(content) -> list[list[int]]:
+    return [[q["col"]["idx"] for q in p] for p in design(content)["selectedPairIDList"]]
+
+
+def test_the_compared_data_sets_count_as_prism_counts_them(tmp_path):
+    """Prism 11.1 counts the table's data sets, but in a two-way ANOVA it computes those at the same place
+    among the analysed ones, and crashes past the last of them (E-compared-count)."""
+    from refract.ui.document import Document
+
+    pairs = {"test": "BONFERRONI_DUNN"}
+    for table, key, values, want, note in (
+            (column(), "one_way", {"compare": "SELECTED_VS_SELECTED", "pairs": [(0, 2), (1, 2)]}, [[1, 3], [2, 3]], ""),
+            (grouped(), "two_way", {"compare": "COMPARE_COLUMNS", "against": "SELECTED_VS_SELECTED", "pair_text": "C vs D"},
+             [[1, 2]], ""),
+            (grouped(), "two_way", {"compare": "COMPARE_COLUMNS", "against": "SELECTED_VS_SELECTED",
+                                    "pair_text": "B vs C, C vs D"}, [[0, 1], [1, 2]], "leaves out 1 of the chosen")):
+        doc, _, a = new(table, key, [1, 2, 3], **values, **pairs)
+        content, _ = stored(doc, a, tmp_path / "a.prism")
+        assert places(content) == want
+        assert [n for n in doc.last_report if "Prism" in n] == [n for n in doc.last_report if note and note in n]
+        assert bool(note) == any(note in n for n in doc.last_report if note)
+        again = Document.open(str(tmp_path / "a.prism"))
+        b = again.project.analyses[0]
+        assert compared(again, b) == compared(doc, a)
+        u = again.project.tables[0]
+        again.rename_dataset(u, u.datasets[2], "New")
+        content, _ = stored(again, b, tmp_path / "b.prism")
+        assert places(content) == want
+        assert {q["col"]["title"] for p in design(content)["selectedPairIDList"] for q in p} <= {"Beta", "New", "Delta"}
+
+
+def test_a_two_way_pair_renamed_by_prism_is_read_as_what_prism_computed(tmp_path):
+    """Prism 11.1 saves the pair at places 1 and 2 with the titles of the table's data sets there, and compares
+    the analysed ones at these places."""
+    from refract.ui.document import Document
+
+    doc, t, a = new(grouped(sets=[*SETS, "Epsilon"]), "two_way", [1, 2, 3, 4], compare="COMPARE_COLUMNS", against="SELECTED_VS_SELECTED",
+                    pair_text="C vs D", test="BONFERRONI_DUNN")
+    path = tmp_path / "a.prism"
+    doc.save(str(path))
+    arc = ZipArchive.open(str(path))
+
+    def prism(p):
+        for q, i in zip(design(p["content"])["selectedPairIDList"][0], (1, 2), strict=True):
+            q["col"].update(idx=i, title=SETS[i], uid=t.datasets[i].uid)
+
+    B.edit_json(arc, f"analyses/{a.uid}/parameters.json", prism)
+    write_atomic(str(path), arc.to_bytes())
+    again = Document.open(str(path))
+    t, a = again.project.tables[0], again.project.analyses[0]
+    assert compared(again, a) == [("Delta", "Gamma")]
+    again.add_dataset(t, 0, "New")
+    assert places(stored(again, a, tmp_path / "b.prism")[0]) == [[1, 2]]
+    again.delete_datasets(t, [t.datasets[2]])  # Beta: Gamma, Delta and Epsilon are left
+    content, _ = stored(again, a, tmp_path / "b.prism")
+    assert places(content) == [[0, 1]]
+    assert [q["col"]["title"] for q in design(content)["selectedPairIDList"][0]] == ["Gamma", "Delta"]
+    assert compared(again, a) == [("Delta", "Gamma")]
+
+
+@pytest.mark.parametrize("sets, control, note", [([2, 3, 4], 0, False), ([2, 3, 4], 1, True), ([2, 3, 4], 2, False), ([2, 3], 1, False)])
+def test_a_control_prism_replaces_is_reported(tmp_path, sets, control, note):
+    doc, _, _ = new(grouped(sets=[*SETS, "Epsilon"]), "two_way", sets, compare="COMPARE_COLUMNS", against="CONTROL_VS_ALL", control=control, test="DUNNET")
+    doc.save(str(tmp_path / "a.prism"))
+    assert any("not with the chosen control" in n for n in doc.last_report) == note
+
+
+@pytest.mark.parametrize("values, note", [
+    ({"against": "SELECTED_VS_SELECTED", "pair_text": "C1 vs D2", "test": "BONFERRONI_DUNN"}, "all pairs of means"),
+    ({"against": "CONTROL_VS_ALL", "control": 1, "control_row": 1, "test": "DUNNET"}, "the first mean"),
+    ({"against": "CONTROL_VS_ALL", "control": 0, "control_row": 0, "test": "DUNNET"}, ""), ({"against": "ALL_VS_ALL"}, "")])
+def test_three_way_comparisons_prism_files_do_not_hold_are_reported(tmp_path, values, note):
+    doc, _, _ = new(grouped(), "three_way", None, compare="COMPARE_CELLS", **values)
+    doc.save(str(tmp_path / "a.prism"))
+    said = [n for n in doc.last_report if "Prism compares" in n]
+    assert len(said) == bool(note) and all(note in n for n in said)
+
+
+def test_results_of_some_data_sets_put_brackets_at_these(tmp_path):
+    """Prism's stored results name the data sets by their places in the table; those analysed are found by uid."""
+    from refract.ui.document import Document
+
+    doc, t, a = new(column(), "one_way", [1, 2, 3], compare="ALL_VS_ALL", test="TUKEY")
+    path = tmp_path / "a.prism"
+    doc.save(str(path))
+    arc = ZipArchive.open(str(path))
+    res = {"content": {"tests": [{"id": {"col": {"uid": t.datasets[i].uid, "title": SETS[i], "idx": i}}} for i in (1, 3)]}}
+    B.put_json(arc, f"analyses/{a.uid}/results.json", res)
+    write_atomic(str(path), arc.to_bytes())
+    b = Document.open(str(path)).project.analyses[0]
+    assert [x["id"]["col"]["idx"] for x in b.results["content"]["tests"]] == [0, 2]
+
+
 def test_the_control_is_written_after_the_data_sets_moved_and_were_renamed(tmp_path):
     doc, t, a = new(column(), "one_way", None, compare="CONTROL_VS_ALL", control=1, test="DUNNET")
     stored(doc, a, tmp_path / "a.prism")

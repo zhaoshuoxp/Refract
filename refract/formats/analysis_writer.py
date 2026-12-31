@@ -14,6 +14,7 @@ import json
 
 from . import bundle as B
 from .bundle_builder import new_token, new_uid
+from .prism_reader import BY_ANALYSED, compared_columns, compared_of
 from .zipio import ZipArchive
 
 SCHEMA = {
@@ -94,23 +95,20 @@ VERSION = {
 MIN_VERSION = {"HIERARCHICAL_CLUSTERING": (10, 3, 0, 0), "K_MEANS_CLUSTERING": (10, 3, 0, 0)}
 
 
-def _fill_compared(content: dict, inputs: list[dict], row_titles: list[str]) -> None:
+def _fill_compared(content: dict, inputs: list[dict], uids: list[str], row_titles: list[str]) -> None:
     """Point the control and the chosen pairs of postTests at the input data sets with their idx
     (uid and title must name a real data set, or Prism resets the post tests), and give a row
-    named there its title. The indices count among the analysed data sets, not the table's."""
-    try:
-        design = content["postTests"]["pairwiseTests"]["pairwiseDesign"]
-    except (KeyError, TypeError):
-        return
-    if not isinstance(design, dict):
-        return
+    named there its title. The indices count among the analysed data sets; those written count the
+    table's (uids; []: the analysed ones too, for BY_ANALYSED), as Prism does: it drops a pair counted otherwise."""
+    design = compared_of(content)
     pairs = [q for p in design.get("selectedPairIDList") or [] if isinstance(p, list) for q in p]
     for ref in [design.get("controlID"), *pairs]:
         col, row = (ref.get("col"), ref.get("row")) if isinstance(ref, dict) else (None, None)
         if isinstance(col, dict):
             i = col.get("idx", 0)
             if isinstance(i, int) and 0 <= i < len(inputs):  # None: a deleted control, left unresolved
-                col.update(idx=i, title=inputs[i]["title"], uid=inputs[i]["uid"])
+                u = inputs[i]["uid"]
+                col.update(idx=uids.index(u) if u in uids else i, title=inputs[i]["title"], uid=u)
         if isinstance(row, dict) and isinstance(row.get("idx"), int) and 0 <= row["idx"] < len(row_titles):
             if row_titles[row["idx"]]:
                 row["title"] = row_titles[row["idx"]]
@@ -308,7 +306,7 @@ def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet
             return _set_title(arc, u)
 
         inputs = _inputs(arc, list(t["dataSets"]), sets)
-        _fill_compared(content, inputs, _row_titles(arc, t))
+        _fill_compared(content, inputs, [] if analysis_class in BY_ANALYSED else list(t["dataSets"]), _row_titles(arc, t))
         _fill_x_control(content, t, set_title)
         _fill_col_refs(content, list(t["dataSets"]), set_title)
         sheets_in = [{"uid": data_sheet_uid, "title": sheet.get("title", "")}]
@@ -353,7 +351,8 @@ def set_parameters(arc: ZipArchive, uid: str, content: dict) -> None:
     if src and arc.has(src):
         table = B.get_json(arc, src).get("table") or {}
         if inputs:
-            _fill_compared(content, inputs, _row_titles(arc, table))
+            count = [] if sheet.get("analysisClass") in BY_ANALYSED else list(table.get("dataSets") or [])
+            _fill_compared(content, inputs, count, _row_titles(arc, table))
         _fill_x_control(content, table, lambda u: _set_title(arc, u))
         _fill_col_refs(content, list(table.get("dataSets") or []), lambda u: _set_title(arc, u))
     B.edit_json(arc, f"{base}/parameters.json", lambda p: p.__setitem__("content", content))
@@ -362,7 +361,8 @@ def set_parameters(arc: ZipArchive, uid: str, content: dict) -> None:
 
 
 def refresh_titles(arc: ZipArchive, uid: str) -> bool:
-    """Name the data sets and rows in an analysis's stored parameters by their present titles; whether any changed."""
+    """Name the data sets and rows in an analysis's stored parameters by their present titles, and the
+    compared data sets by their present places in the table; whether any changed."""
     name = f"analyses/{uid}/parameters.json"
     if not arc.has(name):
         return False
@@ -394,6 +394,17 @@ def refresh_titles(arc: ZipArchive, uid: str) -> bool:
 
     content = params.get("content")
     if isinstance(content, dict):
+        by_analysed = sheet.get("analysisClass") in BY_ANALYSED
+        count = [i["uid"] for i in sheet.get("inputDataSets") or [] if isinstance(i, dict) and "uid" in i] \
+            if by_analysed else table.get("dataSets", [])
+        for col in compared_columns(compared_of(content)):
+            i = col.get("idx")
+            if by_analysed and isinstance(i, int) and 0 <= i < len(count):  # the place says which (prism_reader)
+                if col.get("uid") not in (None, count[i]):
+                    col.update(uid=count[i], title=titles.get(count[i], ""))
+                    changed = True
+            elif isinstance(i, int) and col.get("uid") in count and i != count.index(col["uid"]):
+                col["idx"], changed = count.index(col["uid"]), True
         walk({k: v for k, v in content.items() if k != "postTests"}, [])
         if content.get("postTests"):
             walk(content["postTests"], _row_titles(arc, table) if '"row"' in json.dumps(content["postTests"]) else [])
@@ -401,6 +412,48 @@ def refresh_titles(arc: ZipArchive, uid: str) -> bool:
         B.put_json(arc, name, params)
         arc.put(f"analyses/{uid}/parameters.dt", new_token().encode())
     return changed
+
+
+def compared_otherwise(arc: ZipArchive, uid: str) -> str:
+    """How the comparisons Prism 11.1 makes in a two- or three-way ANOVA differ from the chosen ones, which a
+    .prism file cannot express ("": they do not; E-compared-count)."""
+    names = [f"analyses/{uid}/{n}.json" for n in ("sheet", "parameters")]
+    if not all(map(arc.has, names)):
+        return ""
+    sheet, content = B.get_json(arc, names[0]), B.get_json(arc, names[1]).get("content")
+    kind = sheet.get("analysisClass")
+    tests = (content.get("postTests") if isinstance(content, dict) else None) or {}
+    pw, design = tests.get("pairwiseTests") or {}, compared_of(content if isinstance(content, dict) else {})
+    if kind not in BY_ANALYSED or tests.get("type") != "PAIRWISE_TESTS":
+        return ""
+    means, how = str(pw.get("meansDesignType")), str(design.get("type"))
+    control = design.get("controlID") or {}
+    if kind == "THREE_WAY_ANOVA":
+        if how.startswith("SELECTED"):
+            return "Prism compares all pairs of means, not the chosen ones (its files do not hold these for a three-way ANOVA)"
+        if "CONTROL" in how and means == "COMPARE_CELLS" and any((control.get(k) or {}).get("idx") for k in ("col", "row")):
+            return "Prism compares with the first mean, not with the chosen control (its files do not hold it for a three-way ANOVA)"
+        return ""
+    src = next((f"data/sheets/{i['uid']}/sheet.json" for i in sheet.get("inputSheets") or []
+                if isinstance(i, dict) and i.get("uid")), "")
+    if means == "COMPARE_ROWS" or not arc.has(src):
+        return ""
+    uids = (B.get_json(arc, src).get("table") or {}).get("dataSets") or []
+    read = [i.get("uid") for i in sheet.get("inputDataSets") or [] if isinstance(i, dict)]
+
+    def lost(ref) -> bool:
+        i = (ref.get("col") or {}).get("idx") if isinstance(ref, dict) else None
+        return isinstance(i, int) and i < len(uids) and uids[i] not in read
+
+    if means == "COMPARE_COLUMNS" and len(read) < 3:  # their difference is the ANOVA's own: not compared
+        return ""
+    why = "when only some of the table's data sets are analysed"
+    if how.startswith("SELECTED"):
+        n = sum(any(map(lost, p)) for p in design.get("selectedPairIDList") or [] if isinstance(p, list))
+        return f"Prism leaves out {n} of the chosen comparisons {why}" if n else ""
+    if "CONTROL" in how and lost(control) and control["col"]["idx"]:
+        return f"Prism compares with the first data set, not with the chosen control, {why}"
+    return ""
 
 
 def remove_analysis(arc: ZipArchive, uid: str) -> None:

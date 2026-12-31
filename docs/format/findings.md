@@ -786,7 +786,7 @@ Ground truth: Prism's PDFs of the 292 renderable corpus graphs (text positions, 
 
 ## Analyses created and edited outside Prism (phase 4 batch 3)
 - **New analyses (verified, experiment E-ui-analyses):** `analysis_writer.add_analysis` with a full parameter set and an empty `results.json` is enough. In a copy of a sample project, 22 analyses were added the way the Analyze dialog adds them (11 classes: descriptive statistics, four two-sample designs, five one-way designs and post tests, two one-sample tests, normality, three two-way designs, multiple t tests, linear regression, Spearman correlation, survival, Fisher and chi-square). Prism 11.1 opened the file, computed all 22 (status VALID) and re-saved them with their parameters unchanged. Its values equal Refract's in 21 analyses. The other one differs only in the Dunnett CI limits (relative difference 7e-5), the known critical-value difference of phase 2.
-- **Post-test control:** `controlID.col.idx` is the index among the analysed data sets. `add_analysis` resolves it against those inputs, and `_fill_col_refs` now leaves a reference that is already resolved alone. Before, with a subset of data sets, it was overwritten by the table's data set at that index.
+- **Post-test control:** `controlID.col.idx` counts the analysed data sets in Refract (in the file, the table's: see E-compared-count). `add_analysis` resolves it against those inputs, and `_fill_col_refs` now leaves a reference that is already resolved alone. Before, with a subset of data sets, it was overwritten by the table's data set at that index.
 - **Changed parameters (verified):** replacing `parameters.json` `content` (new `parameters.dt` token) and emptying `results.json` makes Prism compute the analysis with the new parameters (ordinary ANOVA changed to Kruskal-Wallis with Dunn; Prism's 75 values equal Refract's).
 - **Removing an analysis we added** (no result sheets yet): delete its `analyses/<uid>/` entries, its uid in `document.json` `sheets.analyses` and its `sheetAttributesMap` entry.
 - **Inputs from tables** (`refract.stats.inputs`; the stored results of the local corpus as the reference, `tools/recompute_corpus.py`):
@@ -2256,6 +2256,13 @@ from the statistics alone.
 - **Two-way ANOVA:** SELECTED_VS_SELECTED applies to COMPARE_COLUMNS, COMPARE_ROWS and COMPARE_CELLS; within rows or columns
   Prism resets it to ALL_VS_ALL. COMPARE_CELLS is reset to NO_TESTS for data matched by one factor. Prism then stores
   NO_TESTS and keeps the warning POSTTEST_DISABLED.
+- **Compared data sets when only some are analysed** (E-compared-count): `col.idx` of the control, of the chosen pairs and
+  of the stored results is the place in the table. A two-way ANOVA is inconsistent in Prism 11.1: a chosen data set is
+  checked by its place in the table (not analysed there: the pair is dropped, a control becomes the first one) but computed
+  as the one at that place among the analysed data sets, and a place past the last of these crashes Prism. Prism also
+  rewrites uid and title by the place in the table, so idx says what it compared. Rows are not affected.
+- **Three-way ANOVA:** Prism does not keep SELECTED_VS_SELECTED (it becomes ALL_VS_ALL), nor the column of a control cell
+  (it compares with the first mean). COMPARE_ROWS with a control works.
 - **Tests of the residuals:** normality for ordinary one-way and two-way designs; heteroscedasticity (Spearman, |residual|
   with the predicted value, one tail) for ordinary two-way designs. `goodnessOfFit` exists for mixed models only (AIC, AICc
   and BIC in one-way ANOVA alone). `effectSizes` adds nothing under a script.

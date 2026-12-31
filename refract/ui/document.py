@@ -352,6 +352,8 @@ class Document(QObject):
         self._record_prism_bases(arc)
         touched += self._write_native_graphs(arc)
         touched += self._write_marks(arc)
+        notes = [(a.title, AW.compared_otherwise(arc, a.uid)) for a in self.project.analyses if a.uid]
+        self.last_report += [f"{title}: {note}" for title, note in notes if note]
         touched += self._write_held_formats(arc)
         for u in stale - self._stale:
             self._current_in[u] = (self.archive, drawn)
