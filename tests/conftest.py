@@ -33,10 +33,19 @@ def pytest_unconfigure(config):
     now and then with 6.12. The app itself closes its windows and quits cleanly
     (checked in CI). Exit with the tests' status before that teardown, and before
     pytest's own (since 9 it collects garbage there, which takes the same windows
-    apart)."""
+    apart). On Windows os._exit still lets every library clean up, and Qt's can crash
+    there over the same windows: the process is ended without that."""
     import sys
 
     if "PySide6" in sys.modules:
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(getattr(config, "_refract_status", 0))
+        status = getattr(config, "_refract_status", 0)
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            kernel.TerminateProcess(kernel.GetCurrentProcess(), status)
+        os._exit(status)
