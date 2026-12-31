@@ -44,7 +44,7 @@ Refract covers the everyday work of a Prism project: entering data, the common a
 | Platforms | macOS, Windows | macOS (Apple silicon and Intel), Windows (x64), Linux (x64 and arm64) |
 | Data table kinds | 8 | The same 8 |
 | Graph types | Many, with more variants per type | 100, 72 of them saved as Prism's own graph type |
-| Analyses | The full menu, including simulations | 49 in the dialog (no Simulate data or Generate curve) |
+| Analyses | The full menu, including simulations | 49 in the dialog, with most of their options. Not there: Simulate data, Generate curve, weighted and user-typed equations in nonlinear regression, chi-square with Yates' correction or for trend, multiple comparisons after three-way and nested ANOVA |
 | Graph editing | Full | Select, move, resize and format any element; colour schemes; drawn objects |
 | Layouts | Yes | Yes (Letter or A4 pages) |
 | Opens `.prism` / `.pzfx` | Yes / Yes | Yes / Yes |

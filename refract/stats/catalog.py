@@ -17,22 +17,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import equations as EQ
+from . import options as OPT
 from . import transforms as TR
+from .options import Field
 
 with open(os.path.join(os.path.dirname(__file__), "defaults.json"), encoding="utf-8") as _f:
     DEFAULTS: dict[str, dict] = json.load(_f)
-
-
-@dataclass
-class Field:
-    key: str
-    label: str
-    # choice | float | bool | control (a data set of the analysis) | tests (post-test method) |
-    # pairs (pairs of the analysis's data sets, by their index among them) | text |
-    # variable (a data set of the table, by its index: a Multiple-variables table's variable)
-    kind: str
-    options: list[tuple[str, str]] = field(default_factory=list)
-    default: Any = None
 
 
 @dataclass
@@ -85,6 +75,7 @@ TWO_WAY_COMPARE = [
     ("COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SEPARATE_FAMILIES", "Within each row, compare the columns"),
     ("COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SINGLE_FAMILY", "Within each row, compare the columns (one family)"),
     ("COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS_SEPARATE_FAMILIES", "Within each column, compare the rows"),
+    ("COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS_SINGLE_FAMILY", "Within each column, compare the rows (one family)"),
     ("COMPARE_CELLS", "Every cell mean with every other"),
 ]
 TEST_NAMES = {
@@ -94,7 +85,7 @@ TEST_NAMES = {
 }
 
 
-def post_tests(analysis_class: str, design: str, compare: str) -> list[str]:
+def post_tests(analysis_class: str, design: str, compare: str, against: str = "ALL_VS_ALL") -> list[str]:
     """The multiple-comparison methods the engine offers for that design."""
     if analysis_class == "ONE_WAY_ANOVA":
         if compare == "NONE":
@@ -107,9 +98,10 @@ def post_tests(analysis_class: str, design: str, compare: str) -> list[str]:
             return ["DUNNET", "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
         if compare == "SELECTED_VS_SELECTED":
             return ["BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
-        return ["TUKEY", "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
+        return ["TUKEY", "NEWMAN_KEULS", "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
     if analysis_class == "TWO_WAY_ANOVA":
-        return [] if compare == "NO_TESTS" else ["TUKEY", "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
+        first = ["DUNNET"] if against == "CONTROL_VS_ALL" else ["TUKEY", "NEWMAN_KEULS"]
+        return [] if compare == "NO_TESTS" else [*first, "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
     return []
 
 
@@ -214,10 +206,12 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                    ("MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS", "Unpaired t tests, equal SD"),
                    ("MULTIPLE_UNPAIRED_TWO_SAMPLE_UNEQUAL_SD_TESTS", "Unpaired t tests, Welch"),
                    ("MULTIPLE_PAIRED_TWO_SAMPLE_TESTS", "Paired t tests"),
+                   ("MULTIPLE_RATIO_PAIRED_TWO_SAMPLE_TESTS", "Ratio paired t tests"),
                    ("MULTIPLE_MANN_WHITNEY_TESTS", "Mann-Whitney tests"),
-                   ("MULTIPLE_WILCOXON_TESTS", "Wilcoxon tests")], "MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS"),
+                   ("MULTIPLE_WILCOXON_TESTS", "Wilcoxon tests"),
+                   ("MULTIPLE_KOLMOGOROV_SMIRNOV_TESTS", "Kolmogorov-Smirnov tests")], "MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS"),
                 Field("correction", "Multiple comparisons", "choice", [
-                    ("FDR", "False discovery rate (two-stage step-up)"), ("STATISTICAL", "Holm-Šídák"),
+                    ("FDR", "False discovery rate"), ("STATISTICAL", "Correct the P values (family-wise)"),
                     ("NO_CORRECTION", "No correction")], "FDR")], short="Multiple t tests"),
     ]),
     ("XY analyses", [
@@ -300,7 +294,10 @@ CATALOG: list[tuple[str, list[Choice]]] = [
         Choice("pca", "Principal component analysis (the chosen numeric variables)", "PCA", {"multivariable"}, 2,
                None, [Field("method", "Components to keep", "choice", [
                    ("KAISER_RULE", "Eigenvalue > 1 (Kaiser)"), ("PARALLEL_ANALYSIS", "Parallel analysis"),
-                   ("SPECIFIC_NUMBER", "A number of them")], "KAISER_RULE"),
+                   ("EIGENVALUE_ABOVE_THRESHOLD", "Eigenvalue above a threshold"),
+                   ("SPECIFIC_NUMBER", "A number of them"),
+                   ("TOTAL_EXPLAINED_VARIANCE", "Enough to explain a share of the variance"),
+                   ("ALL_COMPONENTS", "All of them")], "KAISER_RULE"),
                    Field("components", "Number of components", "float", default=2.0)], short="PCA"),
         Choice("mv_desc", "Descriptive statistics (each numeric variable)", "DESCRIPTIVE_STATISTICS", {"multivariable"},
                fields=[Field("level", "Confidence level (%)", "float", default=95.0),
@@ -328,11 +325,14 @@ CATALOG: list[tuple[str, list[Choice]]] = [
         Choice("hclust", "Hierarchical clustering (the chosen numeric variables; a text variable names the rows)",
                "HIERARCHICAL_CLUSTERING", {"multivariable"}, 2, None, [
                    Field("linkage", "Linkage", "choice", [("GROUP_AVERAGE", "Average (UPGMA)"),
-                                                          ("COMPLETE", "Complete (furthest neighbour)")],
+                                                          ("COMPLETE", "Complete (furthest neighbour)"),
+                                                          ("SINGLE", "Single (nearest neighbour)"),
+                                                          ("WARD", "Ward"), ("WEIGHTED_AVERAGE", "Weighted average"),
+                                                          ("CENTROID", "Centroid"), ("MEDIAN", "Median")],
                          "GROUP_AVERAGE"),
                    Field("transform", "Transform first", "choice", [
-                       ("STANDARDIZE", "Standardize each variable"), ("NONE", "None"),
-                       ("ROW_CENTER", "Center each row")], "STANDARDIZE"),
+                       ("STANDARDIZE", "Standardize each variable"), ("CENTER", "Center each variable"),
+                       ("NONE", "None"), ("ROW_CENTER", "Center each row")], "STANDARDIZE"),
                    Field("clusters", "Number of clusters (0: none)", "float", default=3.0),
                    Field("columns", "Cluster the variables too", "bool", default=False)],
                short="Hierarchical clustering"),
@@ -415,6 +415,10 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                 ALPHA], short="Contingency"),
     ]),
 ]
+for _, _choices in CATALOG:  # the options that are one stored parameter each, and the output settings
+    for _c in _choices:
+        _have = {f.key for f in _c.fields}
+        _c.fields = _c.fields + [f for f in OPT.fields(_c.key, DEFAULTS.get(_c.analysis_class) or {}) if f.key not in _have]
 
 
 def choices_for(kind: str) -> list[Choice]:
@@ -559,6 +563,27 @@ def _expected_values(text, count: int, strict: bool = True) -> list[float] | Non
 
 def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | None = None,
           strict: bool = True) -> dict[str, Any]:
+    """Parameter content for a new analysis with these option values: `_build`, then the options that
+    refract.stats.options stores."""
+    c = _build(choice, values, table, sets, strict)
+    if choice.key not in MV_OF:  # (those build the same analysis of a table, options included)
+        v = {**initial(choice), **values}
+        OPT.write(choice.key, choice.fields, c, v, lambda i: _levels(table, i))
+    return c
+
+
+def _levels(table, i: int) -> list[str]:
+    """The levels of a Multiple-variables table's variable, in order of appearance."""
+    from .inputs import gather
+
+    if table is None:
+        return []
+    col = gather("MULTI_FACTOR_ANOVA", table).columns[int(i)]
+    return list(dict.fromkeys(str(x) for x in col if x not in (None, "")))
+
+
+def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | None = None,
+           strict: bool = True) -> dict[str, Any]:
     """Parameter content for a new analysis with these option values;
     table and sets (data-set indices; None: all): the data analysed, which
     the analyses naming data sets or variables need. strict=False: values
@@ -613,20 +638,14 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         pt = c.setdefault("postTests", {})
         pw = pt.setdefault("pairwiseTests", {})
         pw["meansDesignType"] = v["compare"]
-        tests = post_tests("TWO_WAY_ANOVA", v["design"], v["compare"])
+        tests = post_tests("TWO_WAY_ANOVA", v["design"], v["compare"], v["against"])
         pt["type"] = "PAIRWISE_TESTS" if tests else "NO_TESTS"
         if tests:
             pw.setdefault("pairwiseDesign", {})["type"] = "ALL_VS_ALL"
             _mc(pw.setdefault("multipleComparisons", {}), v["test"] if v["test"] in tests else tests[0], alpha)
     elif k == "multiple_t":
         c["test"] = v["design"]
-        mc = c.setdefault("multipleComparisons", {})
-        mc["type"] = v["correction"]
-        if v["correction"] == "FDR":
-            mc.setdefault("fdr", {})["test"] = "BENJAMINI_KRIEGER_YEKUTIELI"
-            mc["fdr"].setdefault("options", {})["discoveryLevel"] = 1.0  # Q, stored in percent (Prism's default 1 %)
-        elif v["correction"] == "STATISTICAL":
-            mc.setdefault("statistical", {})["test"] = "HOLM_SIDAK"
+        c.setdefault("multipleComparisons", {})["type"] = v["correction"]
     elif k in ("correlation", "corr_matrix", "mv_corr"):
         c["experimentalDesign"] = v["design"]
         opt = c.setdefault("options", {})
@@ -837,7 +856,7 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         calc = c.setdefault("calc", {})
         if k == "hclust":
             calc["linkage"] = v["linkage"]
-            calc["columnTransform"] = "NONE" if v["transform"] != "STANDARDIZE" else "STANDARDIZE"
+            calc["columnTransform"] = v["transform"] if v["transform"] in ("STANDARDIZE", "CENTER") else "NONE"
             calc["rowTransform"] = "CENTER" if v["transform"] == "ROW_CENTER" else "NONE"
             n = int(v["clusters"] or 0)
             dc = c.setdefault("defineClusters", {})
@@ -886,7 +905,7 @@ def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
 
         def idx(ref, d):
             return ((ref or {}).get("col") or {}).get("idx", d)
-        v.update(options_of(by_key(MV_OF[k]), content))
+        v.update({key: x for key, x in options_of(by_key(MV_OF[k]), content).items() if key in v})
         v.update(y=idx((vd.get("responseList") or [None])[0], v["y"]),
                  factor=idx((vd.get("factorList") or [None])[0], v["factor"]))
         if "x" in v:
@@ -1004,6 +1023,7 @@ def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
     if k == "nway":
         v["y"] = (((m.get("response") or {}).get("variable") or {}).get("id") or {}).get("col", {}).get("idx", v["y"])
     v.update(_options_more(k, content, v))
+    v.update(OPT.read(k, choice.fields, content))
     return v
 
 
@@ -1027,9 +1047,8 @@ def _options_more(k: str, content: dict, v: dict) -> dict[str, Any]:
             out.update(method=st.get("test", v["method"]),
                        alpha=_num((st.get("options") or {}).get("significanceLevel"), v["alpha"]))
     elif k in ("nonlinear", "interpolate", "mv_nonlinear"):
-        definition = "".join(str(((g("model", {}) or {}).get("equation") or {}).get("definition", "")).split())
-        out["equation"] = next((key for key, e in EQ.EQUATIONS.items() if "".join(e["definition"].split()) == definition),
-                               v["equation"])
+        eq = (g("model", {}) or {}).get("equation") or {}
+        out["equation"] = EQ.known(eq) or (eq if eq.get("definition") else v["equation"])  # a file's own: as it is
         if k != "interpolate":
             out["level"] = _num((g("confidence", {}) or {}).get("confidenceLevel"), v["level"])
     elif k == "transform":

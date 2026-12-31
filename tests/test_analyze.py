@@ -135,7 +135,7 @@ def test_analyze_dialog_checks_the_data_sets():
     assert d.tree.topLevelItem(0).child(0).flags() & Qt.ItemIsEnabled
 
     p = ParametersDialog(catalog.by_key("one_way"), t, [0, 1, 2])
-    assert p.widgets["test"].count() == 5 and not p.widgets["control"].isEnabled()
+    assert p.widgets["test"].count() == 6 and not p.widgets["control"].isEnabled()
     p.set_value("design", "KRUSKAL_WALLIS_TEST")
     assert [p.widgets["test"].itemData(k) for k in range(p.widgets["test"].count())] == ["DUNN"]
     p.set_value("design", "ORDINARY_ANOVA")

@@ -402,7 +402,12 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
                       "parameters": parameters,
                       "goodnessOfFit": {"df": float(df), "lfv": ss, "r2": "undefined" if fixed else 1 - ss / sst, "syx": syx}}}
         if calc.get("departureFromLinearityTest"):
-            value["runsTest"] = runs_test(xa, res)
+            if avg or len(subs) == 1:
+                value["runsTest"] = runs_test(xa, res)
+            else:  # each replicate a point: Prism tests the scatter of the replicates instead (E-options-prism)
+                from .interpolation import replicates_test
+
+                value["replicatesTest"] = replicates_test(xa, ya, ya - res, 1 if fixed else 2)
         value["dataSummary"] = {"xValues": float(n + skipped), "yReplicates": 1.0 if avg else float(len(subs)),
                                 "pointsAnalyzed": float(n), "pointsSkipped": float(skipped)}
         models[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}}, "value": value}

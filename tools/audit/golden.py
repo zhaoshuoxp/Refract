@@ -5,7 +5,7 @@ warnings of every catalog entry on a fixed synthetic set.
     python -m tools.audit.golden --write    # regenerate tests/audit/golden.json (review the diff)
 
 The set: each entry's matrix case (tests/audit/support.MATRIX) with its default options, plus one
-variant per option of each choice field of its dialog (the other fields at their defaults). A
+variant per option of each choice field of its dialog but the Output tab's (the other fields at their defaults). A
 variant that Refract refuses is recorded with its refusal message.
 
 Comparison (also tests/audit/test_layer7_regression.py) reports added and removed fields, status,
@@ -46,7 +46,7 @@ def variants(key: str) -> list[tuple[str, dict]]:
     _, _, _, opts = case(key)
     out = [("default", dict(opts))]
     for f in catalog.by_key(key).fields:
-        if f.kind != "choice":
+        if f.kind != "choice" or f.tab == "Output":  # Output: how the numbers are written, not the numbers
             continue
         for value, _label in f.options:
             if value == f.default or f.key in opts:

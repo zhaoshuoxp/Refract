@@ -607,6 +607,23 @@ def _outcome_rows(content: dict) -> list[Row]:
             Row("Reference (outcome 0)", [str(ds.get("outcome0Label", ""))])]
 
 
+ONE_TAILED = {"unpairedTTestModel", "welchTTestModel", "pairedTTestModel", "ratioPairedTTestModel", "mannWhitneyTestModel",
+              "wilcoxonTestModel"}  # the two-sample tests that have a direction (Kolmogorov-Smirnov has none)
+
+
+def _tails(content: dict, params: dict | None) -> str:
+    """Whether the P value is one- or two-tailed, as computed ("": a result without that choice). A
+    contingency table larger than 2 x 2 is two-tailed whatever was asked for."""
+    tail = (((params or {}).get("options") or {}) if isinstance(params, dict) else {}).get("pValueTailType")
+    if tail is None or not (ONE_TAILED | {"fisherExactTest", "chiSquareTest"}) & set(content):
+        return ""
+    one = tail == "P_VALUE_ONE_TAILED"
+    if one and {"fisherExactTest", "chiSquareTest"} & set(content):
+        size = content.get("dataSummary") or {}
+        one = size.get("rowCount") == 2 and size.get("colCount") == 2
+    return "One-tailed" if one else "Two-tailed"
+
+
 def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]] | None = None) -> list[Page]:
     """Pages for a results `content`. meta: rows put first on the summary
     (what was analysed)."""
@@ -683,6 +700,11 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
                 into.rows += _rows({k: v}, s, level)
 
     visit(content, 0, summary)
+    tails = _tails(content, params)
+    if tails:
+        at = next((i + 1 for i, r in enumerate(summary.rows) if r.label.startswith("Significant (alpha")), len(meta or []))
+        level = summary.rows[at - 1].level if at else 0
+        summary.rows.insert(at, Row("One- or two-tailed P value?", [tails], level))
     if summary.rows:
         pages.append(Page("Summary", [summary]))
     pages += extra

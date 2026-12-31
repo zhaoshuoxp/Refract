@@ -2069,6 +2069,28 @@ tables computed by the trial Prism; every value matched.
   interval of the reciprocals, inverted) and quadraticMean (CI: the square root of the t interval
   of the squares, lower end at least 0).
 
+## Options of the analyses (E-options-prism)
+
+Method: files with 56 analyses written by Refract with options other than the defaults, computed by Prism 11.1
+and compared number by number. Tests: tests/test_options.py.
+
+- **The same as Prism:** one-tailed P values, direction of differences, Pratt's method, percentile levels, bin
+  centers, assumed sphericity, Newman-Keuls, comparisons with a control row or column, the corrections of
+  multiple t tests, the options of 2 x 2 tables, replicates, outliers (ROUT), interval methods, shared and
+  constant parameters, all three model comparisons, baselines and peaks, logistic and Cox options.
+- **Close:** Dunnett's intervals differ from the fourth decimal, the RSDR of a robust fit from the sixth digit
+  (both computed by iteration).
+- **Linear regression with replicates as points:** the departure test is the replicates test, not the runs test.
+- **A line forced through a point:** Prism's intervals of X (the X intercept, X at a given Y) do not agree with
+  its own interval of the slope: for a line through (0, 0) it gives the X intercept -46.9 to a positive number.
+  Refract gives the interval that follows from the slope.
+- **"Less than" and "greater than" constraints:** where the best fit lies on the limit, Prism can stop at a
+  worse one (adjusted R squared 0.983 against 0.990 in one sample).
+- **False discovery rate:** a one-way or two-way ANOVA stores Q as a fraction (0.05), multiple t tests in percent.
+  Prism sets the significance levels in the file to Q as well.
+- **Not checked in Prism:** options of multifactor ANOVA, clustering, survival curves and t tests of Multiple
+  variables tables, which it does not compute under script automation.
+
 ## Sheet marks (highlight, freeze, floating notes)
 
 Surveyed over the local corpus (4,327 files; nothing here was tried in Prism itself yet).

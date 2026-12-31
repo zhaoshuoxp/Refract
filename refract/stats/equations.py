@@ -45,10 +45,16 @@ LABELS = [(k, e["name"]) for k, e in EQUATIONS.items()]
 STANDARD_CURVES = [(k, EQUATIONS[k]["name"]) for k in ("line", "quadratic", "log_4p", "log_3p")]
 
 
-def model(key: str, sets: list[int]) -> dict:
-    """The model block of a fit's parameters: the equation, its default
-    constraints and automatic initial values for each data set."""
-    eq = copy.deepcopy(EQUATIONS[key])
-    return {"equation": eq, "constraints": copy.deepcopy(eq["defaultConstraints"]),
+def known(equation: dict) -> str | None:
+    """The key of an equation that is one of ours (the same definition)."""
+    definition = "".join(str((equation or {}).get("definition", "")).split())
+    return next((k for k, e in EQUATIONS.items() if "".join(e["definition"].split()) == definition), None)
+
+
+def model(key: str | dict, sets: list[int]) -> dict:
+    """The model block of a fit's parameters: the equation (one of ours, or a file's own as it
+    stands), its default constraints and automatic initial values for each data set."""
+    eq = copy.deepcopy(EQUATIONS[key] if isinstance(key, str) else key)
+    return {"equation": eq, "constraints": copy.deepcopy(eq.get("defaultConstraints") or {}),
             "initialValues": {p: [{"dataSet": {"col": {"idx": int(i)}}, "isAuto": True, "value": 0.0} for i in sets]
-                              for p in eq["parameters"]}}
+                              for p in eq.get("parameters") or []}}
