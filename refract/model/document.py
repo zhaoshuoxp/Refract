@@ -173,6 +173,11 @@ class DataTable:
             n += len(self.x.subcolumns)
         return n
 
+    def series_text(self) -> list[str] | None:
+        """The X of each row as text when X is a series (a start and a step, no cells); None: it is not."""
+        g = self.x.generated if self.x is not None else None
+        return None if g is None else [f"{g['start'] + i * g['interval']:.15g}" for i in range(self.n_rows)]
+
     def x_values(self, include_excluded: bool = False) -> list[float | None]:
         """The X of each row (None: blank). An excluded X value is None too
         unless include_excluded: Prism treats an excluded X as excluding the

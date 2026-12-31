@@ -39,9 +39,20 @@ Choose the table kind from File ▸ New Data Table (Ctrl+T). The window shows wh
 
 Type into the grid or paste a block copied from a spreadsheet. Right-click a cell for row and data-set commands. To leave a value out of analyses and graphs without deleting it, select it and press Ctrl+Shift+E; excluded values are shown in blue italics. Every edit can be undone with Ctrl+Z.
 
+### Generated curves and simulated data
+
+- **Analysis ▸ Generate a Curve** computes a family of curves from an equation: one of the built-in ones or one you type. Choose the range of X and the number of points, give each curve its parameter values, and tick the slope, the second derivative or the area if you want them too.
+- **Analysis ▸ Simulate Data** makes a Column, XY or Contingency table of random values around the means, curve or probabilities you enter. Choose the kind of scatter and, if you like, add outliers. Simulating with the same series number gives the same values again.
+
+Both make ordinary data tables, so you can edit, analyse and graph them like any other. Sheets of this kind made in Prism open as results, and Change Parameters works on them; simulated XY data are the exception: Refract shows the values Prism stored.
+
 ## Analyses
 
 With a data table shown, choose Analysis ▸ Analyze (Ctrl+Shift+A). Analyses that do not fit the table are greyed out. Tick the data sets to analyse, set the options and click OK. The results sheet updates by itself when the data change. Change Parameters (Ctrl+Shift+P) reopens the options.
+
+- **Curve fits (nonlinear regression):** choose one of the built-in equations or **New** to type your own, one line per step, for example `Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))`. The tabs hold constraints and initial values, weighting, the comparison of two models, unknowns to read off the curve with their confidence intervals, and diagnostics.
+- **Multiple regression:** the Model tab lists the terms of the model, with interactions and transforms; **Choose terms automatically** adds or removes them step by step.
+- **Comparisons after ANOVA** are offered for one-way, two-way, three-way, nested and multifactor designs, including a test for linear trend after one-way ANOVA.
 
 For an analysis read from a Prism file, the results sheet can show the values Prism stored, Refract's own computation, and a comparison of the two.
 

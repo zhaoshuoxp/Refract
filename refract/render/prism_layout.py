@@ -92,9 +92,10 @@ def _paper(items: list[Placement]) -> tuple[float, float]:
     return max(w, right + MARGIN), max(h, bottom + MARGIN)
 
 
-def page(project: Project, index: int, archive, paper: bool = False) -> Page:
+def page(project: Project, index: int, archive, paper: bool = False, draw=None) -> Page:
     """The layout's graphs placed as Prism places them (graphs Refract cannot
-    draw, and other objects, are listed in page.notes)."""
+    draw, and other objects, are listed in page.notes). draw(i) gives a graph of the
+    project as it is shown now (Document.prism_graph); without it, as the file has it."""
     lay = project.layouts[index]
     if not lay.blob or lay.blob[:8] != b"PCFFGRA4":
         raise NotImplementedError("this layout is not stored as PCFF")
@@ -109,7 +110,7 @@ def page(project: Project, index: int, archive, paper: bool = False) -> Page:
         gi = by_fen[obj.fen]
         try:
             if gi not in graphs:
-                graphs[gi] = from_prism.graph(project, gi, archive)
+                graphs[gi] = draw(gi) if draw is not None else from_prism.graph(project, gi, archive)
             g = graphs[gi]
         except NotImplementedError as e:
             notes.append(f"graph {project.graphs[gi].title!r}: {e}")

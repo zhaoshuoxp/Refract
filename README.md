@@ -44,7 +44,7 @@ Refract covers the everyday work of a Prism project: entering data, the common a
 | Platforms | macOS, Windows | macOS (Apple silicon and Intel), Windows (x64), Linux (x64 and arm64) |
 | Data table kinds | 8 | The same 8 |
 | Graph types | Many, with more variants per type | 100, 72 of them saved as Prism's own graph type |
-| Analyses | The full menu, including simulations | 49 in the dialog, with most of their options. Not there: Simulate data, Generate curve, weighted and user-typed equations in nonlinear regression, chi-square with Yates' correction or for trend, multiple comparisons after three-way and nested ANOVA |
+| Analyses | The full menu, including simulations | 49 in the dialog, Simulate Data and Generate Curve, with nearly all of their options: weighted fits and equations you type, stepwise regression, comparisons after every ANOVA |
 | Graph editing | Full | Select, move, resize and format any element; colour schemes; drawn objects |
 | Layouts | Yes | Yes (Letter or A4 pages) |
 | Opens `.prism` / `.pzfx` | Yes / Yes | Yes / Yes |
@@ -71,7 +71,7 @@ Every analysis was created in documents of generated data, computed by Prism 11.
 | Three-way ANOVA | 7 cases, unbalanced and with missing values | all values equal |
 | Multiple t tests, frequency distributions, outliers (ROUT, Grubbs), Bland-Altman | generated tables | all compared fields equal |
 | Correlation, linear regression, contingency tables (Fisher, chi-square, relative risk, odds ratio) | 18 XY and 16 contingency tables | all equal |
-| Nonlinear regression (curve fits, profile-likelihood CIs, model comparison, ROUT) | 14 data sets x 4 settings | equal; a few fits differ in the 6th digit because Prism stops at its "medium" convergence (Refract's sum of squares is lower or equal) |
+| Nonlinear regression (curve fits, profile-likelihood CIs, model comparison, ROUT) | 14 data sets x 4 settings | equal; a few fits differ in the 6th digit because Prism stops at its "medium" convergence (Refract's sum of squares is lower or equal). Another 300 fits with weights, typed equations and the diagnostics: equal, with the differences listed in findings.md |
 | Survival (Kaplan-Meier, log-rank, Gehan-Breslow-Wilcoxon, hazard ratios) | 16 tables with 2-4 groups and tied times | all fields equal |
 | Simple and multiple logistic regression, multiple linear regression, Cox regression | 10 tables each | equal; the SE of the ROC area of logistic regression is not reproduced |
 | ROC curves, area under the curve, nested t test, nested one-way ANOVA | generated tables | equal |
@@ -127,7 +127,7 @@ python -m refract inspect FILE        # tables, analyses, graphs
 python -m refract export FILE OUTDIR  # every data table as CSV
 python -m refract export-scripts FILE OUTDIR  # every data table as CSV with scripts for its analyses and graphs
 python -m refract run SCRIPT          # run an exported script (the packaged app: Refract run SCRIPT)
-python -m refract anonymize FILE OUT  # clear account names, personal fields, notes and texts linked to them
+python -m refract anonymize FILE OUT  # clear account names, personal fields, notes, and these fields in titles and texts (data stay)
 python -m refract gui [FILE]          # the desktop app
 ```
 

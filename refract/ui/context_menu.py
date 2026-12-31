@@ -10,7 +10,8 @@ from __future__ import annotations
 from PySide6.QtWidgets import QMenu
 
 from ..render import formatting as F
-from . import color_menu
+from ..render import qt
+from . import color_menu, look
 
 WIDTHS = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
 SIZES = [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0]
@@ -38,7 +39,7 @@ class _Menus:
               enabled: bool = True) -> None:
         sub = menu.addMenu(title)
         sub.setEnabled(enabled)
-        sub.aboutToShow.connect(lambda sub=sub: (sub.clear(), color_menu.build(
+        sub.aboutToShow.connect(lambda sub=sub: (look.empty_menu(sub), color_menu.build(
             sub, current, lambda c: self.apply(keys, {name: c, **(extra or {})}))))
 
     def choice(self, menu: QMenu, title: str, options: list, current, keys: list[str], name: str, extra=None,
@@ -98,23 +99,24 @@ class _Menus:
         self.color(menu, "Fill Color", fill, keys, "fill", extra, enabled=bars or s.fill_area)
         self.patterns(menu, own.get("pattern", s.pattern) or "", fill, keys, extra, enabled=bars or s.fill_area)
         self.color(menu, "Pattern Color", F.hex_color(own.get("pattern_color", s.pattern_color) or (0, 0, 0, 255)), keys,
-                   "pattern_color", extra, enabled=bars and bool(own.get("pattern", s.pattern)))
+                   "pattern_color", extra, enabled=(bars or s.fill_area) and bool(own.get("pattern", s.pattern)))
         menu.addSeparator()
         self.color(menu, "Border Color", F.hex_color(own.get("border", s.color) if bars else s.symbol_border or (0, 0, 0, 255)), keys, "border",
                    extra, enabled=bars or sym)
-        bw = own.get("border_width", s.border_width if s.border_width is not None else 2.16) if bars else \
+        bw = own.get("border_width", qt.border_width(s)) if bars else \
             s.symbol_border_width if s.symbol_border else 0.0
         self.choice(menu, "Border Thickness", WIDTHS, bw, keys, "border_width", extra, enabled=bars or sym, label=_pt)
         if bar_only:
             return
         menu.addSeparator()
-        err = bool(s.err_lo or s.err_hi)
+        err = qt.has_error_bars(s)
         self.color(menu, "Error Bars Color", F.hex_color(s.error_color or s.color), keys, "error_color", enabled=err)
-        self.choice(menu, "Error Bars Thickness", WIDTHS[1:], s.error_width or 1.0, keys, "error_width", enabled=err,
+        self.choice(menu, "Error Bars Thickness", WIDTHS[1:], qt.error_width(s), keys, "error_width", enabled=err,
                     label=_pt)
         menu.addSeparator()
-        self.color(menu, "Line Color", F.hex_color(s.line_color or s.color), keys, "line_color", enabled=line)
-        self.choice(menu, "Line Thickness", WIDTHS[1:], s.line_width, keys, "line_width", enabled=line, label=_pt)
+        color, width = qt.line_look(s)
+        self.color(menu, "Line Color", F.hex_color(color), keys, "line_color", enabled=line)
+        self.choice(menu, "Line Thickness", WIDTHS[1:], width, keys, "line_width", enabled=line, label=_pt)
 
     def data_set(self, menu: QMenu, i: int, x: float) -> None:
         g = self.view.graph
@@ -131,7 +133,7 @@ class _Menus:
             this.addSeparator()
             this.addAction("Reset This Bar", lambda: self._reset_bar(i, k))
         self.series_items(menu.addMenu("Format Entire Data Set"), s, [f"set.{i}"])
-        self.series_items(menu.addMenu("Format All Data Sets"), s, [f"set.{j}" for j in range(len(g.series))])
+        self.series_items(menu.addMenu("Format All Data Sets"), s, [f"set.{j}" for j, x in enumerate(g.series) if x.part_of is None])
         menu.addSeparator()
         menu.addAction("Reset Data Set to Default", lambda: self.view.reset_object(f"set.{i}"))
 
@@ -200,7 +202,7 @@ class _Menus:
                                  ("Plotting Area Color", "plot_fill", g.plot_fill or (255, 255, 255, 255)),
                                  ("Axis Color", "axis_color", g.axis_color or (0, 0, 0, 255))):
             sub = menu.addMenu(title)
-            sub.aboutToShow.connect(lambda sub=sub, name=name, col=col: (sub.clear(), color_menu.build(
+            sub.aboutToShow.connect(lambda sub=sub, name=name, col=col: (look.empty_menu(sub), color_menu.build(
                 sub, F.hex_color(col), lambda c, name=name: self.view.change_graph({name: c}))))
 
 
@@ -231,3 +233,4 @@ def show(view, key: str, global_pos, x: float, y: float) -> None:
     if draw is not None:
         m.addMenu(draw)
     m.exec(global_pos)
+    m.deleteLater()

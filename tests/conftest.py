@@ -28,18 +28,15 @@ def pytest_sessionfinish(session, exitstatus):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_unconfigure(config):
-    """With PySide 6.8 (the Qt of the Linux packages), windows that tests leave
-    behind crash the interpreter's shutdown (after every test has passed; the
-    app itself closes its windows and quits cleanly, checked in CI). Exit with
-    the tests' status before that teardown, and before pytest's own (since 9 it
-    collects garbage there, which takes the same windows apart)."""
-    try:
-        import PySide6
-    except ImportError:
-        return
-    if tuple(int(x) for x in PySide6.__version__.split(".")[:2]) < (6, 9):
-        import sys
+    """Windows that tests leave behind can crash the interpreter's shutdown, after
+    every test has passed: always with PySide 6.8 (the Qt of the Linux packages),
+    now and then with 6.12. The app itself closes its windows and quits cleanly
+    (checked in CI). Exit with the tests' status before that teardown, and before
+    pytest's own (since 9 it collects garbage there, which takes the same windows
+    apart)."""
+    import sys
 
+    if "PySide6" in sys.modules:
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(getattr(config, "_refract_status", 0))

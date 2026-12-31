@@ -286,6 +286,19 @@ def decisions(cor: dict, ps: list[float]) -> list[bool]:
     return [bool(p < cor["alpha"]) for p in ps]
 
 
+# Prism's "Volcano Plot" sheet: each test's effect size (title, block, field), against -log10 of its P value
+VOLCANO = {"unpairedTTest": ("Difference", "differenceOfMeans", "difference"),
+           "pairedTTest": ("Difference", "meanOfDifferences", "meanOfDifferences"),
+           "ratioPairedTTest": ("Geometric mean of ratios", "ratioOfPairs", "geometricMeanOfRatios"),
+           "mannWhitneyTest": ("Mean rank diff.", None, "differenceOfRankMeans"),
+           "wilcoxonTest": ("Sum of signed ranks", None, "signedRanksSum"),
+           "kolmogorovSmirnovTest": ("Kolmogorov-Smirnov D", None, "D")}
+
+
+def _neg_log(p: float, base: float) -> float | str:
+    return -math.log(p) / math.log(base) if p > 0 else U
+
+
 def multiple_t(params: dict, set_a: list[list], set_b: list[list], row_titles: list[str]) -> dict:
     """set_a / set_b: the two data sets as [subcolumn][row] values."""
     test = params.get("test", "MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS")
@@ -312,6 +325,10 @@ def multiple_t(params: dict, set_a: list[list], set_b: list[list], row_titles: l
     rank = {valid[i]: k for k, i in enumerate(order)}
     pos = {r: i for i, r in enumerate(valid)}
     rows, sig = {}, 0
+    # report.negLog10 / negLog2: beside the P value that counts (the adjusted one, the q value; verified)
+    logs = {name: base for key, name, base in (("negLog10", "negLog10Value", 10), ("negLog2", "negLog2Value", 2))
+            if (params.get("report") or {}).get(key)}
+    volcano = []
     found = decisions(cor, ps)
     for r, v in per_row.items():
         block = {"status": v["status"], **v["fields"]}
@@ -330,12 +347,23 @@ def multiple_t(params: dict, set_a: list[list], set_b: list[list], row_titles: l
                 q = cor["q"][i]
                 side["qValue"] = {"value": float(q), "level": cor["alpha"], "isDiscovery": p_sig}
             sig += p_sig
+            last = next(iter(side.values()), block["pValue"])
+            last.update({name: _neg_log(last["value"], base) for name, base in logs.items()})
+            _title, part, field = VOLCANO[v["test"]]
+            effect, height = (v["extra"][1] if part else v["fields"])[field], _neg_log(last["value"], 10)
+            volcano.append((r, *(None if q == U else q for q in (effect, height))))
         if "extra" in v:
             model[v["extra"][0]] = v["extra"][1]
         rows[f"row{r}"] = {"id": {"row": {"idx": r, "title": row_titles[r] if r < len(row_titles) else ""}},
                            "value": {v["key"]: model, **side}}
     count_key = "discoveryCount" if cor["fdr"] else "significantCount"
-    return {"status": {"error": "VALID", "warning": []},
+    what = "q value" if cor["fdr"] else "adjusted P value" if "adjusted" in cor else "P value"
+    effect_title = next((VOLCANO[v["test"]][0] for v in per_row.values()), "Difference")
+    at = {r: (x, y) for r, x, y in volcano}
+    return {"_tables": {"Volcano Plot": {
+                "columns": [effect_title, f"-log10({what})"], "rows": [list(at.get(r, (None, None))) for r in range(nrows)],
+                "row_titles": [row_titles[r] if r < len(row_titles) else "" for r in range(nrows)]}},
+            "status": {"error": "VALID", "warning": []},
             "summary": {"correctionMethod": cor["name"], "validTestCount": len(valid), count_key: int(sig),
                         "threshold": thr},
             "rows": rows}

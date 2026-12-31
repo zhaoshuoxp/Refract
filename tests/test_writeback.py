@@ -889,8 +889,7 @@ def test_heat_maps_written_for_prism(tmp_path):
     doc.add_native_graph(t, title="magma", style="grp_heat_magma")
     out = tmp_path / "heat.prism"
     doc.save(str(out))
-    assert any("Prism draws viridis" in r for r in doc.last_report if r.startswith("magma"))
-    assert not [r for r in doc.last_report if r.startswith("heat")]
+    assert not [r for r in doc.last_report if r.startswith(("heat", "magma"))]
     p, arc = open_document(str(out)), ZipArchive.open(str(out))
     for i, gs in enumerate(p.graphs):
         ch = PW.parse(gs.blob)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 import re
 
-from .model import Graph
+from .model import Graph, Series
 
 BUILT_IN: dict[str, list[str]] = {
     "Black": ["#000000"] * 6,
@@ -76,25 +76,67 @@ def parse_colors(text: str) -> list[str]:
     return [f"#{(m.group(1) or m.group(2)).upper()}" for m in HEX.finditer(text or "")]
 
 
+OUTLINED = frozenset({"bar", "box", "violin", "floating"})  # filled, with a border of its own
+
+
 def apply(fmt: dict | None, g: Graph, colors: list[str]) -> dict:
-    """fmt with the data sets coloured from `colors` in turn: bars get their
-    fill (borders and error bars keep theirs), symbols and lines their colour."""
+    """fmt with the data sets coloured from `colors` in turn: bars, boxes and violins get their fill (borders, medians
+    and error bars keep theirs), symbols and lines their colour, pies and waffle charts a colour per part."""
     out = copy.deepcopy(fmt or {})
     if not colors:
         return out
+    if g.family == "pie" or g.waffle is not None:
+        out["slices"] = list(colors)
+        return out
     sets = out.setdefault("sets", {})
-    own = [s for s in g.series if s.kind != "line"]  # (the line joining a column graph's means takes the first's)
+    drawn = [i for i, s in enumerate(g.series) if s.kind != "line" and not _follows(s)]
+    if g.family == "xy" and g.legend_reverse:  # bars at X values: the first data set is drawn last
+        drawn.reverse()
+    own = {i: k for k, i in enumerate(drawn)}
     for i, s in enumerate(g.series):
-        c = colors[(next(k for k, x in enumerate(own) if x is s) if s.kind != "line" else 0) % len(colors)]
+        if _follows(s):  # (takes its data set's)
+            for k in ("color", "line_color"):
+                sets.get(str(i), {}).pop(k, None)
+            continue
+        if s.closed:  # a group's ellipse: its fill is translucent
+            continue
+        c = colors[own.get(i, 0) % len(colors)]  # (the line joining a column graph's means takes the first's)
         f = sets.setdefault(str(i), {})
         f["fill"] = c
-        if s.kind != "bar":
-            f["color"] = c
+        if s.kind in OUTLINED:
+            continue
+        for k, part in (("line_color", s.line_color), ("error_color", s.error_color)):
+            if part is not None and part == (s.point_color or s.color):  # what had the symbols' colour keeps to it
+                f[k] = c
+        f["color"] = c
     return out
 
 
+def _follows(s: Series) -> bool:
+    return s.part_of is not None or s.colored_as is not None
+
+
+def for_new(kind: str, style: str | None, n: int, colors: list[str]) -> dict:
+    """The format that gives these colours to a new graph of a table with n data sets, which may still be empty:
+    what they colour is seen on a graph of sample data."""
+    from ..model import templates
+    from . import graph_types as GT
+
+    gt = GT.resolve(kind, style or "default")
+    if gt is None or kind == "multivariable":
+        return {"sets": {str(i): {"fill": c, "color": c} for i, c in ((i, colors[i % len(colors)]) for i in range(n))}}
+    t = templates.make(kind, "", sample=True)
+    t.datasets = [t.datasets[j % len(t.datasets)] for j in range(max(n, 1))]
+    return {k: v for k, v in apply({}, GT.make(t, gt, GT.plot_option(gt, None), ""), colors).items() if v}
+
+
 def colors_of(g: Graph) -> list[str]:
-    """The data sets' colours as a scheme (bars: fill; others: colour)."""
+    """The data sets' colours as a scheme (bars and boxes: fill; pies: their slices'; others: colour)."""
     from .formatting import hex_color
 
-    return [hex_color(s.fill if s.kind == "bar" else (s.point_color or s.color)) for s in g.series]
+    if g.family == "pie" and g.series and g.series[0].slice_fills:
+        return [hex_color(c) for c in g.series[0].slice_fills]
+    if g.waffle is not None:
+        return [hex_color(c) for _t, _v, c in g.waffle["parts"]]
+    return [hex_color(s.fill if s.kind in OUTLINED else (s.point_color or s.color)) for s in g.series
+            if not _follows(s) and not s.closed]

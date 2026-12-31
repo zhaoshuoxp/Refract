@@ -133,7 +133,7 @@ Learned by having Prism run `GoTo D 1` + `DuplicateFamily "Copy of "` on 4 docum
   - **Exact P for Kruskal-Wallis and Friedman** (pValue = exact when available). These are exact permutation P conditional on the observed mid-ranks, so ties are allowed. Kruskal-Wallis is exact when the partition count N!/∏n_i! ≤ 2e9: exact at 1.63e9, not at 2.02e9. Friedman is exact when (k!)^n ≤ 1e9: exact at 3.7e8, not at 1.63e9. Ours uses symmetry-reduced DPs (`one_way.kw_exact_p`, `friedman_exact_p`) and matches Prism bit for bit. Worst case is ~12 s for six unequal groups near the limit.
   - The post-test `significanceLevel` applies only to the post tests. The ANOVA, Brown-Forsythe and Bartlett P levels stay 0.05. `swapDirection` reports pair (j, i) as mean_j − mean_i. The `report.*` switches add no result fields.
 - **Known deviations (not reproduced):**
-  - Prism's **Dunnett CI critical value** is 0.6e-4 to 3e-4 off the exact root of its own P function (sf at Prism's value is 0.04998 to 0.05001). It is one value per family and deterministic, but it is not bisection or secant on the same function, so its algorithm is unknown. Our CIs use the exact root, which shifts bounds by ≤ 4e-3 relative.
+  - Prism's **Dunnett CI critical value** is 0.6e-4 to 3e-4 off the exact root of its own P function (sf at Prism's value is 0.04998 to 0.05001). It is one value per family and deterministic, but it is not bisection or secant on the same function, so its algorithm is unknown (more under "Models on Multiple-variables tables", E-reg). Our CIs use the exact root, which shifts bounds by ≤ 4e-3 relative.
   - Prism's **T3 P near 1e-9** carries ~1e-10 absolute quadrature error.
 - **Not implemented yet:** SELECTED_VS_SELECTED pairs; FDR methods other than BKY (enum names unprobed); repeated measures with missing values (Prism fits a mixed model); compact letter display; trend test.
 
@@ -240,7 +240,7 @@ Learned by having Prism run `GoTo D 1` + `DuplicateFamily "Copy of "` on 4 docum
 - **Parity (`tools/column_tests_parity.py`: 6 tables × 13 sample sizes (2–120) × 7 configurations, with ties, zeros, negatives, values equal to the hypothetical mean): 2,699 fields equal to ≤ 1e-9, no exceptions.**
 
 ## Phase 2 batch 6: frequency distribution (FREQUENCY_DISTRIBUTION)
-- **Parameters:** `calc.distributionType` = FREQUENCY, CUMULATIVE_FREQUENCY. `calc.tabulate` = VALUE_COUNT; the relative-frequency names are not found yet (16 candidates rejected). `calc.binWidth.type` = AUTO_BINS, NO_BINS. On save Prism writes its automatic choice into `binWidth.autoValue`, `binCenterFirst.autoValue` and `binCenterLast.autoValue`.
+- **Parameters:** `calc.distributionType` = FREQUENCY, CUMULATIVE_FREQUENCY. `calc.tabulate` = VALUE_COUNT; RELATIVE_FRACTIONS and RELATIVE_PERCENTAGES are the relative ones (E-stats8). `calc.binWidth.type` = AUTO_BINS, NO_BINS, CUSTOM_BINS (its `value`; any other name is reset). On save Prism writes its automatic choice into `binWidth.autoValue`, `binCenterFirst.autoValue` and `binCenterLast.autoValue`.
 - **Results:** `results.json` holds only `dataSummary` (descriptive statistics) and `binsSummary` {binnedValuesCount, excludedValuesCount} per data set. The histogram itself is the ANALYSIS_VIEW result table "…:Frequency distribution", with bin centres as X and one count column per data set.
 - **Automatic bins (`tools/freq_parity.py`, 40 generated tables):**
   - Per data set, width = range / (floor(log₂ n) + 2). GraphPad FAQ 1660 says 1 + log₂ n; Prism evidently rounds it up, and an exact power of two gets one more.
@@ -288,7 +288,7 @@ Names and layouts come from a Prism-made sample (`corpus/manual/batch2_samples.p
 - **CONTINGENCY_TABLE** (`refract.stats.contingency`):
   - **Layout.** Rows are groups and columns are outcomes. RR, difference, OR and sensitivity use the top-left 2 × 2, for larger tables too.
   - **Tests.**
-    - `calc.method` takes FISHER_EXACT_TEST or CHI_SQUARE_TEST; no Yates or trend names were found (9 candidates rejected).
+    - `calc.method` takes FISHER_EXACT_TEST, CHI_SQUARE_TEST and the two names of E-anova-posttests (below).
     - Fisher: two-sided for 2 × 2. "One-tailed" (`options.pValueTailType` = P_VALUE_ONE_TAILED) is the smaller one-sided P. R × C tables get the Fisher–Freeman–Halton P (network enumeration, relative tolerance 1e-7), two-sided in all cases.
     - Chi-square is uncorrected; z = √χ² for 2 × 2; the one-tailed P is half. R × C gets status CHI_WARNING when at least 20 % of expected counts are below 5 or any is below 1 (never for 2 × 2).
   - **Relative risk** (`ciMethod`):
@@ -393,7 +393,7 @@ Parameter seeds come from Prism-converted documents in the local corpus. Enum na
 - **ROW_STATISTICS:**
   - **Scope:** `data.scope` TABLE takes the mean of each data set's replicates first, then the statistic across data sets. COLUMN works per data set across its replicates; a table without replicates always uses TABLE.
   - **Statistics:** MEAN_WITH_SD / _SEM / _CV / _CI (y_sd_n, y_se_n, y_cv_n, y_high_low), SUM, MEDIAN, MEDIAN_WITH_RANGE / _QUARTILES / _PERCENTILES.
-  - **Quirk:** %CV tables store the SD.
+  - **Quirk:** the result sheet of "Mean, %CV, N" stores the SD; Prism shows and exports the %CV worked out from it (E-row-cv). Data tables typed as mean and %CV (y_cv, y_cv_n) store the %CV itself.
   - **Edge cases:** a single value has SD 0 and a blank CI.
 - **TRANSPOSE:** each original row becomes a data set titled with its X value, and each data set becomes a row. The new X is the old data-set titles (0 when not numeric).
 - **IDENTIFY_OUTLIERS:**
@@ -520,7 +520,7 @@ Parameter names and result layouts come from the Prism-made sample (`corpus/manu
     - An unknown value is stored as UNKNOWN, labelled "", and keeps all components.
     - The {t}/{v} placeholders hold only the **first character** of the number: 0.9 → "0", 75 → "7", 80 → "8".
   - **Orientation:** the signs of eigenvectors are arbitrary.
-    - PC1's sign equals that of the LAPACK SVD of the transformed data in every case checked (9/9), so Refract orients by that SVD.
+    - PC1's sign equals that of the LAPACK SVD of the transformed data in 9 of the first 9 cases, so Refract orients by that SVD. E-reg has a counter-example (standardized data with incomplete rows).
     - **Known, not reproduced:** the signs of PC2 onwards. No rule matched, including:
       - first, maximal-|·| or summed loading;
       - first, last or largest score;
@@ -529,8 +529,8 @@ Parameter names and result layouts come from the Prism-made sample (`corpus/manu
       - Numerical Recipes Jacobi;
       - NIPALS start columns.
     - Parity compares their tables by absolute value.
-  - **Known, not reproduced:** parallel analysis uses Prism's own random simulations (seeded by `parallelAnalysis.randomSeed`), so parallelAnalysisValue and the count it selects differ.
-- **MULTI_FACTOR_ANOVA post tests** (`refract.stats.nway.post_tests`): `postTests.pairwiseTests.design` CONTROL_VS_ALL against one factor's control level.
+  - **Known, not reproduced:** parallel analysis uses Prism's own random simulations (seeded by `parallelAnalysis.randomSeed`), so parallelAnalysisValue and the count it selects differ. Standardized variables are simulated with SD 1, variables that are only centred with each one's own SD (E-pca-centred).
+- **MULTI_FACTOR_ANOVA post tests** (`refract.stats.nway.post_tests`): `postTests.pairwiseTests.design` CONTROL_VS_ALL against one factor's control level (the other designs: E-anova-posttests).
   - **Estimates:** least-squares means (the average of cell predictions over the other factors). SEs come from MS_res·(X′X)⁻¹, with residual df.
   - **Dunnett P:** floored at 1e-15 (state P_VALUE_LESS).
   - **Sample means:** sample1/sample2 report raw means and n. Tests are keyed by uuid and identify levels by {response, factorList}.
@@ -544,7 +544,7 @@ Parameter names and result layouts come from the Prism-made sample (`corpus/manu
   - **`modelComparison.type`:** NO_COMPARISON or SHARED_PARAMETERS. SHARED_PARAMETERS alone gives an empty modelComparison: the parameters to compare, the second equation and the sharing settings sit in a structure that could not be guessed, so model comparison and global (shared) fits wait for a Prism-made sample.
 - **RSDR** (robust SD of the residuals): the **exact** 68.2689th percentile (Φ(1) − Φ(−1)) of |residual|, with linear interpolation, × n/(n − K). It matches Prism's reported rsdr to 1e-15; 68.27 is off by up to 1e-4.
 - **Robust fit (ROBUST):**
-  - **Fit:** the Lorentzian fit, minimising Σ log(1 + (r/s)²), with the scale s equal to the RSDR of its **own** residuals. We iterate it to a fixed point from the least-squares fit. Fixing s at the least-squares RSDR misses Prism by up to 40 %.
+  - **Fit:** the Lorentzian fit, minimising Σ log(1 + (r/s)²), with the scale s equal to the RSDR of its **own** residuals. It is not iterated to the optimum: Prism stops by its convergence criterion, and the estimates are those of its last step (the rule: E-reg). Fixing s at the least-squares RSDR misses Prism by up to 40 %.
   - **Results:** estimates only (transforms included), no SE, CI or covariance. goodnessOfFit is {ss = the Lorentzian merit at that s, rsdr, aicc "undefined"}.
 - **ROUT elimination (ELIMINATE, `outliers.q` in %):**
   - **Rule:** the robust fit above, then for each point P = 2·t_sf(|r|/RSDR, n − K). Benjamini-Hochberg at Q flags the k largest residuals.
@@ -654,7 +654,7 @@ Measured on the vector PDFs Prism exported from the default graphs in `corpus/ma
   - **Column:** scatter of every value (filled circles 4.73 pt) with a **median** line (1.44 pt, 2/3 slot wide), no error bar. Autoscaled like bars (0..10 for 2.3..7.8).
   - **Grouped:**
     - Bars (mean) have a 2.16 pt black border. The rectangle is inset by half the border at the value end, so the border's outer edge sits at the mean.
-    - Fills: 50 % black, and (176, 176, 179). Bar width 0.556 of the bar pitch.
+    - Fills: 50 % black, and (176, 176, 179). Bar width: see E-widths.
     - Mean ± SD error bars are 0.72 pt with caps 0.6 × the bar width. The replicates are drawn as 6.32 pt circles.
     - The legend shows the point symbol.
   - **Point arrangement:** from the top (largest value) down, each point takes the first free slot of 0, +1, −1, +2, … A slot is taken by a placed point closer than one symbol in y. Each cluster of overlapping points is then centred on its slots. This reproduces all 24 points of the two graphs.
@@ -688,7 +688,7 @@ Measured on Prism's default survival graph (batch5 sample), with the X axis chec
   - **Tick / category label font:** `0x8025` main segment +38 u16 size (84 of the 105 graphs whose labels are not 11 pt), +42 style bits (1 = bold: 96 of 96 bold graphs, 0 in 237 of 241 regular; 2 = italic), +44..46 colour as R, G, B. `0x00AD` +33 float repeats the size.
   - **Category label angle:** X `0x8025` +26 byte.
     - 0 → horizontal (107 of 107); 0x40 → 90° (4 of 4).
-    - 0x80 → automatic. Prism draws 45° when the widest label exceeds about 0.9 of the category pitch and horizontal otherwise (E-compare: Prism's new graphs of Refract's tables turned at 0.97 and stayed horizontal at 0.86; on 128 corpus graphs with Prism's PDFs a threshold of 0.9-1.2 agrees with 88-94 of them, 0.4 with 83; the rest are unresolved: other rotated text in the PDF, 90° labels). The earlier 0.4 (about 90 % of 96 graphs) was replaced.
+    - The top two bits: 0x80 → 45°. "Automatic" is `0x00AD` +29 bit 0x04; the angle stored beside it is the one Prism chose when it drew the graph (E-label-angle). Refract's own choice, for new graphs and edited data: 45° when the widest label exceeds about 0.9 of the category pitch.
   - **Text objects:**
     - In stream order: graph title, X title, Y title, right Y title, then one legend entry per data set. "XTitle", "YTitle" and "Y1Title" are hidden placeholders.
     - Formatting is in `0x002D` runs: u16 run count; per run u16 attribute count, u32 start, then (u16 id, u32 value) pairs.
@@ -910,8 +910,8 @@ Ground truth: Prism's PDFs of the 292 renderable corpus graphs (text positions, 
 - **Category label angle:** `0x8025` +26 has a copy in every `0x0103` entry (u32
   count, then 8-byte entries; the angle is the entry's byte +4) between that
   setting and the next one. With only +26 changed, Prism restores the angle from
-  `0x0103`. Values: 0 horizontal, 0x40 90°, 0x80 automatic; the corpus also has
-  0x20 and 0x10, which are not decoded.
+  `0x0103`. Values: 0 horizontal, 0x40 90°, 0x80 45°, and `0x00AD` +29 bit 0x04
+  when Prism chooses; the bits 0x20 and 0x10 are not decoded.
 - **Symbol shape:** `0x009C` +34 and +109 and `0x8028` +60 (codes in
   `from_prism.SHAPES`). Writing all three is enough.
 - **Symbol size:** `0x009C` +81 (u16 at +80 = code × 256) and `0x8028` +62
@@ -1175,17 +1175,16 @@ E-compare has the probes.
   +81 size step (size 4: 2.7-2.9 pt in both box samples), not 1.58.
 - **XY plots:** +8 = 1 joins the points (with +4..+7 = FF); with the symbol
   shape 0 (+34, +109 and 0x8028 +60) only the line is drawn; 0x8028 +59 = 8
-  fills the area below the line, opaque, in the plot's colour, the first
-  data set on top. XY style codes 1, 2, 4, 5 draw bars between consecutive
+  fills the area below the line in the plot's fill colour (with its alpha and
+  its hatch), the first data set on top; the line itself only with +8 = 1. XY style codes 1, 2, 4, 5 draw bars between consecutive
   data sets or nothing (not Refract's "bars at each X").
 - **Grouped arrangement:** a separated graph (bundled spacing sample g8) has
   0x0013 +42 = 3, +24 = the number of category positions (12 = 3 rows x 4
   data sets) and one 0x0027 label chunk per position; setting +42 and +24
   alone draws interleaved bars. Stacked bars: 0x0013 +38/+40 = 2 with every
   plot copy 2 draws full-height bars, not stacks. Neither is written yet.
-- **Default fills of new graphs:** Prism 11 fills the second data set
-  160,160,164 (PDF and PNG exports of Refract's graphs); 176,176,179 is in
-  older corpus files.
+- **Default fills of new graphs:** Prism 11 stores 160,160,164 for the second
+  data set and shows it as 176,176,179 (E-screen-colours).
 - **Contingency tables** are drawn by Prism on the grouped skeleton as its
   grouped graph (rows as groups); a nested table on the column skeleton is
   drawn with its subcolumns averaged as replicates (not written).
@@ -1366,7 +1365,12 @@ be plotted on such an axis). Tests: tests/test_probability_axis.py.
 - **Ticks:** 0.01, 0.1, 1, 10, 30, 50, 70, 90, 99, 99.9 and 99.99 %, one decimal but on the outer two.
 - **Code 4** is the axis of fractions (0..1), its numbers without padding (drawn by Prism).
 - Refract writes the same bytes as Prism but for object numbers and rounding.
-- Not explained: in Prism, bars of a column graph on this axis start at 50 %; grouped bars do not.
+- Bars of a column graph start at 50 % on this axis (0 standard deviations), grouped bars at its low end.
+- **The line bars start at** (E-zero-line, every scale but logarithmic): when bars start inside the axis or at its top, Prism
+  draws a line there across the whole plot, in the axes' width and colour, over the bars and under the error bars of the
+  last data set. XY bars and sideways graphs have it too; graphs without bars do not.
+- **Legend swatches** of bars, boxes and pies are 15.34 pt wide with their bottom on the text's baseline; their height
+  follows the text's size: 5.2 pt at 10 pt, 6.2 at 11, 8.2 at 12, one more per point to 12.2 at 16, 17.2 at 20.
 - *Refract's choice:* along the bottom, numbers that would run into each other are left out.
 - **Values outside the axes** (any scale; 8 distinct exports): symbols are not drawn; bars end at
   the axis's end without a line across it (so do a stack's at 100 % on a probability axis).
@@ -1388,7 +1392,9 @@ Method: one field changed at a time, exported by Prism 11.1. Tests: tests/test_b
   slice is left out and the ones below move up.
 - **XY bars (E-xy-bars-prism):** drawn in the colours at `0x009C` +241 (fill) and +245 (border), not the property
   store's; every other field with those colours was tried and changes nothing.
-- **A legend's bar swatch** has the bars' own border colour.
+- **A legend's bar swatch** has the bars' own border colour, and their hatch.
+- **Boxes, violins, floating bars:** whiskers and medians are drawn in the border's colour and width; the error-bar
+  colour and width stored with the plot are not used (graphs where they differ).
 - **Connected symbols** have their line in the legend on XY and grouped graphs.
 - **Stacked, separated and horizontal grouped bars** have borders of 1.44 pt in Prism's own graphs; the gap
   between separated blocks has no tick.
@@ -1508,8 +1514,7 @@ draws those; a chained analysis takes its input from the sheet computed
 again. On unchanged files the computed sheets equal Prism's stored ones,
 except for fits whose data are pure noise, K-means (random starts), the grid
 of Deming's curve (201 points for 101) and one spline (64 for 200). Not
-computed: the confidence-interval plot of a multifactor ANOVA without
-comparisons, and the transformed axis of a Scatchard line.
+computed: the transformed axis of a Scatchard line.
 
 ## Graph types from Prism's own graphs (phase 7, E-types)
 
@@ -1707,9 +1712,45 @@ on a neutral 6 x 5 table: seed_graphs/types/grp_heat_viridis.pcff).
   checked); it adds the columns beyond the seed's two.
 - **Prism's default heat map:** rows numbered, columns lettered, no title,
   square cells min(216 / rows, 216 / columns) pt; Refract draws it so (ink
-  0.36 -> 0.996). The colour map is not found in the blob, the store or the
-  sheet; Refract's other colour maps are written as viridis (the report says
-  so).
+  0.36 -> 0.996).
+- **Its colours (E-heat-colours):** `0x00FE` +4 is 1 for a gradient of one's own, else 0; +8 is the scheme:
+  0 grays, 1 one's own gradient, 2 one colour per category, 3 rainbow from red, 4 rainbow from magenta, 5 magma,
+  6 inferno, 7 plasma, 8 viridis (9 and above draw grays). For scheme 1, `0x00F5` has +12 = 1, +16 = 0 and the
+  middle, lowest and highest colour at +28, +32 and +36 (RGBA). Refract's blue and green-red maps have no scheme
+  in Prism: they are written as such a gradient. All eight look the same in Prism.
+
+## Widths of bars, boxes, violins and caps (E-widths)
+
+Measured in the strokes of Prism's PDFs of 67 graph types (one page unit is a point; the exports write each
+stroke's line width and cap).
+
+- **Width with the border:** a bar, a box, a floating bar, a violin and the line at a column scatter's centre are
+  as wide as their place allows, the border's outer edges included: 1 / (1 + gap) of the slot, 2/3 at the default
+  gap of 50 %. The border's middle line is half the border further in, on all sides that end at a value too.
+- **Grouped graphs:** with n data sets a category is 1.5 n + 1 bars wide: half a bar between bars, one and a half
+  between groups.
+- **Separated and nested graphs:** half a bar between bars, one and a half between blocks (not an empty slot);
+  a nested graph's dividing line is in the middle of that gap. Prism stores that line as one of the X axis's own,
+  its position counted in even slots, and places it again when it opens the file (unused ones: 1.8e308).
+- **Caps:** an error bar's cap over bars and scatters, and a whisker's, is half as wide as the bar, its border
+  included. A mean drawn as a symbol has a fixed cap (5.76 pt at 0.72 pt lines). Error bars, whiskers and centre
+  lines of boxes have round ends.
+- **Borders by default:** 2.16 pt for bars, boxes and violins of column graphs and interleaved grouped graphs,
+  1.44 pt for the separated and sideways grouped ones and for every floating bar. A violin's quartile lines are
+  0.72 pt; its median line is 0.72 pt in a column graph, 1.44 pt in a grouped one.
+- **Fewer than 4 values:** no box; the median line has the box's width, the two ends' caps half of it.
+- **Nested bars without the values:** the nested graph with bars and values, its plots given the grouped style
+  for bars alone (0x009C +133 and its copies 1; 5, the column style, also draws bars but starts them at the
+  axis's lower end, not at 0).
+
+## Colours on screen and in exports (E-screen-colours)
+
+Stored colours are Generic RGB. Prism's window and its PDF files convert them (stored 160,160,164 is shown as
+175,174,177: measured in a screenshot of Prism 11), its PNG files hold the stored numbers under an sRGB label, so
+a PNG looks darker than the graph on screen. Refract shows and exports what Prism's window shows. In PDFs, the
+fills of bars without values are the exception: they carry the stored numbers as sRGB. Multiple-variables graphs
+keep their colours in JSON as hexadecimal numbers; the same conversion applies (their PDFs name the Generic RGB
+profile). The named colour maps are drawn with their published colours.
 
 ## Analyses offered and checked in phase 8 (E-stats8)
 
@@ -1903,7 +1944,7 @@ dialog-built ones included):
   variable passes through. rowFilters.range keeps rows from..to (1-based,
   inclusive; 0 counts as 1; -1: all). Prism rewrites definitions ("2 * A",
   "(C)^2") and appends disabled plain entries for the variables not kept
-  as they are. Filters by variable values are not reproduced yet.
+  as they are. Row filters: E-xform.
 
 ## Analyses added in phase 8e (E-stats8e)
 
@@ -2078,18 +2119,28 @@ and compared number by number. Tests: tests/test_options.py.
   centers, assumed sphericity, Newman-Keuls, comparisons with a control row or column, the corrections of
   multiple t tests, the options of 2 x 2 tables, replicates, outliers (ROUT), interval methods, shared and
   constant parameters, all three model comparisons, baselines and peaks, logistic and Cox options.
-- **Close:** Dunnett's intervals differ from the fourth decimal, the RSDR of a robust fit from the sixth digit
-  (both computed by iteration).
+- **Close:** Dunnett's intervals differ from the fourth decimal. (The RSDR of a robust fit did from the sixth
+  digit until E-reg.)
 - **Linear regression with replicates as points:** the departure test is the replicates test, not the runs test.
 - **A line forced through a point:** Prism's intervals of X (the X intercept, X at a given Y) do not agree with
   its own interval of the slope: for a line through (0, 0) it gives the X intercept -46.9 to a positive number.
-  Refract gives the interval that follows from the slope.
+  Refract gives the interval that follows from the slope, and Prism's in a note (its formula: E-reg).
 - **"Less than" and "greater than" constraints:** where the best fit lies on the limit, Prism can stop at a
   worse one (adjusted R squared 0.983 against 0.990 in one sample).
 - **False discovery rate:** a one-way or two-way ANOVA stores Q as a fraction (0.05), multiple t tests in percent.
   Prism sets the significance levels in the file to Q as well.
 - **Not checked in Prism:** options of multifactor ANOVA, clustering, survival curves and t tests of Multiple
   variables tables, which it does not compute under script automation.
+
+## Generated curves and simulated data (E-sim, 2026-12-30)
+
+`PLOT_FUNCTION`, `SIMULATE_COLUMN_DATA` and `SIMULATE_CONTINGENCY_TABLE` are analyses without input: `inputSheets` and `inputDataSets` are empty and `isAllDataAnalyzed` is false. Prism refuses the whole file when one of them has an input table, or when the equation of a curve lacks an `initialValueRules` entry for a parameter (`{"value": "undefined", "rule": "VALUE"}`) or `defaultMinCurveX`.
+
+- **Curves:** `curveTypes` holds `FUNCTION`, `FIRST_DERIVATIVE`, `SECOND_DERIVATIVE`, `INTEGRAL`, each with a results sheet of its own, always in this order. X runs from `min` to `max` in `pointCount - 1` equal steps. The integral starts at `y0Value` at the smallest X and is blank when that is `"undefined"`. A `curveTitlePrefix` titles every curve "parameter = value"; one that names no parameter stands for the first.
+- **Scatter:** `error.type` is `NO_ERROR`, `GAUSSIAN_ABSOLUTE`, `GAUSSIAN_RELATIVE` (SD in percent of the mean), `DOUBLE_GAUSSIAN` (`percent` is the share with `sd1`), `T` (SD times a t value), `CAUCHY` (half width 0.544 SD, shown as Lorentzian), `BINOMIAL` (counts out of `n`; the means are `FRACTIONS` or `PERCENTAGES`) or `POISSON`.
+- **Outliers:** `count` values of every data set move away from the ideal value by a uniform distance from `errorRangeLower` to `errorRangeUpper`, up or down.
+- **Random numbers:** `randomSeed`, `randomSeedType` (`AUTO` or `CUSTOM`) and `outliers` stand in `calc`. With `AUTO` Prism draws new numbers whenever it computes again.
+- **Contingency tables:** `probability…` values are percentages, `fraction…` values are fractions. A cross-sectional study draws the row totals; prospective and experimental ones fix them; a retrospective one fixes the column totals.
 
 ## Sheet marks (highlight, freeze, floating notes)
 
@@ -2126,3 +2177,288 @@ Surveyed over the local corpus (4,327 files; nothing here was tried in Prism its
   value and does not count in the correction (E-stats-prism).
 - **A changed axis length** moves the plot rectangle's edge; the boxes of the titles (0x8020) are moved
   with it, so they stay centred. On a horizontal graph the category axis is the file's second length.
+
+## Transforms, tables, survival, extraction: the remaining options (E-xform)
+
+Computed by Prism 11.1 from synthetic tables; 254 of the answers are tests/prism_xform.json (relative 1e-9).
+
+- **TRNSFORM `calc.transformType`** STANDARD, SPECIAL, USER_DEFINED_X, USER_DEFINED_Y.
+  - SPECIAL: `specialFunction` {function, xValuesAs LOG_CONCENTRATION | CONCENTRATION, vMax}; function SCATCHARD,
+    EADIE_HOFSTEE, HANES_WOOLF, HILL, LOG_LOG. A Lineweaver-Burk name was not found (the same as 1/X and 1/Y).
+  - USER_DEFINED_Y: `userDefinedYFunction` {name, definition, parameters {name: number}}; the definition needs its
+    "Y =" (X: "X ="). `;` starts a comment, `<A>` and `<~A>` limit a line to, or keep it from, data set A.
+  - When the new X depends on Y (`interchangeXY`, Scatchard, Eadie-Hofstee, an X function with Y in it), the data
+    sets no longer share X: they are written below one another, each in its own column.
+  - `data.handleReplicatesAs` AVERAGE only acts where Y is transformed.
+  - Tables of mean and error: a function that moves or stretches keeps SD or SEM (scaled) and N; any other drops
+    them (`handleSDAs` DELETE) or gives the distances to the transformed 95 % limits (CONVERT_TO_CI, y_plus_minus).
+    Entered limits always become such distances.
+  - **Refract differs on purpose:** with a falling function (1/Y, -log10) of an entered SD or SEM Prism stores the upper
+    distance as the lower one and the reverse, Refract does not; a blank mean has no error (Prism keeps it); RANK of a table with replicates ranks all values of a data set
+    together (Prism's numbers fit no ranking found); ZSCORE of X is computed (Prism: blank).
+- **NORMALIZE:** FIRST is the lower and LAST the higher of the first and last row means, whatever else is chosen
+  (12 of 12 combinations). `removeFromResults` blanks the row that gave the value, and acts on FIRST and LAST only.
+- **REMOVE_BASELINE:** `rowBaseline` {type MEAN_OF_FIRST_AND_LAST_ROWS, firstRowsMeanCount, lastRowsMeanCount}.
+  `treatSubcolumnsAs` MEANS compares with the mean and SE of those rows' means, REPLICATES with the mean of the row
+  means, REPEATED_MEASURES with the same replicate. Removed first rows stay, blank; last ones are dropped.
+  `calc.expression` also FRACTIONAL_DIFFERENCE, SUM, PRODUCT. `options.labelingColumnResults`
+  EXPRESSION_COLUMN_SHORTCUTS ("A - B", the default), EXPRESSION_COLUMN_TITLES, COLUMN_TITLES. **An unknown
+  `data.baselineType` crashes Prism.** No name for one chosen column was found.
+- **ROW_STATISTICS** also MEAN, GEOMETRIC_MEAN, GEOMETRIC_MEAN_WITH_CI. **TRANSPOSE** `transposedTable.type` GROUPED_TABLE; entered SD,
+  SEM and N go along.
+- **FREQUENCY_DISTRIBUTION:** with the first or last centre chosen, dataSummary describes the binned values only.
+- **SURVIVAL result tables:** "Survival proportions", "# at risk", "# deaths/events", "# censored subjects", one X column (0,
+  then every time). `calc.tabulate` EVENT (surviving) | CENSOR (deaths), `probabilityAs` PERCENTAGE | FRACTION, `graph.errorBars` NONE | SE |
+  CI, `calc.ciMethod` ASYMMETRICAL (log-log) | SYMMETRICAL (Greenwood, cut at 0 and 1). `logrankTestMethod` CONSERVATIVE is
+  the sum of (O - E)^2 / E, for three or more curves only; `logrankTestForTrendMethod` CONSERVATIVE takes the variance from E alone.
+  A code that is neither (Y_NOT_VALID_CODE) is left out whatever `treatUndefinedValuesAs` says. A data set without subjects is
+  an empty column.
+- **SMOOTH_CURVE, order 4 and up:** Prism's weights are not the Savitzky-Golay ones: they follow from an elimination that
+  leaves the upper triangle unreduced. smooth.py reproduces them (22 of 22, 3 to 12 neighbours).
+- **MULTIPLE_TWO_SAMPLE_TESTS:** `report.negLog10` / `negLog2` add `negLog10Value` / `negLog2Value` to the P value that counts
+  (adjusted P or q value when corrected). Sheet "Volcano Plot": the effect (difference; geometric mean of ratios; mean rank
+  difference; sum of signed ranks; D) against -log10 of that value.
+- **CHI2 `calc.ciMethod`** WILSON and ASYMPTOTIC exist, but give the Wilson/Brown interval.
+- **EXTRACT_REARRANGE:** XY takes `xVariable`, `yVariable` and an optional `groupingVariable`; CONTINGENCY `rowVariable` and
+  `columnVariable` (counts of rows). Prism drops keys of `dataArrangement` it does not know when it saves, which tells real
+  names from guesses. XY layout: X ascending and distinct; a subcolumn per distinct Y of the whole variable, ascending, each
+  value in its own; a Y repeated at one X of one data set is lost (warning OVERLAPPING_VALUES). Refract keeps it in further
+  subcolumns. Levels that are numbers ascend in every format; text keeps its order of appearance.
+- **SELECT_TRANSFORM `rowFilters`:** only ">" and ">=" are known names of `logic`; a document with "<", "<=", "=" and "!=" **crashed
+  Prism**, so at least one of them is not a name. How `variableVariable` stores a comparison of two variables is not known. Refract
+  writes every condition as a filter of a disabled entry: A < B as "(B)-(A)" > 0, A = B as "-abs((A)-(B))" >= 0. Prism computes these
+  as Refract does (11 of 11).
+- **K_MEANS_CLUSTERING `distance.type`** other than EUCLIDIAN: the names are guesses, and Prism computes no K-means under script
+  control, so nothing here is checked against it. Refract: Lloyd's algorithm around medians (Manhattan), the minimizers of the sum
+  of |x - c|^p (Minkowski) or mean directions (cosine, correlation); checked against every partition of small data.
+
+## Post tests, matched three-way designs and residuals of the ANOVAs (E-anova-posttests)
+
+Checked by letting Prism 11.1 compute synthetic tables (its answers for a selection of them are in
+`tests/data/anova_prism.json`); only option values that Prism itself writes were sent. "Not checked" below means computed
+from the statistics alone.
+- **Test for trend (one-way):** `postTests.type` LINEAR_TREND_TEST, kept for ORDINARY_ANOVA and REPEATED_MEASURES_ANOVA
+  only (any other design falls back to NO_TESTS). `linearTrend`: the slope of the column number weighted by n, its SE from
+  the residual mean square, linear and nonlinear sums of squares, "alerting" R squared (of SS between columns) and
+  "effect size" R squared (of the total). Matched data use the residual df without the epsilon; with missing values the
+  contrast of the least-squares means.
+- **False discovery rate:** `fdr.test` BENJAMINI_HOCHBERG, BENJAMINI_YEKUTIELI, BENJAMINI_KRIEGER_YEKUTIELI, for one-way,
+  two-way and nested ANOVA. Prism calls the first two "Original FDR method (Benjamini and Hochberg)" and "Corrected FRD
+  method (Benjamini and Yekutieli)" (its spelling). BONFERRONI_DUNN is a method of all three.
+- **AICc (one-way):** `modelsComparisonAIC`, one mean against one for each group: n ln(SS/n) + 2K + 2K(K+1)/(n-K-1),
+  K = n - df + 1. Ordinary and complete matched data only.
+- **Contingency tables:** YATES_CONTINUITY_CORRECTED_CHI_SQUARE_TEST for 2 x 2 (a larger table gives no such test),
+  CHI_SQUARE_TEST_FOR_TREND for two columns and more than two rows (Cochran-Armitage, scores 1, 2, 3 ..., df 1). One tail
+  means half the P value for 2 x 2 tables only; elsewhere the choice is reset. Expected counts of 5 or less are small.
+- **Nested one-way ANOVA:** `anovaModel.multipleComparisons` with every correction of the ordinary one, df = subcolumns -
+  groups. The goodness of fit is that of the nested t test. `options.zeroRandomEffect` has the default
+  DO_NOT_OMIT_FROM_MODEL; its other name is not known.
+- **Two-way ANOVA:** SELECTED_VS_SELECTED applies to COMPARE_COLUMNS, COMPARE_ROWS and COMPARE_CELLS; within rows or columns
+  Prism resets it to ALL_VS_ALL. COMPARE_CELLS is reset to NO_TESTS for data matched by one factor. Prism then stores
+  NO_TESTS and keeps the warning POSTTEST_DISABLED.
+- **Tests of the residuals:** normality for ordinary one-way and two-way designs; heteroscedasticity (Spearman, |residual|
+  with the predicted value, one tail) for ordinary two-way designs. `goodnessOfFit` exists for mixed models only (AIC, AICc
+  and BIC in one-way ANOVA alone). `effectSizes` adds nothing under a script.
+- **Matched three-way designs** (`experimentalDesign`), the factors each subject goes through. The names mislead:
+
+  | Name REPEATED_MEASURES_ | Matched |
+  |---|---|
+  | BY_ROWS | rows, AC vs BD |
+  | BY_COLS_AB_CD | AB vs CD, AC vs BD |
+  | BY_COLS_AC_BD | rows, AB vs CD |
+  | BY_ROWS_AND_COLS_AB_CD | AC vs BD |
+  | BY_ROWS_AND_COLS_AC_BD | rows |
+  | BY_ALL_FACTORS | rows, AB vs CD, AC vs BD |
+
+  An eighth design (only AB vs CD matched) has no known name.
+- **Their analysis:** complete data, `repeatedMeasuresGlmAnovaModel`: each effect against its own interaction with the
+  subjects. Missing values, `repeatedMeasuresRemlAnovaModel`: REML with a variance for the subject and for its interaction
+  with each matched factor. Without sphericity the df are multiplied by the Geisser-Greenhouse epsilon; some of Prism's
+  epsilons belong to another effect of the same design (reproduced, see `three_way_rm.py`). A factor of two levels has
+  epsilon 1. **Differs:** with all factors matched and three or more rows Prism prints an epsilon below 1 for the two
+  two-level factors, whose rule was not found; Refract gives 1, the only possible value.
+- **Prism's REML stops early** in part of the matched two- and three-way designs with several variances: at Prism's own
+  variances Refract's criterion and F agree (1.8e-12, 3e-11), but Refract finds a better criterion. Those results differ.
+- **Three-way comparisons:** COMPARE_CELLS and COMPARE_ROWS (three or more rows), {method, comparisonCount, tests} without
+  individual P values. Ordinary: the residual of the ANOVA. Matched, no sphericity: paired or Welch t tests of the two means.
+  Not checked: selected pairs, FDR, Fisher's LSD, Bonferroni-Dunn, Newman-Keuls, another significance level, a changed
+  direction, tests of the residuals. With all interactions fitted they equal the two-way ANOVA's of the same cells.
+- **Sheets of the residuals** (`residuals.graphs`): "Residual plot" (predicted Y, residual), "Homoscedasticity plot"
+  (|residual|), "QQ plot" (actual, predicted = SD x normal quantile of (rank - 0.5)/n, equal residuals at their mean rank)
+  and "Heat map plot". One-way equals Prism's stored sheets (3e-14); two-way, three-way and nested are not checked.
+  "Mul. comp. CI plot" holds the difference and its two limits, stored as distances.
+- **Multifactor ANOVA** (Prism computes none under a script; the bundled samples' stored results are matched):
+  `postTests.betweenFactorList` [{varIdx}] are the factors whose levels are combined and compared, `withinFactorList` those
+  within whose levels it happens, `withinAsSingleFamily` whether that is one family; the blocks `pairwiseTests.allVsAll`,
+  `ctrlVsAll`, `selVsSel`; Q in percent. Means are least-squares means. All pairs, selected pairs, families and FDR are
+  checked against the two-way ANOVA on the same data.
+- **Random factors:** `effectType` "RANDOM" and the result key `remlModel` are Refract's guesses (Prism's names are not
+  known), so Prism may ignore them. REML with a variance for each random term, Satterthwaite df. Balanced data give the F
+  and df of the expected mean squares; -2 log L of unbalanced data equals statsmodels'.
+
+## Models on Multiple-variables tables (E-reg)
+
+Method: synthetic tables written by Refract and computed by Prism 11.1 (192 regressions and PCAs, 12 lines through a
+point, 20 robust fits), compared field by field. Tests: tests/test_models_prism.py (48 of them, every field to 1e-9; the reference
+values are in tests/data/prism_models.json), tests/test_model_terms.py.
+
+- **Terms** (`model.modelDef[].componentType`, the same in linear, Poisson, logistic and Cox regression):
+
+  | Name | Term | Written in the results |
+  |---|---|---|
+  | INTERCEPT, ADDITIVE | intercept, main effect | `A`, `G[mid]` |
+  | MULTIPLICATIVE | product of 2 or 3 variables; a repeated one is a power | `A : B`, `A : G[mid]` |
+  | TRANSFORM_X2, TRANSFORM_X3 | square, cube | `A^2`, `A^3` |
+  | TRANSFORM_SQRT, TRANSFORM_LN, TRANSFORM_LOG10, TRANSFORM_EXP | function of one variable | `sqrt(A)`, `ln(A)`, `log(A)`, `exp(A)` |
+
+  Prism silently drops a term of another name (about 280 tried) and a product of 1 or 4 variables. In a product of
+  categorical variables the last one's levels run fastest. A model without an intercept still leaves the
+  reference level out. A term with two or more categorical variables empties `anovaTable.componentList`.
+  A value without a logarithm or root: status INVALID_IV (Refract names the row).
+- **Reference level:** `referenceLevelType` AUTO_FIRST_LEVEL, AUTO_LAST_LEVEL or MANUAL (referenceLevelValue).
+  `variableInfo` should list every variable of the table; a Cox analysis without some gets the warning
+  NEW_VARIABLE.
+- **`model.weighting.type`** is NO_WEIGHTING, Y, Y2 or YK (with `k`), not the names nonlinear regression uses.
+  Weights are 1/|predicted Y|^k, renewed until the estimates change by less than about 1.5e-6. The sums of squares
+  of single terms are Wald quadratic forms.
+- **`regressionType`** LS or POISSON. Poisson: pseudo R2 = 1 - deviance / null deviance, dispersion = Pearson
+  chi2 / df, deviance residuals (blank where Y = 0); Y that is no count: status INVALID_DATA_POISSON.
+- **Switches:** without calcCI there is no `ci`, and the parameter tests become Wald tests; with it and the profile
+  likelihood they are likelihood-ratio tests. The results hold everything whatever the diagnostics switches say:
+  those choose what the results page shows.
+- **`modelComparison`** {method NO, STAT_TEST or AIC_TEST, alpha, modelToCompare}: F test (linear) or
+  likelihood-ratio test, or AICc (Cox: AIC), on the rows complete for both models. Statuses CALCULATED,
+  MODELS_EQUAL_DF, SIMPLE_MODEL_FITS_BETTER, COMPLETED_VS_NOT_CONVERGED; an empty second model: INVALID_EQUATION.
+  The sheets, graphs and predictions are those of the preferred model.
+- **`interpolation.pointsList`** [{title, pointDef [{variable, valueType, value}]}]; valueType AUTO, MANUAL,
+  AUTO_MEAN, AUTO_MIN, AUTO_MAX, AUTO_FIRST_LEVEL, AUTO_LAST_LEVEL. Logistic regression has none; its sheet
+  "Row prediction" covers the rows without an outcome. Cox: survival S0(t)^HR at each point's time.
+- **Residual graphs:** ACTUAL_VS_PREDICTED, Y_VS_RESIDUAL, QQ_PLOT (normal quantiles of (i - 1/2)/n at the
+  residuals' mean and SD), ROW_VS_RESIDUAL (rows count from 0), Y_VS_ABS_RESIDUAL.
+- **Cox, tiesMethod EXACT:** the marginal exact likelihood of Kalbfleisch and Prentice. The interval of Harrell's C
+  uses the variance of Kang et al. (2015).
+- **Principal component regression:** `calc.regression` {run, dependentVariable}, results in `pcr` (absent where Y is
+  constant or not chosen). Prism has no supplementary variables: further variables only label, colour or size the
+  points of its graphs.
+- **Robust fit (nonlinear regression ROBUST, and the first step of ROUT):** Marquardt's method from the
+  least-squares fit. Each step: s = RSDR of the residuals, weights 1/(1 + (r/s)^2), the diagonal of J'WJ times
+  (1 + lambda), lambda 0.001 and then a tenth of it each time. It stops after 5 steps in a row that change
+  sum log(1 + (r/s)^2), at the scale after the step, by less than 1e-6 of it (criteriaType MEDIUM; STRICT: 5
+  steps, 1e-10; QUICK: 2 steps, 1e-4). 20 fits: at most 5e-9 off with MEDIUM or STRICT, 1e-5 with QUICK. As many points as
+  parameters: PERFECT_FIT, no rsdr. A parameter whose step would
+  leave its bounds goes half way to the bound, as in the least-squares fit (seen there, not checked for robust fits).
+- **A line forced through (x0, y0), interval of X:** with e the estimate, u = mean X - x0, S0 = sum (X - x0)^2,
+  Sxx about the mean, T = t Sy.x and g = T^2 / (b^2 S0), Prism's ends are
+  [e - g u +/- (T/|b|) sqrt((e - u)^2 / Sxx + (1 - g)/n)] / (1 - g): 44 ends to 1.5e-14. With a negative root it
+  is the whole line, with g > 1 a half-line. This mixes X and X - x0, so the interval changes when all X are
+  shifted. Refract keeps the interval that follows from the slope and gives Prism's in a note
+  (`PRISM_FORCED_X` in xy_basic.py switches).
+- **Known deviations:**
+  - *Dunnett's critical value*, rule not found. Prism takes 1 - alpha rounded up to 4 decimals (alpha 0.0497,
+    0.04975 and 0.0498 share one value). The exact P at Prism's value is off by a smooth amount (-2.4e-5 at
+    alpha 0.05, 4 groups of 5; -6.3e-6 above 0.054) with a jump near c = 2.555. That looks like a coarse
+    quadrature with an exact root; the secant, regula falsi, Illinois, Ridders and Brent methods on the exact
+    function do not give it. Refract keeps the exact root.
+  - *Predictions by a preferred second model* with a variable the first lacks: Prism's are wrong (not reproduced).
+  - *Cox baseline* with alpha below about 1e-10: Prism's value is inaccurate.
+  - *Collinear terms:* Prism returns NOT_CONVERGED with every value undefined; Refract refuses and says why.
+  - *Survival curves of groups* (`graph.survivalCurves`, `logMinusLogPlot` with values): Prism returns nothing under
+    script automation, so they are unchecked. Refract does not write them and has its own table "Survival at
+    entered points".
+- **Automatic choice of terms** is Refract's own: Prism has none. It fills in an ordinary `modelDef`.
+
+## Bar spacing (E-bar-spacing, 2026-12-30)
+
+All in bar widths, for upright and horizontal column and grouped graphs:
+
+- `0x0013` +16 (u16): a bar's width in 1/600 inch when Prism drew the graph; +18: the gap between bars in
+  percent of it (50); +36: what is added between groups, in percent (100); +47 bit 0x40: a group has no room
+  for its missing values (the group then stands closer to its neighbours).
+- `0x8028` +102 (u16): the gap after this data set in percent of the graph's gap.
+- The first and last bar are half a bar from the axis's ends. With gaps of one's own it can be less (0.1 and
+  0.25 seen), which is not stored: it follows from the axis's length and the stored width.
+- With one data set, one row, or bars drawn over each other nothing is added between groups. Data sets with
+  arrangement 0 are blocks of their own: the added gap is between blocks.
+
+## Directions, colours and texts of a graph (2026-12-30)
+
+- **`0x0031`** (i32) after a text (0x8020 type 2) or legend entry (type 12): its angle in 0.1 degree, counterclockwise.
+  900 on a legend entry: it reads bottom up, the symbol below its text. A text at another angle keeps the level
+  text's box; the turned text starts at that box's top left.
+- **`0x8025` +26** of the right Y axis: 0x40, its numbers read bottom up (one graph).
+- **Legend entries** name their plot: `0x002F` (u16) = `0x8028` +0. `0x8028` +58 bit 0x08 set: the entry follows the data
+  set's title; clear: it has a text of its own. Bit 0x02: it is in the legend.
+- **`0x802B` +8** bit 0x4000: Prism writes the text itself (a graph's title is then the sheet's).
+- **Colours in the property store:** `IPGAxis_Array[axis][segment] IPGAxSeg::textcolor` (the labels; `0x8025` +44 is a
+  copy, not always kept up), `PCFF_LineStyle::linecolor` of the axes' objects (copy `0x0023` +4),
+  `PCFF_Graph::bkgndcolor` (the page).
+- **Places of titles and legend:** `0x0084`, `0x002F` and `0x0030` say where Prism put them. Prism lays them out again
+  and rewrites these fields, so a move made in Refract cannot be stored for it (three attempts). The same holds
+  for raised and lowered characters in titles.
+- **Upright brackets:** when the label's anchor (the third `0x00D9`) lies beside both ends and between their heights,
+  the bar stands upright at the anchor's X.
+- **Row titles beside the points** of a column scatter graph: `0x00A1` +4 = 1, 10 pt, 2.9 pt from the symbol.
+- **ROC curves:** a plot whose data set is -1 (`0x009C` +313) is the diagonal, 0.36 pt (width code 7), dashed 3:2.
+- **Heat maps:** the plot rectangle is the cells' area. The colour bar is `0x80FA` type 16 (box at +10), its labels
+  type 2, listed in `0x00F9` (+56 their number, +60 entries of 1, text id, offset from the bar's top). `0x80F4` +128:
+  decimals of the values written in the cells (-1: none), +180 their size, +168 bit 0x01: letters under the columns,
+  else the data sets' titles. `0x8025` +27 of the first Y segment = 1: row numbers, else row titles.
+
+## Curve fits: weights, equations, diagnostics (E-fit)
+
+Method: about 300 fits of synthetic data written by Refract, computed by Prism 11.1 and compared number by
+number. Reference values and tests: tests/curve_fits.json, tests/equation_language.json,
+tests/test_curve_fits.py, tests/test_equation_language.py, tests/test_fit_options.py.
+
+- **Weights (`method.weighting`):** 1/Y, 1/Y^2 and 1/Y^K divide by |Y| of the *curve*, renewed until the fit
+  no longer changes; 1/X and 1/X^2 by |X|; 1/SD^2 by the SD entered in a mean/SD/N table (nowhere else).
+  Replicates are weighted one by one. Reported: `r2Weighted`, `adjR2Weighted`, `ssWeighted`; Sy.x, AICc,
+  covariance, tests of the residuals and bands use the weighted residuals. A prediction band has the
+  variance s^2 |Y|^K. ROBUST, POISSON and DO_NOT_FIT ignore the weights (with 1/Y chosen Prism's Poisson
+  intervals still move, mostly by up to 0.2 %, one lower limit by about 10 %; Refract's do not).
+- **X = 0 with 1/X, or no SD:** the model is WEIGHTING_IMPOSSIBLE and its curve is blank.
+- **Profile likelihood with weights that follow the curve:** each point of the profile has weights of its own
+  curve; but for an equation linear in its parameters Prism gives the symmetrical (Wald) interval.
+- **Mean, SD or SEM, N tables:** each mean counts N times, and the scatter within the means enters SS and df.
+- **ROUT with weights:** the robust fit is unweighted, the outlier search uses the weighted residuals. In a
+  comparison of models a point flagged by either model is left out of both.
+- **Poisson regression:** needs whole numbers (else INVALID_DATA_POISSON); deviance, dispersion, pseudo R2,
+  profile limits from chi-square; two models are compared by the likelihood ratio (`lrTest`).
+- **Robust fits** are not compared: the F test is UNKNOWN.
+- **Flags (`flagging`):** a model past a limit is UNCERTAIN. The outlier flag is raised by *fewer* outliers than
+  the limit; normality by D'Agostino-Pearson, Shapiro-Wilk or Kolmogorov-Smirnov, not Anderson-Darling; curve
+  deviation only by the replicates test; dependency only when dependency is reported.
+- **`confidence.ambiguityTestMethod` PAR_DEPENDENCY:** AMBIGUOUS or UNSTABLE from the dependencies above 0.9999.
+- **`calcCIForAmbiguous`:** has no effect: results and exported sheets are the same with it on and off, so
+  Refract does not offer it.
+- **Transforms:** SYMMETRICAL ones have an SE, and an interval only with Wald intervals; ASYMMETRICAL ones the transformed limits of
+  their parameter; one that depends on two fitted parameters has a value alone.
+- **How the least-squares fit gets from the initial values to its optimum:** Marquardt's method, the diagonal
+  of J'J times (1 + lambda), lambda 0.001, a tenth of it after each accepted step (SS does not rise) and ten
+  times it after a refused one. A parameter whose step would reach or pass its bound goes half way to the bound. It stops
+  after 5 steps in a row that change SS by less than 1e-6 of it (MEDIUM). 47 two-phase fits (decay2, assoc2): the
+  same optimum in all, the same number of steps and parameters to 1e-12 in most. In one of them (assoc2, KFast 359, UNSTABLE)
+  it is a poor optimum, 6.7 % above the best SS. Refract searches in its own way too and keeps the lower SS of
+  the two. Where a second start fits a two-phase curve at least 2 % better still, the numbers stay
+  Prism's and the report names the better initial values (docs/experiments.md, E-twophase-start).
+- **Interpolation:** `xOutputFormat` STACKED writes one column of X per data set, REPLICATES one per
+  subcolumn. INTERPOLATION and SIMPLE_LINEAR_REGRESSION (`calc.interpolation`) have the same sheets.
+- **Equation language:** `^` from the left (2^3^X = (2^3)^X) and before a minus (-X^2 = -(X^2)); NOT binds the
+  next value only; AND before OR; ROUND away from zero; MOD has the sign of the divisor; NORMINV has the right
+  tail by default, NORMDIST, ZDIST and ZINV the left; PERC(X) = X/100; Bessel functions of whole orders. A
+  name has at most 13 characters. Two lines that give one data set the same name: INVALID_EQUATION.
+- **`<A>` prefixes and `initialValues` go by the place of the data set in the table**, not among those analysed.
+- **A parameter that the lines of a data set do not use:** `{"status": "UNDEFINED_ON_DS", "dsList": [i]}`.
+- **The order of `parameters`:** in several equations Prism swapped the names of two parameters when they
+  were not stored in the order in which the definition first uses them. Refract writes that order.
+- **Prism's own slips, not copied:** `B0+-X^2` and a continued line `B0+ \` / `X*H` give wrong curves;
+  the cleaned data of replicates averages without leaving the outlier out; AICc between robust fits is
+  reported as calculated with a difference of 0.
+- **Where Refract differs:** Y = 0 with 1/Y^2 (both curves are pinned to that point; Prism then adds 1 to SS and
+  calls the slope UNSTABLE); a few more points are outliers in Prism with weights and mean/SD/N tables; Prism has
+  the Curve sheet twice, for a linear and a logarithmic axis, Refract once; a continued line may end in LF.
+- **Not measured:** prediction bands with 1/X and 1/X^2 (|X|^K is assumed), and fits with a parameter that a
+  data set does not use. **Never write such a fit for Prism to compute** (a declared parameter without
+  effect, LS or ROBUST), nor an equation with an undeclared name: Prism 11.1 crashed on both.
+- **Residual graphs:** `graph.residualPlots` knows QQ_PLOT and ACTUAL_VS_PREDICTED; the names of the others are
+  not known.

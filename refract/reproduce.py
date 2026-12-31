@@ -96,6 +96,17 @@ def _anchored_rows(spec: dict, rows: list[list[str]]) -> dict[int, int]:
     return moved
 
 
+def _edited_series(cells: list[str], series: dict) -> bool:
+    """Whether an X column written from a series (a start and a step) no longer holds it: X values were
+    typed, or rows deleted, inserted or moved (an X left blank in an added row goes on with the series)."""
+    for r, c in enumerate(cells):
+        want = series["start"] + r * series["interval"]
+        v = to_number(c)
+        if c.strip() and (v is None or not math.isclose(v, want, rel_tol=1e-12, abs_tol=abs(series["interval"]) * 1e-9)):
+            return True
+    return False
+
+
 def load_table(spec: dict, csv_path: str) -> DataTable:
     """The data table of `spec` (written by refract.export_scripts.table_spec)
     with the cells of its CSV: each CSV column is one subcolumn, in the order
@@ -107,7 +118,8 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
     CSV's). Excluded values follow their rows: a row holding one is found
     again by its cells where rows above it were deleted, inserted or moved,
     and loading stops with a ValueError when that row is gone, edited or
-    repeated (_anchored_rows)."""
+    repeated (_anchored_rows). X values made from a series stay one unless
+    they were edited (_edited_series)."""
     with open(csv_path, newline="", encoding=ENCODING) as f:
         rows = list(csv.reader(f))[1:]  # the first row: column titles
     cols: dict[tuple, list[str]] = {}
@@ -130,9 +142,12 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
             return _dataset(d, d["cells"])
         return _dataset(d, subcolumns(name, 0, d["subcolumns"]), moved)
 
+    x = part("x")
+    if x is not None and x.generated is not None and _edited_series(cols.get(("x_series", 0, 0), []), x.generated):
+        x.subcolumns, x.generated, x.format = [cols[("x_series", 0, 0)]], None, "y_single"
     sets = [_dataset(d, subcolumns("set", i, d["subcolumns"]), moved) for i, d in enumerate(spec["datasets"])]
     return DataTable(spec["title"], spec["kind"], spec["data_format"], sets, n_rows,
-                     replicates=spec["replicates"], row_titles=part("row_titles"), x=part("x"),
+                     replicates=spec["replicates"], row_titles=part("row_titles"), x=x,
                      subcolumn_titles=part("subcolumn_titles"), sheet_uid=spec.get("sheet_uid"),
                      table_uid=spec.get("table_uid"))
 

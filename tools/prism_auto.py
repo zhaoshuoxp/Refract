@@ -157,7 +157,7 @@ def window_texts() -> str:
 
 def press_return() -> None:
     _osa('tell application "System Events" to tell process "Prism" to set frontmost to true')
-    _osa('tell application "System Events" to keystroke return')
+    _osa('tell application "System Events" to if frontmost of process "Prism" then keystroke return')
 
 
 def recover() -> None:
@@ -191,7 +191,8 @@ def _run_script(d: str, name: str, text: str, done_marker: str, timeout: float, 
     script = os.path.join(d, name)
     with open(script, "w", encoding="utf-8") as fh:
         fh.write(text)
-    subprocess.run(["open", "-a", APP, script], check=True)
+    # without macOS's question whether to reopen the windows after a crash (it would wait for an answer)
+    subprocess.run(["open", "-a", APP, script, "--args", "-ApplePersistenceIgnoreState", "YES"], check=True)
     last, last_t, nudges = None, time.time(), 0
     while True:
         time.sleep(0.3)

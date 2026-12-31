@@ -80,7 +80,7 @@ class Gallery(QListWidget):
             lay = qt.layout(g)
             img = qt.to_image(g, fit(lay.width, lay.height), lay=lay)
         else:
-            page = PL.page(p, i, self.doc.archive, paper=True) if kind == "layouts" else \
+            page = PL.page(p, i, self.doc.archive, True, self.doc.prism_graph) if kind == "layouts" else \
                 PG.native_page(p.native_layouts[i], self.doc.graph_for)
             img = PG.to_image(page, fit(page.width, page.height))
         img.setDevicePixelRatio(dpr)

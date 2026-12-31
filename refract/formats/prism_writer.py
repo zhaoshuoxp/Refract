@@ -34,7 +34,7 @@ from . import bundle as B
 from . import bundle_builder as BB
 from . import cellmeta
 from .bundle_builder import new_token
-from .prism_reader import _title, read_table
+from .prism_reader import _plain, _title, read_table
 from .zipio import ZipArchive, write_atomic
 
 
@@ -193,8 +193,7 @@ def _refit_formatting(rich: dict, old_len: int, new_len: int) -> None:
             a, b = int(first), int(last or first)
         except (KeyError, TypeError, ValueError):
             return  # a form not seen before: left as stored
-        if b >= old_len - 1:
-            b = new_len - 1
+        b = new_len - 1 if b >= old_len - 1 else min(b, new_len - 1)
         if a <= b:
             runs.append({**f, "range": f"{a}~{b}" if "~" in str(f["range"]) or a != b else str(a)})
     if runs:
@@ -259,6 +258,31 @@ def _structure(arc: ZipArchive, t: DataTable) -> list[str]:
     return touched
 
 
+def _default_subcolumn_titles(arc: ZipArchive, t: DataTable) -> list[str]:
+    """A nested table's subcolumn titles that are default names ("<data set title> <n>", from the titles
+    the bundle still holds) follow a renamed data set; titles of their own stay."""
+    u = B.get_json(arc, f"data/sheets/{t.sheet_uid}/sheet.json")["table"].get("subcolumnTitlesDataSet")
+    name = f"data/sets/{u}.json"
+    if not u or not arc.has(name):
+        return []
+    j = B.get_json(arc, name)
+    changed = False
+    for e in j.get("titles") or []:
+        c = e.get("column") if isinstance(e, dict) else None
+        if not isinstance(c, int) or not 0 <= c < len(t.datasets):
+            continue
+        old = _title(B.get_json(arc, f"data/sets/{t.datasets[c].uid}.json")) or ""
+        new = t.datasets[c].title or ""
+        for r in e.get("replicates") or []:
+            k = r.get("replicate") if isinstance(r, dict) else None
+            if old != new and isinstance(k, int) and _plain(r.get("name")) == f"{old} {k + 1}":
+                r["name"] = {**r["name"], "string": f"{new} {k + 1}"} if isinstance(r["name"], dict) else f"{new} {k + 1}"
+                changed = True
+    if changed:
+        B.put_json(arc, name, j)
+    return [name] if changed else []
+
+
 def write_table(arc: ZipArchive, t: DataTable) -> list[str]:
     """Write one table into the archive. Returns the entries touched."""
     if t.table_uid is None or t.sheet_uid is None:
@@ -267,7 +291,7 @@ def write_table(arc: ZipArchive, t: DataTable) -> list[str]:
         fmt = t.raw_sheet["table"].get("xDataSetFormat") or (t.x.raw or {}).get("format") or "y_single"
         if len(t.x.subcolumns) != subcolumns_for(fmt):
             raise ValueError(f"{t.title}: X column count does not match the saved table format")
-    touched = _structure(arc, t)
+    touched = _structure(arc, t) + _default_subcolumn_titles(arc, t)
     base = f"data/tables/{t.table_uid}"
     BB._put(arc, f"{base}/data.csv", write_csv(_rows(stored(t))))
     touched.append(f"{base}/data.csv")

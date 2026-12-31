@@ -3,6 +3,10 @@ extension (.pzt can be XML, ZIP or legacy binary; prismbinder §1)."""
 
 from __future__ import annotations
 
+import struct
+import zlib
+from xml.etree.ElementTree import ParseError
+
 from ..model.document import Graph, Project
 
 
@@ -18,6 +22,14 @@ def sniff(data: bytes) -> str:
 
 
 def open_document(path_or_bytes: str | bytes) -> Project:
+    """The document in a file or its bytes; ValueError, saying what is wrong, for one that cannot be read."""
+    try:
+        return _read(path_or_bytes)
+    except (LookupError, TypeError, AttributeError, UnicodeDecodeError, struct.error, zlib.error, ParseError) as e:
+        raise ValueError(f"the file is damaged, or not one Refract can read ({type(e).__name__}: {e})") from e
+
+
+def _read(path_or_bytes: str | bytes) -> Project:
     if isinstance(path_or_bytes, bytes):
         data = path_or_bytes
     else:

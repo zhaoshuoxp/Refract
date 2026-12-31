@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .fit_report import Name, arrange
+
 # ---------------------------------------------------------------- formatting
 
 
@@ -44,7 +46,8 @@ class Style:
 
 COUNTISH = ("Count", "Analyzed", "Skipped", "Values", "Replicates", "count")
 INT_KEYS = {"n", "n1", "n2", "df", "dfNumerator", "dfDenominator", "count", "levelCount", "pointCount",
-            "matchedCount", "missingCount", "comparisonCount", "significantCount", "rank"}
+            "matchedCount", "missingCount", "comparisonCount", "significantCount", "rank", "rowsTotal", "parTotal", "tiesCount",
+            "eventsCount", "censoredCount"}
 
 
 def number(v: Any, s: Style, key: str = "") -> str:
@@ -186,6 +189,13 @@ LABELS = {
     "censoredCount": "Censored", "impossibleDataRowCount": "Rows with impossible data",
     "xValuesAnalyzed": "X values analyzed", "yValuesAnalyzed": "Y values analyzed",
     "yValuesSkipped": "Y values skipped", "pointsAnalyzed": "Points analyzed", "pointsSkipped": "Points skipped",
+    "negLog10Value": "-log10 of it", "negLog2Value": "-log2 of it",
+    "r2Weighted": "Weighted R squared", "adjR2Weighted": "Weighted adjusted R squared",
+    "ssWeighted": "Weighted sum of squares", "pseudoR2": "Pseudo R squared", "rsdr": "Robust SD of the residuals (RSDR)",
+    "pointsAboveCount": "Points above the curve",
+    "pointsBelowCount": "Points below the curve", "runsCount": "Runs",
+    "homoscedasticityTest": "Test for homoscedasticity", "sdReplicates": "SD of the replicates",
+    "sdLackOfFit": "SD lack of fit", "se": "SE",
     "lfv": "Sum of squares", "isDiscovery": "Discovery?", "qValue": "q value", "ciMethod": "CI method",
     "allTestsPassed": "Passed all tests?", "variation": "% of total variation",
     "differenceBetweenColMeans": "Difference between column means",
@@ -214,6 +224,23 @@ LABELS = {
     "outcome0Label": "Outcome 0 (reference) level", "outcome1Label": "Outcome 1 (event, modelled) level",
     "outcome0Count": "Outcome 0 (reference) count", "outcome1Count": "Outcome 1 (event) count",
     "meanOfLogRatios": "Mean of log10 ratios",
+    # ANOVA: comparisons, residuals, models compared (E-anova-posttests)
+    "familyCount": "Number of families", "comparisonPerFamilyCount": "Comparisons per family", "treatmentCount": "Number of groups",
+    "normalityTests": "Normality of the residuals", "spearmanTestForHetroscedasticity":
+    "Spread of the residuals against the predicted value (Spearman)", "pValueKind": "Kind of P value",
+    "modelsComparisonAIC": "One mean for all groups, or one for each? (AICc)", "aic": "AICc", "AICc": "AICc",
+    "aicDifference": "Difference in AICc", "probability": "Probability it is correct",
+    "probabilitiesRatio": "Ratio of the probabilities", "preferredModelName": "Preferred model",
+    "linearTrend": "Test for linear trend", "slopeSE": "SE of slope", "r2Alerting": "R squared (alerting)",
+    "r2effectSize": "R squared (effect size)", "K2": "K2", "A2": "A2", "matchedFactorVsColABCDFactor": "Matched factor vs (AB vs CD)",
+    "matchedFactorVsColACBDFactor": "Matched factor vs (AC vs BD)",
+    "ordinaryModel": "ANOVA", "remlModel": "Mixed model (REML)", "partialEta2": "Partial eta squared", "CohenF": "Cohen's f",
+    "chiSquareTestYatesCorrection": "Chi-square test with Yates' correction", "chiSquareTestForTrend": "Chi-square test for trend",
+    # multiple regression
+    "parTotal": "Parameters", "casesParRatio": "Rows per parameter", "tiesCount": "Tied events", "eventsCount": "Events",
+    "censoredEventsRatio": "Censored / events", "censoredObservationsRatio": "Censored / rows analyzed",
+    "eventsParRatio": "Events per parameter", "observationsParRatio": "Rows per parameter",
+    "observations0ParRatio": "Rows of outcome 0 per parameter", "observations1ParRatio": "Rows of outcome 1 per parameter",
 }
 NAMES = {"tukey": "Tukey", "dunnett": "Dunnett", "dunnet": "Dunnett", "welch": "Welch", "brown": "Brown",
          "forsythe": "Forsythe", "bartlett": "Bartlett", "mann": "Mann", "whitney": "Whitney",
@@ -237,6 +264,8 @@ JOIN = [("Mann Whitney", "Mann-Whitney"), ("Brown Forsythe", "Brown-Forsythe"),
 
 
 def label(key: str) -> str:
+    if isinstance(key, Name):
+        return str(key)
     if key in LABELS:
         return LABELS[key]
     words = re.findall(r"[A-Z]{2,}(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|[A-Z]|\d+", key) or [key]
@@ -253,7 +282,8 @@ def label(key: str) -> str:
     return s[:1].upper() + s[1:]
 
 
-SPECIAL = {"undefined": "Undefined", "+inf": "Infinity", "-inf": "-Infinity", "inf": "Infinity"}
+SPECIAL = {"undefined": "Undefined", "+inf": "Infinity", "-inf": "-Infinity", "inf": "Infinity",
+           "CONVERGED": "Converged"}
 
 
 def enum_text(v: str) -> str:
@@ -287,6 +317,8 @@ def is_entry(v) -> bool:
 def entry_title(ident) -> str:
     if isinstance(ident, list):  # a pair, e.g. the groups of a hazard ratio
         return " / ".join(entry_title(x) for x in ident)
+    if isinstance(ident.get("var"), dict):  # the levels of a multifactor ANOVA's factors
+        return ":".join(str(e.get("value", "")) for e in ident["var"].get("factorList") or []) or "?"
     parts = []
     for k in ("row", "col", "model"):
         x = ident.get(k)
@@ -318,7 +350,8 @@ def ci_label(key: str, v: dict) -> str:
         if base.startswith(head):
             base = "CI of " + base[len(head):]
     if isinstance(lv, int | float):
-        pct = lv * 100 if lv <= 1 else lv
+        # stored in percent, as a fraction, or (observed vs expected) as the alpha of the interval
+        pct = lv if lv > 1 else 100 * (1 - lv if lv < 0.5 else lv)
         return f"{pct:g}% {base}" if base.startswith("CI") else f"{base} ({pct:g}% CI)"
     return base
 
@@ -364,6 +397,17 @@ STATUS_REASON = {  # a nested test's or fit's status string, as a reason a reade
     "INVALID": "Not calculated",
     "INTERRUPTED": "Not calculated: the fit did not converge",
     "UNKNOWN": "Not calculated",
+    # a family of comparisons with a pair that cannot be tested
+    "INVALID_INDIVIDUAL_TTEST": "Some pairs cannot be tested; the correction of the others counts them too",
+    "CORRECTION_NOT_APPLICABLE": "The P values cannot be corrected, as some pairs cannot be tested",
+}
+
+
+WARNING_REASON = {
+    "POSTTEST_DISABLED": "There are no multiple comparisons: with this matching, these means have no single error to be "
+                         "compared with. Compare the cell means within each row or within each data set instead",
+    "Y_NOT_VALID_CODE": "Some rows have a code that is neither a death nor a censored subject: they are left out",
+    "OVERLAPPING_VALUES": "Some Y values repeat at one X of one data set: Prism's table keeps one of them, this one keeps all",
 }
 
 
@@ -440,7 +484,7 @@ def _rows(d: dict, s: Style, level: int = 0, path: str = "") -> list[Row]:
             continue
         if k in SKIP:
             if k == "status" and isinstance(v, str) and v not in ("VALID", "COMPLETED"):
-                out.append(Row("Note", [enum_text(v)], level, path=here))
+                out.append(Row("Note", [status_text(v)], level, path=here))
             continue
         if is_entry(v):
             name, v = entry_title(v["id"]), v["value"]
@@ -511,12 +555,25 @@ def _cells(v, s: Style, key: str = "") -> dict[str, str]:
     return out
 
 
-def _row_table(title: str, rows: list[tuple[str, dict]], s: Style) -> Table:
-    """One row per item, the union of their cells as columns (first-seen order)."""
-    cells = [(name, _cells(v, s)) for name, v in rows]
+def _reason(v) -> str:
+    """Why a comparison or a term of an ANOVA has no result; "" when it has one."""
+    if isinstance(v, dict) and any(k.startswith("pValue") and is_p(p) and isinstance(p["value"], int | float)
+                                   for k, p in v.items()):
+        return "All differences are equal: their standard deviation is zero" if v.get("status") == "SD_ZERO" else ""
+    for x in (v, v.get("fTest")) if isinstance(v, dict) else ():
+        if isinstance(x, dict) and isinstance(x.get("status"), str) and x["status"] not in OK_STATUS:
+            return status_text(x["status"])
+    return ""
+
+
+def _row_table(title: str, rows: list[tuple[str, dict]], s: Style, reasons: bool = False) -> Table:
+    """One row per item, the union of their cells as columns (first-seen order); reasons: and why one has none."""
+    cells = [(name, {**_cells(v, s), **({"Note": why} if reasons and (why := _reason(v)) else {})}) for name, v in rows]
     cols: list[str] = []
     for _n, c in cells:
         cols += [k for k in c if k not in cols]
+    if reasons and "Note" in cols:  # last, beside the empty cells it explains
+        cols.append(cols.pop(cols.index("Note")))
     return Table(title, cols, [Row(n, [c.get(k, "") for k in cols]) for n, c in cells])
 
 
@@ -550,6 +607,9 @@ def _pairs(tests: dict) -> list[tuple[str, dict]]:
     out = []
     for e in tests.values():
         if not is_entry(e):
+            continue
+        if isinstance(e["id"], list):  # keyed by the pair itself (multifactor ANOVA)
+            out.append((" vs. ".join(entry_title(q) for q in e["id"]), e["value"]))
             continue
         a = entry_title(e["id"])
         for f in (e["value"] or {}).values():
@@ -588,6 +648,25 @@ def _display(o, ci_level):
             out[k] = {**out[k], "level": 95.0}
     if is_ci(out.get("medianSurvivalCI")) and isinstance(ci_level, int | float):
         out["medianSurvivalCI"] = {**out["medianSurvivalCI"], "level": float(ci_level)}
+    table = out.get("anovaTable")
+    if isinstance(table, dict) and isinstance(table.get("fixedEffects"), list):  # a multifactor ANOVA's list of terms
+        terms = {Name(e.get("name", "")): {k: 100 * v if k == "variation" else v for k, v in e.items() if k != "name"}
+                 for e in table["fixedEffects"]}  # (stored as a fraction)
+        if "residuals" not in table:  # a mixed model: F tests only
+            out = {("fixedEffects" if k == "anovaTable" else k): v for k, v in out.items()}
+            out["fixedEffects"] = terms
+        else:
+            out["anovaTable"] = {**terms, **{k: table[n] for k, n in (("residual", "residuals"), ("total", "total")) if n in table}}
+    if isinstance(out.get("randomEffects"), list):
+        out["randomEffects"] = {Name(e.get("name", "")): {k: v for k, v in e.items() if k != "name"} for e in out["randomEffects"]}
+    if isinstance(out.get("modelsComparisonAIC"), dict):
+        out["modelsComparisonAIC"] = {k: {a: b for a, b in v.items() if a != "key"} if isinstance(v, dict) else v
+                                      for k, v in out["modelsComparisonAIC"].items() if k not in ("isRun", "preferredModelKey")}
+    rank = out.get("spearmanTestForHetroscedasticity")
+    if isinstance(rank, dict) and "pValue" in rank:  # the P value once
+        out["spearmanTestForHetroscedasticity"] = {
+            **{k: v for k, v in rank.items() if k not in ("pValueExactOneTailed", "pValueApproximateOneTailed")},
+            "pValueKind": "One-tailed, by the t approximation"}
     test, pairs = out.get("ratioPairedTTest"), out.get("ratioOfPairs")
     if isinstance(test, dict) and test.get("status") == "SD_ZERO" and isinstance(pairs, dict):
         g, m1, m2 = (pairs.get(k) for k in ("geometricMeanOfRatios", "meanOfLog1", "meanOfLog2"))
@@ -611,14 +690,17 @@ ONE_TAILED = {"unpairedTTestModel", "welchTTestModel", "pairedTTestModel", "rati
               "wilcoxonTestModel"}  # the two-sample tests that have a direction (Kolmogorov-Smirnov has none)
 
 
+TABLE_TESTS = {"fisherExactTest", "chiSquareTest", "chiSquareTestYatesCorrection", "chiSquareTestForTrend"}
+
+
 def _tails(content: dict, params: dict | None) -> str:
     """Whether the P value is one- or two-tailed, as computed ("": a result without that choice). A
     contingency table larger than 2 x 2 is two-tailed whatever was asked for."""
     tail = (((params or {}).get("options") or {}) if isinstance(params, dict) else {}).get("pValueTailType")
-    if tail is None or not (ONE_TAILED | {"fisherExactTest", "chiSquareTest"}) & set(content):
+    if tail is None or not (ONE_TAILED | TABLE_TESTS) & set(content):
         return ""
     one = tail == "P_VALUE_ONE_TAILED"
-    if one and {"fisherExactTest", "chiSquareTest"} & set(content):
+    if one and TABLE_TESTS & set(content):
         size = content.get("dataSummary") or {}
         one = size.get("rowCount") == 2 and size.get("colCount") == 2
     return "One-tailed" if one else "Two-tailed"
@@ -630,12 +712,15 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
     notes = [str(n) for n in content.get("_notes") or []]  # Refract's own notes on the results
     content = {k: v for k, v in content.items() if not str(k).startswith("_")}  # "_tables": shown on their own
     ci_level = ((params or {}).get("calc") or {}).get("ciLevel", 95.0) if params is not None else None
-    content = _display(content, ci_level)
+    content = arrange(_display(content, ci_level), params)
     s = Style.of(params)
     pages: list[Page] = []
     summary = Table("", ["Value"], [Row(k, [v]) for k, v in (meta or [])] + _outcome_rows(content)
                     + [Row("Note", [n]) for n in notes])
     extra: list[Page] = []
+    from .report_models import split  # (it uses this module)
+
+    fits, fit_pages, shown = split(content, params, s)
     clusters = "optimalClustering" in content  # k-means: its models are keyed by the number of clusters
 
     def visit(d: dict, level: int, into: Table, page_name: str | None = None) -> None:
@@ -650,7 +735,7 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
                 if k == "status" and isinstance(v, str) and v not in OK_STATUS:
                     into.rows.append(Row("Status", [status_text(v)], level))
                 if k == "status" and isinstance(v, dict) and v.get("warning"):
-                    into.rows.append(Row("Warnings", ["; ".join(enum_text(str(w)) for w in v["warning"])], level))
+                    into.rows.append(Row("Warnings", ["; ".join(WARNING_REASON.get(str(w)) or enum_text(str(w)) for w in v["warning"])], level))
                 continue
             ents = _entries(v)
             if ents is not None and all(not isinstance(e[1], dict | list) for e in ents):
@@ -664,7 +749,7 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
                     mc.tables.append(info)
                 pairs = _pairs(v.get("tests", {}) or {})
                 if pairs:
-                    mc.tables.append(_row_table("Comparisons", pairs, s))
+                    mc.tables.append(_row_table("Comparisons", pairs, s, reasons=True))
                 extra.append(mc)
                 continue
             if k in TABLE_KEYS and _sources(v):
@@ -673,8 +758,10 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
                     if isinstance(test, dict) and is_p(test.get("pValue")):
                         into.rows.append(Row(label(src), [""], level, head=True))
                         into.rows += _rows({a: b for a, b in test.items() if a != "status"}, s, level + 1)
+                    elif _reason(x):
+                        into.rows += [Row(label(src), [""], level, head=True), Row("Note", [_reason(x)], level + 1)]
                 extra.append(Page(label(k), [_row_table(label(k), [(label(a), b) for a, b in v.items()
-                                                                     if a not in SKIP], s)]))
+                                                                     if a not in SKIP], s, reasons=True)]))
                 continue
             if ents is not None and len(ents) >= 1:
                 kinds = {next(iter(x["id"]), "") if isinstance(x["id"], dict) else "pair" for x in v.values()}
@@ -699,7 +786,9 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
             else:
                 into.rows += _rows({k: v}, s, level)
 
-    visit(content, 0, summary)
+    summary.rows += fits
+    extra += fit_pages
+    visit({k: v for k, v in content.items() if k not in shown}, 0, summary)
     tails = _tails(content, params)
     if tails:
         at = next((i + 1 for i, r in enumerate(summary.rows) if r.label.startswith("Significant (alpha")), len(meta or []))

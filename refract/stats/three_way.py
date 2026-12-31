@@ -15,8 +15,11 @@ import math
 
 import numpy as np
 
+from . import diagnostics as DG
+from . import three_way_rm as RM
 from ._scipy import stats
 from .numeric import no_spread, reference
+from .three_way_compare import compare
 
 TERMS = [  # (key, factors) in Prism's order
     ("rowFactor", ("r",)), ("colABCDFactor", ("a",)), ("colACBDFactor", ("b",)),
@@ -47,7 +50,7 @@ def _sse(x: np.ndarray, y: np.ndarray) -> float:
 def three_way(params: dict, columns: list, titles: list[str], row_titles: list[str] | None = None) -> dict:
     """columns: per data set (A, B, C, D) its replicate subcolumns, each a list over the rows."""
     design = params.get("experimentalDesign", "ORDINARY_ANOVA")
-    if design != "ORDINARY_ANOVA":
+    if design != "ORDINARY_ANOVA" and design not in RM.WITHIN:
         raise NotImplementedError(f"three-way ANOVA design {design}")
     if len(columns) != 4:
         raise ValueError("three-way ANOVA needs four data sets (two levels of each column factor)")
@@ -72,6 +75,8 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
     kr = len(rows_used)
     if kr < 2 or not obs:
         return {"status": {"error": "NOT_ENOUGH_DATA", "warning": []}}
+    if design != "ORDINARY_ANOVA":
+        return _repeated(params, columns, rows_used, titles, row_titles, RM.WITHIN[design])
     lv = {"r": np.array([remap[o[0]] for o in obs]), "a": np.array([o[1] for o in obs]),
           "b": np.array([o[2] for o in obs])}
     ks = {"r": kr, "a": 2, "b": 2}
@@ -95,9 +100,8 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
     no_residual = all(no_spread(v) for v in cells.values())
     if no_residual:
         sse = 0.0
-    names = (params.get("factorNames") or {})
-    label = {"r": names.get("rowFactor", "Row factor"), "a": names.get("colABCDFactor", "(AB vs CD)"),
-             "b": names.get("colACBDFactor", "(AC vs BD)")}
+    label = _labels(params)
+    fnames = {"colABCDFactor": label["a"], "colACBDFactor": label["b"], "rowFactor": label["r"]}
     ms_res = sse / df_res if df_res > 0 else math.nan
     table, ss_all = {}, []
     for key, fs in TERMS:
@@ -115,7 +119,7 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
         table[key] = entry
         ss_all.append(ss)
     if no_residual and df_res > 0:  # no error to test against: the model's status and names only (E-audit6)
-        return {"status": {"error": "VALID", "warning": []}, "ordinaryAnovaModel": {"status": "VALID", "factorNames": label}}
+        return {"status": {"error": "VALID", "warning": []}, "ordinaryAnovaModel": {"status": "VALID", "factorNames": fnames}}
     total = float(((y - y.mean()) ** 2).sum())  # % of the total variation (unbalanced too: verified)
     for key, _ in TERMS:
         table[key] = {k: v for k, v in table[key].items() if k != "fTest"} | \
@@ -123,11 +127,76 @@ def three_way(params: dict, columns: list, titles: list[str], row_titles: list[s
             ({"fTest": table[key]["fTest"]} if "fTest" in table[key] else {})
     table["residual"] = {"ss": sse, "df": float(df_res), "ms": ms_res}
     balanced = _balanced(obs, remap, kr)
-    model = {"status": "VALID", "factorNames": label, "anovaTable": table}
+    model = {"status": "VALID", "factorNames": fnames, "anovaTable": table}
+    # the residuals' tests, as after a two-way ANOVA (Prism's output for this analysis was not available)
+    pred = np.array([float(np.mean(cells[o[:3]])) for o in obs])
+    model.update(DG.requested(params, pred, y_raw - pred))
     if (params.get("report") or {}).get("means"):
         model["means"] = _means(obs, remap, rows_used, titles, row_titles)
+    if (params.get("postTests") or {}).get("type") == "PAIRWISE_TESTS" and df_res > 0:
+        mc = compare(params["postTests"].get("pairwiseTests") or {}, _array(columns, rows_used), titles, rows_used, row_titles,
+                     error=(ms_res, float(df_res)))
+        if mc is not None:
+            model["multipleComparisons"] = mc
     model["dataSummary"] = {"rowCount": n_rows, "isBalancedDesign": balanced}
-    return {"status": {"error": "VALID", "warning": []}, "ordinaryAnovaModel": model}
+    sheets = DG.residual_sheets(params, pred, y_raw - pred, DG.cell_labels(params, [(o[0], 2 * o[1] + o[2]) for o in obs]))
+    return {"status": {"error": "VALID", "warning": []}, "ordinaryAnovaModel": model, **({"_tables": sheets} if sheets else {})}
+
+
+def _labels(params: dict) -> dict:
+    names = params.get("factorNames") or {}
+    return {"r": names.get("rowFactor", "Row factor"), "a": names.get("colABCDFactor", "(AB vs CD)"),
+            "b": names.get("colACBDFactor", "(AC vs BD)")}
+
+
+def _array(columns: list, rows_used: list) -> np.ndarray:
+    """x[row, "AB vs CD" level, "AC vs BD" level, replicate], NaN where there is no value."""
+    x = np.full((len(rows_used), 2, 2, max(len(ds) for ds in columns)), np.nan)
+    for j, ds in enumerate(columns):
+        for s, sub in enumerate(ds):
+            for i, r in enumerate(rows_used):
+                v = sub[r] if r < len(sub) else None
+                if isinstance(v, (int, float)) and math.isfinite(v):
+                    x[i, j // 2, j % 2, s] = float(v)
+    return x
+
+
+def _repeated(params: dict, columns: list, rows_used: list, titles: list[str], row_titles, w: str) -> dict:
+    """The repeated-measures designs (three_way_rm): w, the factors within subjects."""
+    x = _array(columns, rows_used)
+    if not np.isfinite(x).any(axis=3).all():
+        return {"status": {"error": "INVALID_DATA_MISSING_TREATMENT_COMBINATION", "warning": []}}
+    rm, report = params.get("repeatedMeasures") or {}, params.get("report") or {}
+    sph = bool(rm.get("assumeSphericity", False))
+    label = _labels(params)
+    fit = strata = None
+    fnames = {"colABCDFactor": label["a"], "colACBDFactor": label["b"], "rowFactor": label["r"],
+              "matchedFactor": (params.get("factorNames") or {}).get("matchedFactor", "Subject")}
+    lines, groups = RM.arrange(x, w)
+    if len(lines) <= len(set(groups)):  # one subject in each group: nothing to test against
+        return {"status": {"error": "INVALID_DATA_TABLE_FORMAT_NO_REPLICATES", "warning": []}}
+    if np.isnan(lines).any():
+        body, fit, warn = RM.mixed(x, w, sph, rm.get("removeNonPositiveRandomEffects", True))
+        key, missing, n_sub = "repeatedMeasuresRemlAnovaModel", fit["missing"], fit["n_sub"]
+        if report.get("goodnessOfFit"):
+            body["goodnessOfFit"] = fit["goodness"]
+        cell = {(i, a, b): float(fit["row"]((i, a, b)) @ fit["beta"])
+                for i in range(len(rows_used)) for a in (0, 1) for b in (0, 1)}
+    else:
+        table, strata, n_sub = RM.complete(x, w, sph)
+        body, warn, key, missing = {"anovaTable": table}, [], "repeatedMeasuresGlmAnovaModel", 0
+        cell = {(i, a, b): float(np.nanmean(x[i, a, b])) for i in range(len(rows_used)) for a in (0, 1) for b in (0, 1)}
+    model = {"status": "VALID", "factorNames": fnames, **body}
+    if report.get("means"):
+        obs = [(rows_used[i], a, b, v) for (i, a, b), v in cell.items()]
+        model["means"] = _means(obs, {r: i for i, r in enumerate(rows_used)}, rows_used, titles, row_titles)
+    if (params.get("postTests") or {}).get("type") == "PAIRWISE_TESTS":
+        mc = compare(params["postTests"].get("pairwiseTests") or {}, x, titles, rows_used, row_titles, w=w, sphericity=sph,
+                     strata=strata, fit=fit)
+        if mc is not None:
+            model["multipleComparisons"] = mc
+    model["dataSummary"] = {"rowCount": len(rows_used), "matchedCount": n_sub, "missingCount": missing}
+    return {"status": {"error": "VALID", "warning": warn}, key: model}
 
 
 def _balanced(obs, remap, kr) -> bool:

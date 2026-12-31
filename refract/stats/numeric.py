@@ -180,6 +180,12 @@ class Moments(tuple):
     offset = property(lambda s: s[3])  # mean - ref, formed without the baseline
 
 
+def number_title(v: float) -> str:
+    """A number as a title: every digit of it, so that two different numbers never share one."""
+    t = f"{v:.15g}"
+    return t if float(t) == v else repr(float(v))
+
+
 class Summary(list):
     """A group known by its entered mean, SD and N (Mean/SD/N or Mean/SEM/N tables). The moments are
     the entered ones, exactly (`moments`); the list holds N stand-in values with that mean and SD,
@@ -201,6 +207,16 @@ class Summary(list):
         ref = self.entered_mean if ref is None else ref
         var = self.entered_sd ** 2 if self.n > 1 else math.nan
         return Moments(self.n, self.entered_mean, var, self.entered_mean - ref)
+
+
+class Entered(list):
+    """A data set entered as one mean per row ([[means]], as an ordinary data set's only subcolumn) with
+    each row's SD (None: not given) and N (None: a table without N). A curve fit weights the means by them."""
+
+    def __init__(self, means, sd=None, n=None):
+        super().__init__([list(means)])
+        self.sd = None if sd is None else list(sd)
+        self.n = None if n is None else list(n)
 
 
 def moments(values, ref: float | None = None) -> Moments:

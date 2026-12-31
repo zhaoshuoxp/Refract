@@ -108,7 +108,7 @@ class Fresh:
         a = next((a for a in self.project.analyses if s is not None and a.uid == s.analysis), None)
         if a is None:
             raise RV.NoView("the analysis of these results was not found")
-        if a.input_sheets:
+        if a.input_sheets or a.analysis_class in INP.NO_INPUT:
             stored = self._computed(a, s.title, stored)
         self.done[uid] = stored
         return stored
@@ -128,20 +128,24 @@ class Fresh:
                 subs[0][:] = [-v if isinstance(v, float) else v for v in subs[0]]
 
     def _computed(self, a: Analysis, view: str, stored: DataTable) -> DataTable:
-        t, sets = self.source(a)
+        made = a.analysis_class in INP.NO_INPUT  # a curve or a simulation: from its settings alone
+        t, sets = (None, None) if made else self.source(a)
         content = a.parameters.get("content", {})
         k = max((len(d.subcolumns) for d in stored.datasets), default=1)
         try:
-            direct = INP.source(self.project, a) is not None
+            direct = made or INP.source(self.project, a) is not None
             r = self.results(a) if self.results is not None and direct else INP.run(a.analysis_class, content, t, sets)
+            if (a.analysis_class, view) == ("MULTIPLE_LOGISTIC_REGRESSION", "Logistic plot") and stored.n_rows != RV.CURVE_POINTS:
+                view = "Logistic plot, data"
             out = RV.compute(a.analysis_class, view, content, t, sets, r, stored.x is not None, k)
-            if a.analysis_class == "PCA" and view in ("PC scores", "Loadings", "Biplot"):
+            if a.analysis_class == "PCA" and view in ("PC scores", "Loadings", "Biplot", "Eigenvectors",
+                                                                "Var vs PC correlation"):
                 self._oriented(a, content, t, sets, r, out)
         except NotImplementedError:
             raise
         except (ValueError, ArithmeticError, LookupError) as e:
             raise RV.NoView(f"{a.title}: {e}") from e
-        return _filled(stored, out)
+        return _filled(stored, out, t)
 
 
 def _number(v) -> float | None:
@@ -157,8 +161,9 @@ def _text(v) -> str:
     return v if isinstance(v, str) else repr(float(v))
 
 
-def _filled(stored: DataTable, out: dict) -> DataTable:
-    """The stored sheet with new values: its data sets by name, or in order when one was renamed."""
+def _filled(stored: DataTable, out: dict, source: DataTable | None = None) -> DataTable:
+    """The stored sheet with new values: its data sets by name, or in order when one was renamed. A variable of
+    the analysed table that Prism lists beside the results (it colours the points) is taken from the table."""
     names, new = [d.title or "" for d in stored.datasets], out["sets"]
     titles = [t or "" for t, _ in new]
     if len(set(titles)) == len(titles) and set(names) <= set(titles):
@@ -177,7 +182,14 @@ def _filled(stored: DataTable, out: dict) -> DataTable:
         subs = limits_of(subs) if d.role == "Y" and stored.data_format == LIMITS else subs
         return replace(d, subcolumns=[cells(c) for c in subs], cell_attributes={}, generated=None)
 
-    sets = [filled(d, new[i][1]) for d, i in zip(stored.datasets, pick, strict=True) if i is not None]
+    beside = {d.title: d.subcolumns[0] for d in source.datasets if d.title and d.subcolumns} \
+        if source is not None and source.kind == "multivariable" else {}
+    sets = []
+    for d, i in zip(stored.datasets, pick, strict=True):
+        if i is not None:
+            sets.append(filled(d, new[i][1]))
+        elif d.title in beside and not any(beside[d.title][n:]):
+            sets.append(filled(d, [beside[d.title][:n]]))
     if not sets:
         raise RV.NoView("none of the plotted data sets is in the results any more")
     x = stored.x if out["x"] is None or stored.x is None else filled(stored.x, [out["x"]])

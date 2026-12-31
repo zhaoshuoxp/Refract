@@ -274,7 +274,7 @@ def test_canvas_only_formatting_is_reported_for_prism():
            "background": "#eeeeee"}
     notes = GP.apply([], fmt, "column", 0, (0, 1, 1), (0, 1, 1))
     assert {"texts moved on the graph", "text styles changed on the graph", "text boxes added in Refract",
-            "background, plotting area or axis colours"} <= set(notes)
+            "background or axis colours"} <= set(notes)
 
 
 def test_estimation_plot_from_a_prism_file(app):
@@ -746,6 +746,37 @@ def test_several_data_sets_chosen_and_bracket_legs_dragged(app):
     assert sh["leg2"] == SK.LEG + 12.0 and "leg1" not in sh
     w.doc.undo.setClean()
     w.close()
+
+
+def test_brackets_on_a_graph_on_its_side_are_chosen_moved_and_stretched(app):
+    """As upright: chosen by a click, moved with their label, stretched by their ends and legs' tips."""
+    from refract.ui.views import GraphCanvas, _along_bracket
+
+    g = _graph()
+    g.horizontal = True
+    lay = qt.layout(g)
+    (tx, ty), (x, y1), (_x, y2), _tip = qt.bracket_points(g, lay, 0)
+    assert tx == x - qt.BRACKET_LEG and ty == y1 != y2
+    assert qt.object_at(g, lay, x, (y1 + y2) / 2) == "bracket.0"
+    label = next(t for t in qt.text_items(g, lay) if t.id == "sig.0")
+    moved = formatting.with_object({}, "bracket.0", {"move": (12.0, 5.0)})
+    g2 = _graph()
+    g2.horizontal = True
+    formatting.apply(g2, moved)
+    assert qt.bracket_points(g2, lay, 0)[1] == pytest.approx((x + 12, y1 + 5))
+    after = next(t for t in qt.text_items(g2, lay) if t.id == "sig.0")
+    assert (after.rect[0] - label.rect[0], after.rect[1] - label.rect[1]) == pytest.approx((12, 5))
+    for end, drag, change in ((1, (0.0, 9.0), (0, 9)), (3, (-7.0, 0.0), (-7, 0))):
+        g3 = _graph()
+        g3.horizontal = True
+        formatting.apply(g3, formatting.with_object({}, "bracket.0", {"end": (end, *_along_bracket(g3, "bracket.0", *drag))}))
+        now = {k: (a, b) for k, a, b in qt.bracket_handles(g3, lay, "bracket.0")}[end]
+        was = {k: (a, b) for k, a, b in qt.bracket_handles(g, lay, "bracket.0")}[end]
+        assert (now[0] - was[0], now[1] - was[1]) == pytest.approx(change)
+        g4 = _graph()  # while it is dragged: the same
+        g4.horizontal = True
+        GraphCanvas._move_in(g4, "bracket.0", *drag, end)
+        assert sum(qt.bracket_points(g4, lay, 0), ()) == pytest.approx(sum(qt.bracket_points(g3, lay, 0), ()))
 
 
 def test_bracket_legs_of_significance_and_prism_brackets(app):

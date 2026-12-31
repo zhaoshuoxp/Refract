@@ -5,7 +5,8 @@
   export    FILE OUTDIR       every data table as CSV (+ info sheets as JSON)
   diff      A B               what differs between two documents (entries, cells)
   anonymize FILE OUT          clear account names, info-sheet personal fields (also where a
-                              graph shows them) and the text of notes
+                              graph or a sheet's title shows them) and the text of notes;
+                              cells and data set titles stay
   gui [FILE]                  open the desktop app
   selftest [--keep DIR]       check this installation (statistics, drawing, saving)
   export-scripts FILE OUTDIR [--table TITLE]
@@ -320,6 +321,13 @@ def cmd_run(a) -> int:
                    encoding="utf-8")
         sys.stdout = sys.stderr = log
     try:
+        try:
+            with open(a.script, "rb") as f:
+                compile(f.read(), a.script, "exec")
+        except (SyntaxError, ValueError) as e:  # a document, a picture... or a script with a typing error
+            at = f", line {e.lineno}" if isinstance(e, SyntaxError) and e.lineno else ""
+            print(f"refract run: {a.script}: not a Python script that can be run ({getattr(e, 'msg', e)}{at})", file=sys.stderr)
+            return 2
         return run_script(a.script, a.args)
     finally:
         if log is not None:

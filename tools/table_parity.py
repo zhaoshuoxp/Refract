@@ -22,6 +22,7 @@ import stats_oracle as O
 import table_oracle as TO
 
 from refract.formats.bundle_builder import DataSet, TableSpec
+from refract.formats.prism_reader import _cv_of_sd
 from refract.stats import transforms as TR
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -59,7 +60,8 @@ CONFIGS = [  # (name, class, overrides, applies to table kinds)
     ("b_rowN", "REMOVE_BASELINE", {"data/baselineType": "BASELINE_ROW", "data/rowBaseline/type": "LAST_ROW",
                                    "calc/expression": "DIFFERENCE"}, None),
     ("b_keep", "REMOVE_BASELINE", {"data/baselineType": "BASELINE_ROW", "options/removeBaselineFromResults": False}, None),
-    *[(f"r_{s.lower()}", "ROW_STATISTICS", {"calc/statistics": s}, None) for s in TR._ROW_FORMAT],
+    *[(f"r_{s.lower()}", "ROW_STATISTICS", {"calc/statistics": s}, None) for s in TR._ROW_FORMAT
+      if s not in ("MEAN", "GEOMETRIC_MEAN", "GEOMETRIC_MEAN_WITH_CI")],  # compared in tests/prism_xform.json
     ("r_col_sd", "ROW_STATISTICS", {"data/scope": "COLUMN"}, None),
     ("r_col_ci", "ROW_STATISTICS", {"data/scope": "COLUMN", "calc/statistics": "MEAN_WITH_CI"}, None),
     ("t_def", "TRANSPOSE", {}, ("xy",)),
@@ -150,6 +152,8 @@ def compare_all(sets, res):
                 continue
             for so, sp in zip(ours["sets"], pt["sets"], strict=True):
                 acc[g + "title"].append(0.0 if (so["title"] or "") == (sp["title"] or "") else math.inf)
+                if pt["format"] == "y_cv_n":  # Prism stores the SD and shows the %CV (E-row-cv)
+                    sp = {**sp, "subs": _cv_of_sd(sp["subs"])}
                 for si, (co, cp) in enumerate(zip(so["subs"], sp["subs"], strict=False)):
                     n = max(len(co), len(cp))
                     for r in range(n):

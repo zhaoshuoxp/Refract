@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 from ..model import dates
 from . import rich
-from .autoscale import auto_range
+from .autoscale import DIVISIONS, auto_range, nice_ceil
 from .model import Axis, Graph, Series, TextStyle
 from .style import BAR_FILLS, DEFAULT, Style
 
@@ -90,6 +90,10 @@ class Scale:
     log: bool = False  # log axis: lo, hi > 0; major ticks at the powers of its base
     base: int = 10
     origin: float = 0.0  # the ticks are counted from here
+
+    def foot(self, columns: bool = False) -> float:
+        """The value bars start at: 0, or the end nearest to it."""
+        return max(self.lo, min(0.0, self.hi))
 
     def __call__(self, v: float) -> float:
         if self.log:
@@ -190,6 +194,10 @@ class ProbabilityScale(Scale):
         a, b = self.ends
         return self.p0 + (self._z(v if v is not None else self.lo) - a) / (b - a) * (self.p1 - self.p0)
 
+    def foot(self, columns: bool = False) -> float:
+        """The axis's low end; Prism's column graphs start their bars at 50 %, the middle of the normal curve."""
+        return max(self.lo, min(self.whole / 2 if columns else 0.0, self.hi))
+
     def ticks(self, step: float | None = None) -> list[float]:
         if step is not None:
             return []
@@ -244,6 +252,45 @@ def right_scale(g: Graph, p0: float, p1: float) -> Scale:
         return _y_scale(ax, lo, ax.max if ax.max is not None and ax.max > lo else max(hi, lo * 10), 10.0, p0, p1)
     ext = g.extent(right=True) or (0.0, 1.0, 0.0, 1.0)
     return _y_scale(ax, *_sane_range(ax, *auto_range(ext[2], ext[3], style=_y_style(g))), p0, p1)
+
+
+Range = tuple[float, float, float]  # start, end and tick of an axis
+
+
+def _ranges(g: Graph) -> list[Range | None]:
+    right = right_scale(g, 0.0, 1.0) if g.right_axis is not None else None
+    return [*resolve_axes(g), (right.lo, right.hi, right.tick) if right is not None else None]
+
+
+def cached_ranges(g: Graph) -> list[tuple[Range, Range] | None]:
+    """X, Y and right axis of a graph as Prism last drew it: the automatic range kept in its file, and the one
+    Refract works out for the same data. None: an axis with a range that was set, or one that is not kept."""
+    axes = (g.x_axis, g.y_axis, g.right_axis)
+    if not any(ax is not None and ax.cached for ax in axes):
+        return [None, None, None]
+    free = [dataclasses.replace(ax, min=None, max=None, tick=None) if ax is not None and ax.cached else ax for ax in axes]
+    own = _ranges(dataclasses.replace(g, x_axis=free[0], y_axis=free[1], right_axis=free[2]))
+    return [(a, b) if ax is not None and ax.cached and a is not None and b is not None else None
+            for ax, a, b in zip(axes, _ranges(g), own, strict=True)]
+
+
+def keep_ranges(g: Graph, then: list[tuple[Range, Range] | None]) -> None:
+    """The graph after an edit keeps the axes Prism drew where the automatic choice comes out as before
+    (`then`: cached_ranges of the graph before) and the data still fit: a small change moves no axis."""
+    if not any(then):
+        return
+    now, ext, right = _ranges(g), g.extent(), g.extent(right=True) if g.right_axis is not None else None
+    spans = [ext and ext[:2], ext and ext[2:], right and right[2:]]
+    for ax, was, new, span in zip((g.x_axis, g.y_axis, g.right_axis), then, now, spans, strict=True):
+        if ax is None or was is None or new is None or ax.min is not None or ax.max is not None or ax.probability:
+            continue
+        (lo, hi, tick), own = was
+        slack = 1e-9 * (hi - lo)
+        if all(math.isclose(a, b, rel_tol=1e-9, abs_tol=slack) for a, b in zip(own, new, strict=True)) and \
+                (span is None or lo - slack <= span[0] and span[1] <= hi + slack):
+            ax.min, ax.max = lo, hi
+            if not ax.log and ax.tick is None:
+                ax.tick = tick
 
 
 def lay_of(lay: Layout, s: Series) -> Layout:
@@ -311,10 +358,21 @@ def axis_ticks(ax: Axis, sc: Scale) -> list[float]:
 
 
 def _unlabelled(ax: Axis, sc: Scale, m, space: float) -> set[float]:
-    """Ticks of a probability axis along the bottom left without their number, where it would run into another's:
-    the ones around the middle and its ends come first (Refract's choice: no Prism graph with one is at hand)."""
+    """Ticks of an axis along the bottom left without their number, where it would run into another's: on a probability
+    axis the ones around the middle and its ends come first (Refract's choice: no Prism graph with one is at hand);
+    elsewhere every second, third, ... tick from zero (or the first) keeps its number."""
     if not ax.probability:
-        return set()
+        ticks = sorted(axis_ticks(ax, sc))
+        ends = [(sc(v), text_width(m, tick_label(ax, v, sc.tick)) / 2) for v in ticks]
+
+        def apart(kept, room):
+            return all(abs(b - a) >= x + y + room for (a, x), (b, y) in itertools.pairwise(kept))
+
+        zero = next((i for i, v in enumerate(ticks) if v == 0), 0)
+        if apart(ends, 0.0):
+            return set()
+        k = next(k for k in range(2, len(ticks) + 2) if apart([e for i, e in enumerate(ends) if (i - zero) % k == 0], space))
+        return {v for i, v in enumerate(ticks) if (i - zero) % k}
     kept: list[tuple[float, float]] = []
     out = set()
     order = (50, 0.01, 99.99, 10, 90, 1, 99, 0.1, 99.9, 30, 70)
@@ -420,6 +478,8 @@ def _sane_range(ax: Axis, lo: float, hi: float, t: float) -> tuple[float, float,
     lo, hi = (mn if mn is not None else lo), (mx if mx is not None else hi)
     if not hi > lo:
         hi = lo + span
+    if (mn is not None or mx is not None) and ax.clock is None:
+        t = nice_ceil((hi - lo) / DIVISIONS)  # Prism's own tick for a range that was set (39 of 50 in the corpus)
     tick = ax.tick if ax.tick is not None and ax.tick > 0 else t
     if not tick > 0 or (hi - lo) / tick > MAX_TICK_INTERVALS:
         tick = t if t > 0 and (hi - lo) / t <= MAX_TICK_INTERVALS else (hi - lo) / 10
@@ -461,7 +521,7 @@ def resolve_axes(g: Graph) -> tuple[tuple[float, float, float], tuple[float, flo
         return pick(g.x_axis, survival_x_range(ext[1])), pick(g.y_axis, SURVIVAL_Y_PERCENT)
     y = pick(g.y_axis, auto_range(ext[2], ext[3], style=_y_style(g)))
     if g.family in ("column", "grouped"):
-        x = (0.0, float(max(len(g.categories) - 1, 1)), 1.0)
+        x = (0.0, max(g.places[-1] if g.places else len(g.categories) - 1.0, 1.0), 1.0)
     else:
         auto = auto_range(ext[0], ext[1], style="xy", axis="x")
         if g.x_axis.notation in ("date", "time") and g.x_axis.clock is not None:
@@ -516,12 +576,17 @@ def _off(g: Graph, key: str) -> tuple[float, float]:
     return g.offsets.get(key, (0.0, 0.0))
 
 
+def _set_angle(ax: Axis) -> float | None:
+    """The angle of an axis's labels as set, or as Prism chose it; None: to be chosen."""
+    return ax.label_angle if ax.label_angle is not None else ax.auto_angle
+
+
 def _angle(g: Graph, m, pitch: float, st: Style) -> float:
     """Category label angle: as stored, else Prism's automatic choice: 45 deg
     when the widest label exceeds AUTO_ROTATE of the category pitch,
     horizontal otherwise (findings.md, E-compare)."""
-    if g.x_axis.label_angle is not None:
-        return g.x_axis.label_angle
+    if (angle := _set_angle(g.x_axis)) is not None:
+        return angle
     w = max((text_width(m, x) for c in g.categories for x in _lines(c)), default=0.0)
     return st.label_angle if w > AUTO_ROTATE * pitch else 0.0
 
@@ -710,10 +775,19 @@ def crossings(g: Graph, xs: Scale, ys: Scale) -> tuple[float | None, float | Non
     return out[0], out[1]
 
 
+def category_at(g: Graph, i: int) -> float:
+    """Where a category is on the X axis, in slots."""
+    return g.places[i] if i < len(g.places) else float(i)
+
+
 def _x_geometry(g: Graph, st: Style) -> tuple[float, float, float]:
     """(X axis length, offset of the first category from the axis start,
     category pitch); (length, 0, 0) for XY."""
-    n = max(len(g.categories), 1)
+    n = g.places[-1] + 1 if g.places else max(len(g.categories), 1)
+    if g.x_slots is not None and g.x_length:
+        length = g.x_length * DRAWN
+        slot = length / g.x_slots[0]
+        return length, g.x_slots[1] * slot, slot
     if g.family == "column" or g.x_as_columns:
         # columns 2/3 slot in from both ends (verified, 3 columns); stacked and separated graphs have a
         # length of their own (E-types: 95.76 and 143.89 pt whatever the number of slots)
@@ -856,13 +930,13 @@ def layout(g: Graph, st: Style = DEFAULT) -> Layout:
     if g.family in ("column", "grouped") and g.x_axis.numbers:
         angle = _angle(g, xlab, pitch, st)
     names = g.categories
-    if g.family == "xy" and g.x_axis.labels and g.x_axis.label_angle:  # row titles as its numbers
-        angle, names = g.x_axis.label_angle, [text for _, text in g.x_axis.labels]
-    elif g.family == "xy" and g.x_axis.notation in ("date", "time") and g.x_axis.numbers:  # slanted when they would touch
+    if g.family not in ("column", "grouped") and g.x_axis.numbers:
         dsc = x_scale(g.x_axis, xlo, xhi, xt, 0.0, xlen)
         names = [tick_label(g.x_axis, v, xt) for v in axis_ticks(g.x_axis, dsc)]
-        wide = max((text_width(xlab, x) for x in names), default=0.0) > AUTO_ROTATE * xlen * xt / (xhi - xlo)
-        angle = g.x_axis.label_angle if g.x_axis.label_angle is not None else st.label_angle if wide else 0.0
+        angle = _set_angle(g.x_axis) or 0.0
+        if _set_angle(g.x_axis) is None and not g.x_axis.log and not g.x_axis.probability and not g.x_axis.labels:
+            wide = max((text_width(xlab, x) for x in names), default=0.0) > AUTO_ROTATE * xlen * xt / (xhi - xlo)
+            angle = st.label_angle if wide else 0.0  # slanted when they would touch
     extra = max((len(_lines(c)) - 1 for c in g.categories), default=0) * xlab.lineSpacing()
     if angle:
         a = math.radians(angle)
@@ -924,6 +998,14 @@ def layout(g: Graph, st: Style = DEFAULT) -> Layout:
             if not s.in_legend:
                 legend_rel.append(None)
                 continue
+            if g.legend_turned and g.legend_pos is not None and i < len(g.legend_pos):
+                dx, dy = g.legend_pos[i]
+                cxi, base = xlen + dx + _off(g, "legend")[0], dy + leg.capHeight() / 2 + _off(g, "legend")[1]
+                shown += 1
+                legend_rel.append((cxi, base - leg.capHeight() / 2, cxi + st.legend_text_dx))
+                boxes.append((cxi - leg.ascent() / 2, dy - st.legend_text_dx - text_width(leg, s.title, TRACK_TEXT),
+                              cxi + leg.ascent() / 2, dy + s.symbol_size / 2))
+                continue
             if g.legend_pos is not None and i < len(g.legend_pos):
                 # Prism's entry box: the symbol centre 17.66 pt in, the text's line box
                 # 7.5 pt down (verified: reproduces the default legend to 0.05 pt)
@@ -954,6 +1036,8 @@ def layout(g: Graph, st: Style = DEFAULT) -> Layout:
         right_ticks = [(sy(v), tick_label(ra, v, sy.tick_of(v))) for v in axis_ticks(ra, sy)]
         rw = max((text_width(_metrics(_sfont(g, ra.label_style, st.tick_label_size, True)), txt)
                   for _, txt in right_ticks), default=0.0)
+        if ra.label_angle == 90:
+            rw = _metrics(_sfont(g, ra.label_style, st.tick_label_size, True)).ascent()
     if right_ticks:
         title, tstyle = (g.right_axis.title, g.right_axis.title_style) if g.right_axis is not None else \
             (g.estimation["right_title"], g.estimation.get("right_style") or g.y_axis.title_style)
@@ -987,6 +1071,12 @@ def layout(g: Graph, st: Style = DEFAULT) -> Layout:
             boxes.append(a["box"])
         elif a["kind"] == "text" and a["text"]:
             boxes.append(_note_box(am, a))
+    if g.family == "column":  # row titles beside the points
+        for s in g.series:
+            if s.kind == "scatter" and s.labels and s.xs and s.points:
+                nm = _metrics(_font(g.font, s.label_size, False))
+                at = first + s.xs[0] * pitch + s.symbol_size / 2 + ROW_NAME_GAP
+                boxes.append((at, 0.0, at + max(text_width(nm, x) for x in s.labels), 0.0))
     # page: bounding box + margin
     x0 = min(b[0] for b in boxes)
     y0 = min(b[1] for b in boxes)
@@ -1060,7 +1150,14 @@ def _note_box(m, a: dict) -> tuple[float, float, float, float]:
     return x, cy - h / 2, x + w, cy + h / 2
 
 
-PIE_SWATCH = (15.34, 8.23)  # pie legend swatch, bottom on the text baseline (measured)
+SWATCH = 15.34  # a legend swatch's width; its bottom is on the text's baseline (measured)
+
+
+def swatch_height(size: float) -> float:
+    """A legend swatch's height for the text's size: 5.2 at 10 pt, 8.2 at 12, 12.2 at 16, 17.2 at 20 (Prism's exports)."""
+    return max(3.0, math.floor(1.18 * size - 6.0)) + 0.23
+
+
 
 
 def _layout_pie(g: Graph, st: Style) -> Layout:
@@ -1071,15 +1168,15 @@ def _layout_pie(g: Graph, st: Style) -> Layout:
     d = (g.x_length or st.y_length) * DRAWN
     boxes = [(0.0, 0.0, d, d)]
     big = _metrics(_sfont(g, g.title_style, st.title_size, True))
-    title_cx, title_top = d / 2, -st.title_gap - (big.ascent() + big.descent())
+    _parts, tw, title_high = _text_lines(big, g.title)
+    title_cx, title_top = d / 2, -st.title_gap - title_high
     if g.title:
         if g.title_pos is not None:
             px, py = g.title_pos
             title_cx = title_cx if px is None else px
             if py is not None and (g.title_snap is None or py >= title_top - g.title_snap):
                 title_top = py
-        tw = text_width(big, g.title, TRACK_TEXT)
-        boxes.append((title_cx - tw / 2, title_top, title_cx + tw / 2, title_top + big.ascent() + big.descent()))
+        boxes.append((title_cx - tw / 2, title_top, title_cx + tw / 2, title_top + title_high))
     leg = _metrics(_sfont(g, g.legend_style, st.legend_size, False))
     rel = []
     texts = g.legend_texts or []
@@ -1089,7 +1186,7 @@ def _layout_pie(g: Graph, st: Style) -> Layout:
         swatch = g.legend_fills is not None and i < len(g.legend_fills) and g.legend_fills[i] is not None
         tx = cxi + st.legend_text_dx if swatch else d + dx + LEGEND_BOX_PAD  # a label alone: from the box padding
         rel.append((cxi, base - leg.capHeight() / 2, tx))
-        boxes.append((cxi - PIE_SWATCH[0] / 2 if swatch else tx, base - leg.ascent(),
+        boxes.append((cxi - SWATCH / 2 if swatch else tx, base - leg.ascent(),
                       tx + text_width(leg, txt, TRACK_TEXT), base + leg.descent()))
     am = _metrics(_sfont(g, g.legend_style, st.legend_size, False))
     for a in g.annotations:
@@ -1194,20 +1291,17 @@ def _draw_pie(p, g: Graph, lay: Layout, st: Style) -> None:
         p.drawEllipse(outer)
         if ri > 0:  # Prism outlines the hole too (E-donut)
             p.drawEllipse(inner)
-    if g.title:
-        f = _sfont(g, g.title_style, st.title_size, True)
-        set_font(p, f)
-        p.setPen(_qcolor(g.title_style.color))
-        draw_text(p, lay.title_cx - text_width(_metrics(f), g.title, TRACK_TEXT) / 2, lay.title_baseline, g.title, TRACK_TEXT)
+    _main_title(p, g, lay, st)
     lf = _sfont(g, g.legend_style, st.legend_size, False)
     lm = _metrics(lf)
     texts, lfills = g.legend_texts or [], g.legend_fills or []
+    high = swatch_height(g.legend_style.size or st.legend_size)
     for i, (lx, ly, tx) in enumerate(lay.legend):
         base = ly + lm.capHeight() / 2
         if i < len(lfills) and lfills[i] is not None:
             p.setPen(outline)
             p.setBrush(_qcolor(lfills[i]))
-            p.drawRect(QRectF(lx - PIE_SWATCH[0] / 2, base - PIE_SWATCH[1], *PIE_SWATCH))
+            p.drawRect(QRectF(lx - SWATCH / 2, base - high, SWATCH, high))
         set_font(p, lf)
         p.setPen(_qcolor(g.legend_style.color))
         draw_text(p, tx, base, texts[i] if i < len(texts) else "", TRACK_TEXT)
@@ -1268,7 +1362,8 @@ def point_step(g: Graph, s: Series, unit: float, place, own: float | None = None
     own = 0.0 if s.lined else s.spread_step if own is None else own
     if not own or g.family not in ("column", "grouped"):
         return own
-    room = unit / (1.5 if g.bar_gap is None else 1 + g.bar_gap) if g.family == "column" else (s.width or 0) * unit
+    room = (s.width or 0) * unit if g.family == "grouped" or g.x_slots is not None else \
+        unit / (1.5 if g.bar_gap is None else 1 + g.bar_gap)
     if not room:
         return own
     wide = 0.0
@@ -1363,9 +1458,9 @@ PATTERNS = {".": ("dots", 2.4, 0.35), "checker": ("checker", 2.0, 0.0), "checker
 ANGLES = {"-": (0.0,), "|": (90.0,), "/": (45.0,), "\\": (-45.0,), "+": (0.0, 90.0), "x": (45.0, -45.0)}
 
 
-def _hatch(p, r, pattern: str | None, color, fill=None) -> None:
+def _hatch(p, r, pattern: str | None, color, fill=None, within=None) -> None:
     """Prism's hatch `pattern` over rectangle r in `color` (black when None),
-    clipped to it; fill: the bar's own fill (a dark pattern's mortar)."""
+    clipped to it, or to the path `within`; fill: the bar's own fill (a dark pattern's mortar)."""
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QPen
 
@@ -1374,7 +1469,10 @@ def _hatch(p, r, pattern: str | None, color, fill=None) -> None:
         return
     kind, step, w = spec
     p.save()
-    p.setClipRect(r, Qt.IntersectClip)
+    if within is not None:
+        p.setClipPath(within, Qt.IntersectClip)
+    else:
+        p.setClipRect(r, Qt.IntersectClip)
     c = _qcolor(color or (0, 0, 0, 255))
     pen = QPen(c, w)
     pen.setCapStyle(Qt.FlatCap)
@@ -1583,7 +1681,7 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
             _draw_band(p, s, lay_of(lay, s))
     for s in g.series:  # bars under the axes (Prism's order)
         if s.kind == "bar" and g.estimation is None:
-            _draw_bars(p, s, lay_of(lay, s), st, g.family == "xy")
+            _draw_bars(p, s, lay_of(lay, s), st, g.family)
     pen = QPen(black, st.axis_width)
     pen.setCapStyle(Qt.FlatCap)
     p.setPen(pen)
@@ -1664,7 +1762,7 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
     xf = _sfont(g, g.x_axis.label_style, st.tick_label_size, True)
     set_font(p, xf)
     xm = _metrics(xf)
-    xticks = [i for i in range(len(g.categories)) if i not in g.gaps] if g.family in ("column", "grouped") else axis_ticks(g.x_axis, lay.x)
+    xticks = [category_at(g, i) for i in range(len(g.categories))] if g.family in ("column", "grouped") else axis_ticks(g.x_axis, lay.x)
     bare = set() if lay.label_angle or g.family in ("column", "grouped") else _unlabelled(g.x_axis, lay.x, xm, LABEL_SPACE)
     for i, v in enumerate(xticks):
         xx = lay.x(v)
@@ -1673,7 +1771,7 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
             p.drawLine(QPointF(xx, foot - hw), QPointF(xx, foot + st.tick_length))
         if foot < bottom and abs(xx - post) < 0.5:  # the Y axis runs through this number
             continue
-        txt = g.categories[v] if g.family in ("column", "grouped") else tick_label(g.x_axis, v, lay.x.tick)
+        txt = g.categories[i] if g.family in ("column", "grouped") else tick_label(g.x_axis, v, lay.x.tick)
         p.setPen(_qcolor(g.x_axis.label_style.color))
         if not g.x_axis.numbers or v in bare:
             continue
@@ -1736,7 +1834,8 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
         # filled areas: Prism draws each plot whole, the last data set first, so the first one's
         # area lies on top (E-compare probe 11)
         order = g.series[::-1] if any(s.fill_area for s in g.series) else g.series
-        for s in order:
+        for s in order:  # each one's error bars lie on the line its bars start at
+            _bar_line(p, g, s, lay_of(lay, s), pen)
             _draw_marks(p, g, s, lay_of(lay, s), st)
     if g.color_bar is not None:
         _draw_color_bar(p, g, lay, st)
@@ -1762,11 +1861,11 @@ def _draw_graph(p, g: Graph, lay: Layout, st: Style = DEFAULT) -> None:
 
 def _draw_legend(p, g: Graph, lay: Layout, st: Style) -> None:
     """The data sets' symbols and names."""
-    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QPen
 
-    black = _qcolor(g.axis_color or (0, 0, 0, 255))
     lf = _sfont(g, g.legend_style, st.legend_size, False)
+    lm = _metrics(lf)
     for s, entry in zip(g.series, lay.legend, strict=False):
         if entry is None:
             continue
@@ -1782,11 +1881,17 @@ def _draw_legend(p, g: Graph, lay: Layout, st: Style) -> None:
                 _symbol(p, s.symbol, cx, cy, s.symbol_size)
             else:
                 _censor(p, s, cx, cy, st)
-        elif (s.kind == "bar" and (not s.points or g.family == "xy")) or s.kind in BOX_KINDS:
-            edge = st.bar_border if s.border_width is None else s.border_width
-            p.setPen(QPen(_qcolor(s.color) if s.color[:3] != (0, 0, 0) else black, edge) if edge > 0 else Qt.NoPen)
-            p.setBrush(_qcolor(s.fill))
-            p.drawRect(cx - 5, cy - 5, 10, 10)
+        elif (s.kind == "bar" and (not any(s.points) or g.family == "xy")) or s.kind in BOX_KINDS:
+            edge = border_width(s, st)
+            p.setPen(QPen(_qcolor(s.color), edge) if edge > 0 else Qt.NoPen)
+            own = s.legend_style if s.legend_style is not None else g.legend_style
+            foot, high = cy + lm.capHeight() / 2, swatch_height(own.size or st.legend_size)
+            r = QRectF(cx - SWATCH / 2, foot - high, SWATCH, high)
+            if s.pattern:  # hatched as the bars are
+                p.fillRect(r, _qcolor(s.fill))
+                _hatch(p, r, s.pattern, s.pattern_color, s.fill)
+            p.setBrush(Qt.NoBrush if s.pattern else _qcolor(s.fill))
+            p.drawRect(r)
         else:
             if s.connect and g.family in ("xy", "grouped"):  # (a column graph joins the data sets' means)
                 p.setPen(QPen(_qcolor(s.line_color or s.color), s.line_width))
@@ -1799,9 +1904,16 @@ def _draw_legend(p, g: Graph, lay: Layout, st: Style) -> None:
             _symbol(p, s.symbol, cx, cy, s.symbol_size)
         own = s.legend_style
         ef = _sfont(g, own, st.legend_size, False) if own is not None else lf
+        if g.legend_turned:
+            p.save()
+            p.translate(cx, cy)
+            p.rotate(-90)
+            p.translate(-cx, -cy)
         p.setPen(QPen(_qcolor(own.color if own is not None else (s.legend_color or g.legend_style.color)), 1))
         set_font(p, ef)
         draw_text(p, tx, cy + _metrics(ef).capHeight() / 2, s.title, TRACK_TEXT)
+        if g.legend_turned:
+            p.restore()
 
 
 def _draw_band(p, s: Series, lay: Layout) -> None:
@@ -1871,7 +1983,7 @@ def _draw_back(p, g: Graph, lay: Layout, st: Style) -> None:
     for ln in sorted(g.grid, key=lambda ln: not ln["minor"]):  # the major lines over the minor ones
         sc, ax = scale(ln["axis"]), g.y_axis if ln["axis"] == "y" else g.x_axis
         if ln["axis"] == "x" and g.family in ("column", "grouped"):
-            at = [] if ln["minor"] else [float(i) for i in range(len(g.categories))]
+            at = [] if ln["minor"] else [category_at(g, i) for i in range(len(g.categories))]
         elif ln["minor"]:
             n = minor_ticks(ax, sc)
             at = sc.ticks(1.0 if sc.log else sc.tick / n) if n else []
@@ -1921,6 +2033,13 @@ def _draw_right_axis(p, g: Graph, lay: Layout, st: Style, pen, title: str, title
         if g.right_axis is None or g.right_axis.ticks:
             p.drawLine(QPointF(right - st.axis_width / 2, y), QPointF(right + st.tick_length, y))
         p.setPen(_qcolor(label_style.color))
+        if g.right_axis is not None and g.right_axis.label_angle == 90:
+            p.save()
+            p.translate(right + st.tick_length + st.y_label_gap + m.ascent(), y + text_width(m, txt) / 2)
+            p.rotate(-90)
+            draw_text(p, 0, 0, txt)
+            p.restore()
+            continue
         draw_text(p, right + st.tick_length + st.y_label_gap, y + m.capHeight() / 2, txt)
     tf = _sfont(g, title_style, st.axis_title_size, True)
     tm = _metrics(tf)
@@ -1929,6 +2048,13 @@ def _draw_right_axis(p, g: Graph, lay: Layout, st: Style, pen, title: str, title
     if g.right_axis is not None and g.right_axis.title_angle == 0 and g.right_axis.title_pos is not None:
         cy = top + g.right_axis.title_pos[1]
         draw_text(p, lay.right_title_left, cy + (tm.ascent() - tm.descent()) / 2, title, TRACK_TEXT)
+        return
+    if g.right_axis is not None and g.right_axis.title_angle == 90:  # turned by hand: reads bottom up
+        p.save()
+        p.translate(lay.right_title_left + tm.ascent(), (top + bottom) / 2 + text_width(tm, title, TRACK_TEXT) / 2)
+        p.rotate(-90)
+        draw_text(p, 0, 0, title, TRACK_TEXT)
+        p.restore()
         return
     p.save()  # reads top to bottom
     p.translate(lay.right_title_left + tm.descent(), (top + bottom) / 2 - text_width(tm, title, TRACK_TEXT) / 2)
@@ -2015,6 +2141,20 @@ BRACKET_PEN = 1.0
 BRACKET_GAP = 2.0  # pt between the bracket and its label's baseline
 
 
+def bracket_points(g: Graph, lay: Layout, j: int) -> list[tuple[float, float]]:
+    """A significance bracket's line, page points: its first leg's tip, its two ends, the second leg's tip. On a
+    graph on its side it runs down the categories, the legs towards the data on the left; its ends are then
+    stretched up and down the page."""
+    b = g.significance[j]
+    bx, by = _off(g, f"bracket.{j}")
+    ll, lr = max(0.0, BRACKET_LEG + b.get("ll", 0.0)), max(0.0, BRACKET_LEG + b.get("lr", 0.0))
+    if lay.horizontal:
+        x, y1, y2 = lay.x(b["y"]) + bx, lay.y(b["x1"]) + by + b.get("dl", 0.0), lay.y(b["x2"]) + by + b.get("dr", 0.0)
+        return [(x - ll, y1), (x, y1), (x, y2), (x - lr, y2)]
+    y, x1, x2 = lay.y(b["y"]) + by, lay.x(b["x1"]) + bx + b.get("dl", 0.0), lay.x(b["x2"]) + bx + b.get("dr", 0.0)
+    return [(x1, y + ll), (x1, y), (x2, y), (x2, y + lr)]
+
+
 def _draw_significance(p, g: Graph, lay: Layout, st: Style) -> None:
     """Significance brackets (data units) with their labels centred above."""
     from PySide6.QtCore import QPointF, Qt
@@ -2031,13 +2171,11 @@ def _draw_significance(p, g: Graph, lay: Layout, st: Style) -> None:
     for j, b in enumerate(g.significance):
         if b.get("hidden"):
             continue
-        bx, by = _off(g, f"bracket.{j}")  # the bracket moved, its label with it
-        x1, x2, y = lay.x(b["x1"]) + bx + b.get("dl", 0.0), lay.x(b["x2"]) + bx + b.get("dr", 0.0), lay.y(b["y"]) + by
-        ll, lr = max(0.0, BRACKET_LEG + b.get("ll", 0.0)), max(0.0, BRACKET_LEG + b.get("lr", 0.0))  # its legs
-        path = QPainterPath(QPointF(x1, y + ll))
-        path.lineTo(x1, y)
-        path.lineTo(x2, y)
-        path.lineTo(x2, y + lr)
+        pts = bracket_points(g, lay, j)
+        (x1, y), (x2, _y) = pts[1:3]
+        path = QPainterPath(QPointF(*pts[0]))
+        for q in pts[1:]:
+            path.lineTo(*q)
         bpen = QPen(pen)
         if b.get("color") is not None:
             bpen.setColor(_qcolor(b["color"]))
@@ -2143,7 +2281,7 @@ def _draw_annotations(p, g: Graph, lay: Layout, st: Style) -> None:
                 p.restore()
 
 
-LABEL_SPACE = 4.0  # pt between two numbers of a probability axis along the bottom
+LABEL_SPACE = 4.0  # pt between two numbers along the bottom where some are left out
 OUTSIDE = 0.5  # pt past an axis's end from which a value is off the graph
 
 
@@ -2193,9 +2331,24 @@ def _within(p, cut):
         p.restore()
 
 
-def _draw_bars(p, s: Series, lay: Layout, st: Style, numeric_x: bool = False) -> None:
+def _bar_line(p, g: Graph, s: Series, lay: Layout, pen) -> None:
+    """The line bars start at, over the whole axis, unless that is the axis's own end (Prism: E-zero-line)."""
+    from PySide6.QtCore import QPointF
+
+    value = lay.x if lay.horizontal else lay.y
+    v = value.foot(g.family == "column")
+    if s.kind != "bar" or value.log or abs(value(v) - value(value.lo)) < 0.05 or g.estimation is not None:
+        return
+    left, top, right, bottom = lay.plot
+    at = value(v)
+    p.setPen(pen)
+    p.drawLine(QPointF(at, bottom), QPointF(at, top)) if lay.horizontal else \
+        p.drawLine(QPointF(left, at), QPointF(right, at))
+
+
+def _draw_bars(p, s: Series, lay: Layout, st: Style, family: str = "column") -> None:
     with _within(p, _cut(lay, s, False)):
-        _paint_bars(p, s, lay, st, numeric_x)
+        _paint_bars(p, s, lay, st, family)
 
 
 def _unit(lay: Layout, s: Series) -> float:
@@ -2211,12 +2364,13 @@ def _unit(lay: Layout, s: Series) -> float:
     return min(abs(lay.x(b) - lay.x(a)) for a, b in pairs) / min(b - a for a, b in pairs)
 
 
-def _paint_bars(p, s: Series, lay: Layout, st: Style, numeric_x: bool = False) -> None:
+def _paint_bars(p, s: Series, lay: Layout, st: Style, family: str = "column") -> None:
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QPen
 
     unit = _unit(lay, s)
-    y0 = lay.y(max(lay.y.lo, min(0.0, lay.y.hi)))
+    numeric_x = family == "xy"
+    y0 = lay.y(lay.y.foot(family == "column"))
     bw = st.bar_border if s.border_width is None else s.border_width
     pen = QPen(_qcolor(s.color), bw)
     pen.setJoinStyle(Qt.MiterJoin)
@@ -2227,7 +2381,7 @@ def _paint_bars(p, s: Series, lay: Layout, st: Style, numeric_x: bool = False) -
             continue
         b = s.base[i] if s.base is not None and i < len(s.base) else None
         y0 = lay.y(b) if b is not None else zero
-        half = s.width * unit / 2
+        half = _bar_half(s, unit, bw, family)
         # the border's outer edge sits at the value: the rectangle is inset by
         # half the border at the value end (verified)
         yv = lay.y(y) + (bw / 2 if lay.y(y) < y0 else -bw / 2)
@@ -2245,6 +2399,26 @@ def _paint_bars(p, s: Series, lay: Layout, st: Style, numeric_x: bool = False) -
             p.setPen(bpen if own else pen)
             p.setBrush(Qt.NoBrush)
             p.drawRect(r)
+
+
+def _bar_half(s: Series, unit: float, border: float, family: str) -> float:
+    """Half the width of a bar's (a box's) rectangle: a data set's width counts the border's outer edges (Prism,
+    E-widths; an XY graph's bars have the width of the rectangle)."""
+    if family == "xy" and not s.width:
+        return ONE_BAR / 2
+    return max(s.width * unit - (0.0 if family == "xy" else border), 0.2) / 2
+
+
+ONE_BAR = 16.0  # pt: the bars of an XY graph with one X value, which no step between values gives a width
+
+
+def _cap(g: Graph, s: Series, unit: float, st: Style) -> float:
+    """Half an error bar's cap: half as wide as its bar or its data set's place, else (means, XY) a fixed length."""
+    if s.kind == "bar" and g.family == "xy" and not s.width:
+        return st.bar_cap_fraction * ONE_BAR / 2
+    if s.kind == "bar" or s.kind == "scatter" and g.family in ("column", "grouped"):
+        return st.bar_cap_fraction * (s.width or st.mean_line_fraction) * unit / 2
+    return st.xy_cap_width / 2
 
 
 def _arrow_head(p, x0: float, y0: float, x1: float, y1: float, width: float, color,
@@ -2265,6 +2439,7 @@ def _arrow_head(p, x0: float, y0: float, x1: float, y1: float, width: float, col
 
 
 SPOKE_HEAD = (7.0, 3.5)  # the "small" arrow of a loadings plot (pt; E-mv-results)
+ROW_NAME_GAP = 2.9  # the same for row titles beside a column scatter graph's points
 LABEL_GAP = 2.0  # a symbol's edge -> its label (pt)
 ARROW_HEAD = 5.5  # its length in line widths (the bundled vector plot)
 
@@ -2277,7 +2452,7 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
     unit = _unit(lay, s)
     epen = QPen(_qcolor(s.error_color or s.color), s.error_width or st.error_width)
     pcol = _qcolor(s.point_color or s.color)
-    epen.setCapStyle(Qt.FlatCap)
+    epen.setCapStyle(Qt.RoundCap)
     cut = _cut(lay, s, g.family in ("xy", "survival"))
     if s.kind in BOX_KINDS:
         _draw_box(p, g, s, lay, st, cut)
@@ -2285,7 +2460,7 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
     if s.fill_area:
         pts = [(lay.x(x), lay.y(y)) for x, y in zip(s.xs, s.ys, strict=False) if y is not None]
         if len(pts) > 1:
-            base = lay.y(max(lay.y.lo, min(0.0, lay.y.hi)))
+            base = lay.y(lay.y.foot(g.family == "column"))
             area = QPainterPath(QPointF(pts[0][0], base))
             for xx, yy in pts:
                 area.lineTo(xx, yy)
@@ -2295,6 +2470,7 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
             p.setBrush(_qcolor(s.fill))  # opaque, as Prism's default; a translucent fill keeps its alpha
             with _within(p, cut):
                 p.drawPath(area)
+                _hatch(p, area.boundingRect(), s.pattern, s.pattern_color, s.fill, area)
     if s.closed:  # an outline of its own (a confidence ellipse)
         path = QPainterPath()
         for k, (x, y) in enumerate(zip(s.xs, s.ys, strict=True)):
@@ -2341,6 +2517,7 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
             _arrow_head(p, *pts[-2], *pts[-1], s.line_width, _qcolor(s.line_color or s.color))
     if s.kind == "line":
         return
+    named: list[tuple[float, float, str]] = []
     if s.kind == "steps":
         path = QPainterPath()
         for k, (x, y) in enumerate(zip(s.xs, s.ys, strict=True)):
@@ -2392,7 +2569,7 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
         xx = lay.x(x)
         lo = s.err_lo[i] if i < len(s.err_lo) else None
         hi = s.err_hi[i] if i < len(s.err_hi) else None
-        cap = st.bar_cap_fraction * s.width * unit / 2 if s.kind == "bar" else st.xy_cap_width / 2
+        cap = _cap(g, s, unit, st)
         p.setPen(epen)
         p.setBrush(Qt.NoBrush)
         ends = [e for e in (lo, hi) if e is not None]
@@ -2428,6 +2605,8 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
                 if own:
                     _symbol_pen(p, s)
                     p.setBrush(pcol)
+                if s.kind == "scatter" and s.labels and i == 0 and j < len(s.labels) and s.labels[j]:
+                    named.append((xx + o * step, yy, s.labels[j]))
         if s.kind == "points" and y is not None and _on_plot(lay, xx, lay.y(y)):
             _symbol_pen(p, s)
             p.setBrush(pcol)
@@ -2438,7 +2617,13 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
             if not own.get("border", True):
                 p.setPen(Qt.NoPen)
             _symbol(p, own.get("symbol", s.symbol), xx, lay.y(y), size)
-    if s.labels:  # over all the symbols
+    if named:  # row titles beside the values (a column scatter graph)
+        lf = _font(g.font, s.label_size, False)
+        set_font(p, lf)
+        p.setPen(_qcolor((0, 0, 0, 255)))
+        for at, yy, text in named:
+            draw_text(p, at + s.symbol_size / 2 + ROW_NAME_GAP, yy + _metrics(lf).capHeight() / 2, text)
+    elif s.labels and s.kind != "scatter":  # over all the symbols
         lf = _font(g.font, s.label_size, False)
         m = _metrics(lf)
         set_font(p, lf)
@@ -2451,8 +2636,9 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
 
 BOX_KINDS = ("box", "violin", "floating")
 BOX_MIN_N = 4  # fewer values: Prism draws the median and the whiskers' caps, no box (E-compare probe 16)
-VIOLIN_OUTLINE = 3.0  # a violin's outline, times the box pen, when its width is not stored: 2.16 pt (E-compare)
-VIOLIN_LINES = 0.72  # its quartile and median lines (pt)
+BOX_BORDER = 1.44  # boxes, violins and floating bars, when no width is stored (E-widths)
+VIOLIN_LINES = 0.72  # a violin's quartile lines, and a column graph's its median line (pt)
+VIOLIN_MEDIAN = 1.44  # a grouped graph's median line
 
 
 def _draw_box(p, g: Graph, s: Series, lay: Layout, st: Style, cut=None) -> None:
@@ -2464,8 +2650,8 @@ def _draw_box(p, g: Graph, s: Series, lay: Layout, st: Style, cut=None) -> None:
     from PySide6.QtGui import QPen
 
     unit = abs(lay.x(1.0) - lay.x(0.0))
-    half = s.width * unit / 2
-    pen = QPen(_qcolor(s.color), st.error_width if s.border_width is None else max(s.border_width, 0.5))
+    wide, half = s.width * unit / 2, _bar_half(s, unit, box_border(s), g.family)
+    pen = QPen(_qcolor(s.color), box_border(s))
     pen.setJoinStyle(Qt.MiterJoin)
     pen.setCapStyle(Qt.FlatCap)
     for i, x in enumerate(s.xs):
@@ -2477,10 +2663,10 @@ def _draw_box(p, g: Graph, s: Series, lay: Layout, st: Style, cut=None) -> None:
             continue
         if s.kind == "violin":
             with _within(p, cut):
-                _violin(p, s, b, pen, half, xx, lay.y, False)
+                _violin(p, g, s, b, pen, half, xx, lay.y, False)
             continue
         with _within(p, cut):
-            _box(p, s, b, pen, half, xx, lay)
+            _box(p, s, b, pen, half, wide, xx, lay.y, False)
         out = s.points[i] if s.kind == "box" and b.get("n", BOX_MIN_N) >= BOX_MIN_N and i < len(s.points) else []
         if out:
             _symbol_pen(p, s)
@@ -2492,34 +2678,71 @@ def _draw_box(p, g: Graph, s: Series, lay: Layout, st: Style, cut=None) -> None:
                     _symbol(p, s.symbol, xx + o * step, yy, s.symbol_size)
 
 
-def _box(p, s: Series, b: dict, pen, half: float, xx: float, lay: Layout) -> None:
-    """One box with its whiskers, or a floating bar."""
-    from PySide6.QtCore import QPointF, QRectF
+def border_width(s: Series, st: Style = DEFAULT) -> float:
+    """The line width drawn around a data set's bars, boxes or violins."""
+    return box_border(s) if s.kind in BOX_KINDS else st.bar_border if s.border_width is None else s.border_width
 
-    if s.kind == "box" and b.get("n", BOX_MIN_N) < BOX_MIN_N:  # too few values: no box (Prism)
-        cap = half * 0.5
-        p.setPen(pen)
-        p.drawLine(QPointF(xx, lay.y(b["lo"])), QPointF(xx, lay.y(b["hi"])))
-        for v in (b["lo"], b["hi"], b["med"]):
-            p.drawLine(QPointF(xx - cap, lay.y(v)), QPointF(xx + cap, lay.y(v)))
-        return
-    lo, hi = (b["lo"], b["hi"]) if s.kind == "floating" else (b["q1"], b["q3"])
-    r = QRectF(xx - half, lay.y(hi), 2 * half, lay.y(lo) - lay.y(hi))
-    p.setPen(pen)
-    p.setBrush(_qcolor(s.fill))
-    p.drawRect(r)
+
+def error_width(s: Series, st: Style = DEFAULT) -> float:
+    return s.error_width or st.error_width
+
+
+def has_error_bars(s: Series) -> bool:
+    """Whether a data set has error bars with a look of their own (a box's whiskers are drawn as its border)."""
+    return s.kind not in BOX_KINDS and any(e is not None for e in (*s.err_lo, *s.err_hi))
+
+
+def line_look(s: Series, st: Style = DEFAULT) -> tuple[tuple[int, int, int, int], float]:
+    """The colour and width of a data set's line, or staircase."""
+    return (s.color, s.step_width or st.error_width) if s.kind == "steps" else (s.line_color or s.color, s.line_width)
+
+
+def box_border(s: Series) -> float:
+    """The line width of a box, a violin or a floating bar."""
+    return BOX_BORDER if s.border_width is None else max(s.border_width, 0.5)
+
+
+def _box(p, s: Series, b: dict, pen, half: float, wide: float, at: float, value, horizontal: bool) -> None:
+    """One box with its whiskers, or a floating bar, at `at` (page units across the categories), its values placed by
+    `value`. `half`: half the rectangle's width, `wide`: half the width with the border. The border lies inside the
+    values and the width; the whiskers' caps are half as wide (E-widths)."""
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QPen
+
+    def pt(v: float, w: float) -> QPointF:
+        return QPointF(v, at + w) if horizontal else QPointF(at + w, v)
+
+    def across(v: float, w: float) -> None:
+        p.drawLine(pt(value(v), -w), pt(value(v), w))
+
+    lines = QPen(pen)
+    lines.setCapStyle(Qt.RoundCap)
     centre = b.get("centre", "median")
-    if centre:
-        v = b["mean"] if centre == "mean" else b["med"]
-        p.drawLine(QPointF(xx - half, lay.y(v)), QPointF(xx + half, lay.y(v)))
-    if s.kind == "box":
-        cap = half * 0.5
-        for end, edge in ((b["lo"], b["q1"]), (b["hi"], b["q3"])):
-            p.drawLine(QPointF(xx, lay.y(edge)), QPointF(xx, lay.y(end)))
-            p.drawLine(QPointF(xx - cap, lay.y(end)), QPointF(xx + cap, lay.y(end)))
+    middle = (b["mean"] if centre == "mean" else b["med"]) if centre else None
+    if s.kind == "box" and b.get("n", BOX_MIN_N) < BOX_MIN_N:  # too few values: no box (Prism)
+        ends = ((b["lo"], b["med"]), (b["hi"], b["med"]))
+        middle = b["med"]
+    else:
+        lo, hi = (b["lo"], b["hi"]) if s.kind == "floating" else (b["q1"], b["q3"])
+        u, v = sorted((value(lo), value(hi)))
+        inset = min(pen.widthF(), v - u) / 2
+        r = QRectF(pt(u + inset, -half), pt(v - inset, half)).normalized()
+        if s.pattern:  # under the border
+            p.fillRect(r, _qcolor(s.fill))
+            _hatch(p, r, s.pattern, s.pattern_color, s.fill)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush if s.pattern else _qcolor(s.fill))
+        p.drawRect(r)
+        ends = ((b["lo"], b["q1"]), (b["hi"], b["q3"])) if s.kind == "box" else ()
+    p.setPen(lines)
+    if middle is not None:
+        across(middle, half)
+    for end, edge in ends:
+        p.drawLine(pt(value(edge), 0.0), pt(value(end), 0.0))
+        across(end, wide / 2)
 
 
-def _violin(p, s: Series, b: dict, pen, half: float, at: float, value, horizontal: bool) -> None:
+def _violin(p, g: Graph, s: Series, b: dict, pen, half: float, at: float, value, horizontal: bool) -> None:
     """One violin: the density mirrored about `at` (page units across the
     categories), its values placed by `value`; a heavy outline and thin
     lines at the quartiles and the median, as Prism draws them."""
@@ -2538,17 +2761,20 @@ def _violin(p, s: Series, b: dict, pen, half: float, at: float, value, horizonta
         path.lineTo(pt(v, -w))
     path.closeSubpath()
     outline = QPen(pen)  # Prism: a heavy outline, thin solid quartile and median lines (E-compare)
-    outline.setWidthF(pen.widthF() * VIOLIN_OUTLINE if s.border_width is None else pen.widthF())
     outline.setJoinStyle(Qt.RoundJoin)
+    if s.pattern:  # under the outline
+        p.fillPath(path, _qcolor(s.fill))
+        _hatch(p, path.boundingRect(), s.pattern, s.pattern_color, s.fill, path)
     p.setPen(outline)
-    p.setBrush(_qcolor(s.fill))
+    p.setBrush(Qt.NoBrush if s.pattern else _qcolor(s.fill))
     p.drawPath(path)
     thin = QPen(pen)
-    thin.setWidthF(VIOLIN_LINES)
-    p.setPen(thin)
+    thin.setCapStyle(Qt.RoundCap)
     for key in ("q1", "q3", "med"):
         if b.get(key) is None:
             continue
+        thin.setWidthF(VIOLIN_MEDIAN if key == "med" and g.family == "grouped" else VIOLIN_LINES)
+        p.setPen(thin)
         w = half * _kde_at(b["kde"], b[key]) / peak
         p.drawLine(pt(b[key], w), pt(b[key], -w))
 
@@ -2618,7 +2844,7 @@ def overflow(g: Graph, lay: Layout, st: Style = DEFAULT) -> tuple[float, float, 
         if g.heatmap is not None:
             names = [(float(i), x) for i, x in enumerate(g.heatmap["cols"])]
         elif g.family in ("column", "grouped"):
-            names = [(float(i), x) for i, x in enumerate(g.categories)]
+            names = [(category_at(g, i), x) for i, x in enumerate(g.categories)]
         else:
             names = [(v, tick_label(g.x_axis, v, lay.x.tick)) for v in axis_ticks(g.x_axis, lay.x)]
         for at, name in names if g.x_axis.numbers else ():
@@ -2674,6 +2900,16 @@ def to_png(g: Graph, path: str, dpi: float = 300, st: Style = DEFAULT) -> tuple[
     return img.width(), img.height()
 
 
+def painter(device, path: str):
+    """A painter on the file `path`; OSError when it cannot be written (Qt only prints a warning and draws nothing)."""
+    from PySide6.QtGui import QPainter
+
+    p = QPainter(device)
+    if not p.isActive():
+        raise OSError(f"cannot write {path}")
+    return p
+
+
 def to_pdf(g: Graph, path: str, st: Style = DEFAULT) -> tuple[float, float]:
     from PySide6.QtCore import QMarginsF, QSizeF
     from PySide6.QtGui import QPageLayout, QPageSize, QPainter, QPdfWriter
@@ -2686,7 +2922,7 @@ def to_pdf(g: Graph, path: str, st: Style = DEFAULT) -> tuple[float, float]:
     w.setPageSize(QPageSize(QSizeF(W, H), QPageSize.Point))
     w.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Point)
     w.setCreator("Refract")
-    p = QPainter(w)
+    p = painter(w, path)
     p.setRenderHint(QPainter.Antialiasing)
     p.translate(ml, mt)
     draw(p, g, lay, st)
@@ -2694,21 +2930,30 @@ def to_pdf(g: Graph, path: str, st: Style = DEFAULT) -> tuple[float, float]:
     return W, H
 
 
-def to_svg(g: Graph, path: str, st: Style = DEFAULT) -> tuple[float, float]:
+def svg_generator(path: str, w: float, h: float):
+    """An SVG file of w x h pt to paint on. SVG 1.1: in SVG Tiny, Qt's default, whatever is clipped (hatches,
+    boxes beyond a set axis range) would be drawn whole."""
     from PySide6.QtCore import QRectF, QSize
-    from PySide6.QtGui import QPainter
     from PySide6.QtSvg import QSvgGenerator
+
+    full = getattr(getattr(QSvgGenerator, "SvgVersion", None), "Svg11", None)
+    gen = QSvgGenerator() if full is None else QSvgGenerator(full)
+    gen.setFileName(path)
+    gen.setResolution(72)
+    gen.setSize(QSize(math.ceil(w), math.ceil(h)))
+    gen.setViewBox(QRectF(0, 0, w, h))
+    return gen
+
+
+def to_svg(g: Graph, path: str, st: Style = DEFAULT) -> tuple[float, float]:
+    from PySide6.QtGui import QPainter
 
     lay = layout(g, st)
     ml, mt, mr, mb = overflow(g, lay, st)
     W, H = lay.width + ml + mr, lay.height + mt + mb
-    gen = QSvgGenerator()
-    gen.setFileName(path)
-    gen.setResolution(72)
-    gen.setSize(QSize(math.ceil(W), math.ceil(H)))
-    gen.setViewBox(QRectF(0, 0, W, H))
+    gen = svg_generator(path, W, H)
     gen.setTitle(g.title or "graph")
-    p = QPainter(gen)
+    p = painter(gen, path)
     p.setRenderHint(QPainter.Antialiasing)
     p.translate(ml, mt)
     draw(p, g, lay, st)
@@ -2733,12 +2978,8 @@ def bracket_handles(g: Graph, lay: Layout, key: str) -> list[tuple[int, float, f
     if not rest.isdigit():
         return []
     i = int(rest)
-    if kind == "bracket" and i < len(g.significance) and not g.significance[i].get("hidden") and not lay.horizontal:
-        b = g.significance[i]
-        bx, by = _off(g, key)
-        xa, xb, y = lay.x(b["x1"]) + bx + b.get("dl", 0.0), lay.x(b["x2"]) + bx + b.get("dr", 0.0), lay.y(b["y"]) + by
-        ll, lr = max(0.0, BRACKET_LEG + b.get("ll", 0.0)), max(0.0, BRACKET_LEG + b.get("lr", 0.0))
-        return [(1, xa, y), (2, xb, y), (3, xa, y + ll), (4, xb, y + lr)]
+    if kind == "bracket" and i < len(g.significance) and not g.significance[i].get("hidden"):
+        return [(n, *q) for n, q in zip((3, 1, 2, 4), bracket_points(g, lay, i), strict=True)]
     if kind == "abr" and i < len(g.annotations) and g.annotations[i]["kind"] == "bracket":
         pts = g.annotations[i]["points"]
         if len(pts) < 2:
@@ -2767,34 +3008,55 @@ def object_box(g: Graph, lay: Layout, key: str) -> tuple[float, float, float, fl
     if kind == "shape" and i < len(g.shapes):
         x0, y0, x1, y1 = shape_box(g.shapes[i])
         return left + x0, top + y0, left + x1, top + y1
-    if kind == "bracket" and i < len(g.significance) and not lay.horizontal and not g.significance[i].get("hidden") \
+    if kind == "bracket" and i < len(g.significance) and not g.significance[i].get("hidden") \
             and not g.significance[i].get("letters"):
-        b = g.significance[i]
-        bx, by = _off(g, f"bracket.{i}")
-        xa, xb, yy = lay.x(b["x1"]) + bx + b.get("dl", 0.0), lay.x(b["x2"]) + bx + b.get("dr", 0.0), lay.y(b["y"]) + by
-        leg = max(BRACKET_LEG + b.get("ll", 0.0), BRACKET_LEG + b.get("lr", 0.0), 0.0)
-        return min(xa, xb), yy, max(xa, xb), yy + leg
+        xs, ys = zip(*bracket_points(g, lay, i), strict=True)
+        return min(xs), min(ys), max(xs), max(ys)
     if kind == "abr" and i < len(g.annotations) and g.annotations[i]["kind"] == "bracket" and \
             len(g.annotations[i]["points"]) >= 2:
         pts = g.annotations[i]["points"]
         return (left + min(q[0] for q in pts), top + min(q[1] for q in pts), left + max(q[0] for q in pts),
                 top + max(q[1] for q in pts))
-    if kind == "set" and i < len(g.series) and not lay.horizontal and g.family != "pie":
-        s, xs, ys = g.series[i], [], []
-        lay = lay_of(lay, s)
-        unit = abs(lay.x(1.0) - lay.x(0.0))
-        for k, sx in enumerate(s.xs):
-            sy = s.ys[k] if k < len(s.ys) else None
-            vals = ([sy] if sy is not None else []) + (list(s.points[k]) if k < len(s.points) else [])
-            if s.kind == "bar" and sy is not None:
-                vals.append(max(lay.y.lo, min(0.0, lay.y.hi)) if not s.base or s.base[k] is None else s.base[k])
-            half = max(s.width * unit / 2, s.symbol_size / 2)
-            for v in vals:
-                xs += [lay.x(sx) - half, lay.x(sx) + half]
-                ys.append(lay.y(v))
-        if xs:
-            return min(xs), min(ys) - s.symbol_size / 2, max(xs), max(ys) + s.symbol_size / 2
+    if kind == "set" and i < len(g.series) and g.family != "pie":
+        s = g.series[i]
+        marks = [m for x in g.series if x is s or x.part_of == i for m in _marks(lay_of(lay, x), x, g.family)]
+        if marks:
+            r = s.symbol_size / 2
+            return (min(min(m[0], m[2]) for m in marks) - r, min(min(m[1], m[3]) for m in marks) - r,
+                    max(max(m[0], m[2]) for m in marks) + r, max(max(m[1], m[3]) for m in marks) + r)
     return None
+
+
+def _marks(lay: Layout, s: Series, family: str):
+    """What a data set draws, as page boxes (x0, y0, x1, y1): its bars, boxes or violins (with a width), then its
+    points and means (x0 == x1 and y0 == y1)."""
+    def box(at: float, half: float, a: float, b: float) -> tuple[float, float, float, float]:
+        c = along(at)
+        return (value(a), c - half, value(b), c + half) if lay.horizontal else (c - half, value(a), c + half, value(b))
+
+    value, along = (lay.x, lay.y) if lay.horizontal else (lay.y, lay.x)
+    half = ONE_BAR / 2 if family == "xy" and s.kind == "bar" and not s.width else s.width * abs(along(1.0) - along(0.0)) / 2
+    zero = value.foot(family == "column")
+    for k, at in enumerate(s.xs):
+        v = s.ys[k] if k < len(s.ys) else None
+        b = s.box[k] if s.box is not None and k < len(s.box) else None
+        if s.kind == "bar" and v is not None:
+            base = s.base[k] if s.base is not None and k < len(s.base) else None
+            yield box(at, half, zero if base is None else base, v)
+        elif s.kind in BOX_KINDS and b:
+            yield box(at, half, b["lo"], b["hi"])
+        points = list(s.points[k]) if k < len(s.points) else []
+        for w in ([v] if v is not None and s.kind != "bar" else []) + points:
+            yield box(at, 0.0, w, w)
+
+
+def _spread_reach(g: Graph, lay: Layout) -> float:
+    """How far from its column's middle a point may be drawn (points side by side): half the way to the next column."""
+    if g.family == "xy":
+        return 0.0
+    at = sorted({round(x, 6) for s in g.series for x in s.xs})
+    scale = lay.y if lay.horizontal else lay.x
+    return min((b - a for a, b in itertools.pairwise(at)), default=1.0) * abs(scale(1.0) - scale(0.0)) / 2
 
 
 def _hits_primitive(sh: dict, x: float, y: float, left: float, top: float) -> bool:
@@ -2832,7 +3094,8 @@ def object_at(g: Graph, lay: Layout, x: float, y: float) -> str | None:
             return f"abr.{k}"
     for j in range(len(g.significance)):
         b = object_box(g, lay, f"bracket.{j}")
-        if b is not None and b[0] - HIT_SLOP <= x <= b[2] + HIT_SLOP and b[1] - HIT_SLOP <= y <= b[3] + 1:
+        below = HIT_SLOP if lay.horizontal else 1
+        if b is not None and b[0] - HIT_SLOP <= x <= b[2] + HIT_SLOP and b[1] - HIT_SLOP <= y <= b[3] + below:
             return f"bracket.{j}"
     kind, i = hit(g, lay, x, y)
     if kind == "set" and i is not None and lay.plot[0] <= x <= lay.plot[2] and lay.plot[1] - HIT_SLOP <= y \
@@ -2842,10 +3105,18 @@ def object_at(g: Graph, lay: Layout, x: float, y: float) -> str | None:
 
 
 def hit(g: Graph, lay: Layout, x: float, y: float, st: Style = DEFAULT) -> tuple[str, int | None]:
+    """What is at page point (x, y) (_hit); a replicate's own line is its data set's."""
+    kind, i = _hit(g, lay, x, y, st)
+    if kind == "set" and i is not None and g.series[i].part_of is not None:
+        i = g.series[i].part_of
+    return kind, i
+
+
+def _hit(g: Graph, lay: Layout, x: float, y: float, st: Style) -> tuple[str, int | None]:
     """What is at page point (x, y): ("title", None), ("x", None), ("y", None),
     ("set", i) for a data set (its bars, symbols, line or legend entry), or
     ("graph", None) for anything else on the page."""
-    if g.family == "pie" or g.heatmap is not None or g.waffle is not None or g.cluster is not None or lay.horizontal:
+    if g.family == "pie" or g.heatmap is not None or g.waffle is not None or g.cluster is not None:
         return "graph", None
     left, top, right, bottom = lay.plot
     if g.title:
@@ -2858,33 +3129,44 @@ def hit(g: Graph, lay: Layout, x: float, y: float, st: Style = DEFAULT) -> tuple
         if entry is None:
             continue
         cx, cy, tx = entry
+        if g.legend_turned:
+            if i < len(g.series) and abs(x - cx) <= 9 and cy - (tx - cx) - 8 * max(1, len(g.series[i].title)) <= y <= cy + 10:
+                return "set", i
+            continue
         if i < len(g.series) and cx - 10 <= x <= tx + 8 * max(1, len(g.series[i].title)) and abs(y - cy) <= 9:
             return "set", i
     if left <= x <= right + HIT_SLOP and top - HIT_SLOP <= y <= bottom:
-        best, dist = None, HIT_SLOP
-        unit = abs(lay.x(1.0) - lay.x(0.0))
+        best, dist, over = None, HIT_SLOP, None
+        reach = _spread_reach(g, lay)
         for i, s in enumerate(g.series):
-            sc = lay_of(lay, s).y
-            for k, sx in enumerate(s.xs):
-                px = lay.x(sx)
-                sy = s.ys[k] if k < len(s.ys) else None
-                if s.kind == "bar" and sy is not None:
-                    half = s.width * unit / 2
-                    y0, y1 = sorted((sc(max(sc.lo, min(0.0, sc.hi))), sc(sy)))
-                    if px - half <= x <= px + half and y0 - HIT_SLOP <= y <= y1 + HIT_SLOP:
-                        return "set", i
-                pts = ([sy] if sy is not None else []) + (list(s.points[k]) if k < len(s.points) else [])
-                for v in pts:
-                    d = math.hypot(x - px, y - sc(v))
+            marks = list(_marks(lay_of(lay, s), s, g.family))
+            if s.kind == "line" or s.connect:  # its line, which lies under every symbol
+                pts = [(m[0], m[1]) for m in marks if (m[0], m[1]) == (m[2], m[3])]
+                d = min((_seg_dist(x, y, *a, *b) for a, b in itertools.pairwise(pts)), default=dist) + 1.0
+                if d < dist:
+                    best, dist = i, d
+            for x0, y0, x1, y1 in marks if s.kind != "line" else ():
+                if (x0, y0) == (x1, y1):
+                    aside, d = abs(y - y0 if lay.horizontal else x - x0), math.hypot(x - x0, y - y0)
+                    if HIT_SLOP < aside <= reach:  # points drawn side by side: anywhere in their column
+                        d = abs(x - x0 if lay.horizontal else y - y0) + aside / (reach or 1.0)
                     if d <= max(dist, s.symbol_size / 2 + 2) and (best is None or d < dist):
                         best, dist = i, d
+                    continue
+                dx = max(min(x0, x1) - x, x - max(x0, x1), 0.0)
+                dy = max(min(y0, y1) - y, y - max(y0, y1), 0.0)
+                slop = (dy == 0 and dx <= HIT_SLOP) if lay.horizontal else (dx == 0 and dy <= HIT_SLOP)
+                if slop and (over is None or (dx, dy) < over[1]):  # inside one, or just beyond its end
+                    over = i, (dx, dy)
+        if over is not None and (best is None or g.series[best].kind == "bar" or over[0] == best):
+            return "set", over[0]
         if best is not None:
             return "set", best
         return "graph", None
     if x < left and top - HIT_SLOP <= y <= bottom + HIT_SLOP:
-        return "y", None
+        return "x" if lay.horizontal else "y", None
     if y > bottom and left - HIT_SLOP <= x <= right + HIT_SLOP:
-        return "x", None
+        return "y" if lay.horizontal else "x", None
     return "graph", None
 
 
@@ -2897,7 +3179,8 @@ COLORMAPS = {  # stops, low to high (the viridis family's are samples of the ope
     "grays": ["#000000", "#ffffff"],
     "blues": ["#f7fbff", "#9ecae1", "#2171b5", "#08306b"],
     "greenred": ["#1a9850", "#0b3d1f", "#000000", "#5c0f0f", "#d73027"],
-    "rainbow": ["#6e40aa", "#2f6fe0", "#1ac7c2", "#52f667", "#d2e31f", "#fe9b2d", "#d23c4e"],
+    "rainbow": ["#ff00ff", "#0000ff", "#00ffff", "#00ff00", "#ffff00", "#ff0000"],  # Prism's (E-heat-colours)
+    "rainbow_r": ["#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff"],
 }
 HEAT_BAR = (20.0, 18.0)  # colour bar width, gap from the cells
 # Prism's MV legends (E-mv, its own bubble graphs measured at 300 dpi): titles 8.7 pt above the plot's
@@ -3021,7 +3304,9 @@ def _draw_size_legend(p, g: Graph, lay: Layout, st: Style) -> None:
 
 
 def colormap(name: str, f: float) -> tuple[int, int, int, int]:
-    stops = COLORMAPS.get(name, COLORMAPS["viridis"])
+    """The colour at f (0 lowest .. 1 highest) of a colour map: its name, or its own colours ("#aabbcc,#ddeeff,.."),
+    low to high."""
+    stops = name.split(",") if name.startswith("#") else COLORMAPS.get(name, COLORMAPS["viridis"])
     f = min(1.0, max(0.0, f))
     pos = f * (len(stops) - 1)
     i = min(int(pos), len(stops) - 2)
@@ -3032,23 +3317,45 @@ def colormap(name: str, f: float) -> tuple[int, int, int, int]:
     return (*(round(x + (y - x) * t) for x, y in zip(ca, cb, strict=True)), 255)
 
 
+PDF_STRIPS = 256  # of a colour bar in a PDF, each too thin to be seen
+
+
+def fill_gradient(p, bar, color, over=None) -> None:
+    """A colour bar's rectangle, color(0) at its foot to color(1) at its top. In a PDF in strips, each of them up to
+    the top, so that no hairline shows between two: macOS (Preview, Quick Look) leaves Qt's PDF gradients empty.
+    over: what lies below, to mix translucent colours with there (white)."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QLinearGradient, QPaintEngine
+
+    p.save()
+    p.setPen(Qt.NoPen)
+    if p.paintEngine().type() == QPaintEngine.Pdf:
+        p.setRenderHint(p.RenderHint.Antialiasing, False)
+        for k in range(PDF_STRIPS):
+            *rgb, a = color((k + 0.5) / PDF_STRIPS)
+            rgb = [round((c * a + b * (255 - a)) / 255) for c, b in zip(rgb, over or (255, 255, 255), strict=False)]
+            p.setBrush(_qcolor((*rgb, 255)))
+            p.drawRect(QRectF(bar.left(), bar.top(), bar.width(), bar.height() * (1 - k / PDF_STRIPS)))
+    else:
+        grad = QLinearGradient(bar.bottomLeft(), bar.topLeft())
+        for k in range(11):
+            grad.setColorAt(k / 10, _qcolor(color(k / 10)))
+        p.setBrush(grad)
+        p.drawRect(bar)
+    p.restore()
+
+
 def _draw_color_bar(p, g: Graph, lay: Layout, st: Style) -> None:
     """The colour bar of a graph coloured by a numeric variable (Prism's
     MV graphs: GradientColorLegend), beside the plot, its title above."""
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QLinearGradient, QPen
+    from PySide6.QtGui import QPen
 
     cb = g.color_bar
     _left, top, right, bottom = lay.plot
     bx = right + HEAT_BAR[1]
-    alpha = cb.get("alpha", 255)
-    grad = QLinearGradient(QPointF(0, bottom), QPointF(0, top))
-    for k in range(11):
-        grad.setColorAt(k / 10, _qcolor((*colormap(cb["cmap"], k / 10)[:3], alpha)))
-    p.setPen(Qt.NoPen)
-    p.setBrush(grad)
     bar = QRectF(bx, top, HEAT_BAR[0], bottom - top)
-    p.drawRect(bar)
+    fill_gradient(p, bar, lambda f: (*colormap(cb["cmap"], f)[:3], cb.get("alpha", 255)), g.background)
     pen = QPen(_qcolor((0, 0, 0, 255)), 0.5)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -3091,37 +3398,83 @@ def _layout_heat(g: Graph, st: Style) -> Layout:
     nr, nc = max(len(h["rows"]), 1), max(len(h["cols"]), 1)
     # Prism's heat maps: square cells, the larger side 3 in (E-heat: 2 x 3, 2 x 5, 6 x 5 cells)
     cw = ch = min(HEAT_SIDE / nr, HEAT_SIDE / nc)
+    if h.get("size"):  # a graph from Prism: its own
+        cw, ch = h["size"][0] * DRAWN / nc, h["size"][1] * DRAWN / nr
     lab = _metrics(_sfont(g, g.y_axis.label_style, st.tick_label_size, True))
     rw = max((text_width(lab, r) for r in h["rows"]), default=0.0)
-    step, ticks = _heat_ticks(h["lo"], h["hi"])
-    tw = max((text_width(lab, fmt_tick(v, step)) for v in ticks), default=0.0)
+    bm = _metrics(_sfont(g, h.get("bar_style") or g.y_axis.label_style, st.tick_label_size, True))
+    tw = max((text_width(bm, x) for x, _y in _heat_bar_labels(h)), default=0.0)
     big = _metrics(_sfont(g, g.title_style, st.title_size, True))
     m = st.margin
     title_h = (_text_lines(big, g.title)[2] + st.title_gap) if g.title else 0.0
-    left = m + rw + st.tick_length + st.y_label_gap
+    tick, gap = _heat_tick(g, st)
+    ytt = _metrics(_sfont(g, g.y_axis.title_style, st.axis_title_size, True))
+    yt_w = _text_lines(ytt, g.y_axis.title)[2] + HEAT_TITLE_GAP if g.y_axis.title else 0.0
+    left = m + yt_w + rw + tick + gap
     top = m + title_h
     right, bottom = left + cw * nc, top + ch * nr
-    width = right + HEAT_BAR[1] + HEAT_BAR[0] + st.tick_length + st.y_label_gap + tw + m
+    bx, _by, bw, _bh = _heat_bar(h, bottom - top)
+    width = right + bx + bw + h.get("bar_gap", HEAT_BAR_GAP) + tw + m
     xlab = _metrics(_sfont(g, g.x_axis.label_style, st.tick_label_size, True))
     widest = max((text_width(xlab, c) for c in h["cols"]), default=0.0)
     # names that would run into each other are slanted, as a graph's categories are
-    angle = g.x_axis.label_angle if g.x_axis.label_angle is not None else st.label_angle if widest > AUTO_ROTATE * cw else 0.0
+    angle = _set_angle(g.x_axis)
+    if angle is None:
+        angle = st.label_angle if widest > AUTO_ROTATE * cw else 0.0
     if angle:
-        base = bottom + st.tick_length + ROT_DY
-        height = base + widest * math.sin(math.radians(angle)) + xlab.descent() + m
+        base = bottom + tick + ROT_DY
+        foot = base + widest * math.sin(math.radians(angle)) + xlab.descent()
+        w = text_width(xlab, h["cols"][0]) if h["cols"] else 0.0  # the first name reaches left of its column
+        out = w * math.cos(math.radians(angle)) + xlab.ascent() * math.sin(math.radians(angle)) - cw / 2 - left + m
+        left, right, width = left + max(out, 0.0), right + max(out, 0.0), width + max(out, 0.0)
     else:
-        base = bottom + st.tick_length + st.x_label_gap + xlab.ascent()
-        height = base + xlab.descent() + m
+        base = bottom + tick + st.x_label_gap + xlab.ascent()
+        foot = base + xlab.descent()
+    xtt = _metrics(_sfont(g, g.x_axis.title_style, st.axis_title_size, True))
+    height = foot + (st.x_title_gap + _text_lines(xtt, g.x_axis.title)[2] if g.x_axis.title else 0.0) + m
     lay = Layout(round(width), round(height), (left, top, right, bottom),
                  Scale(-0.5, nc - 0.5, 1.0, left, right), Scale(-0.5, nr - 0.5, 1.0, top, bottom),
                  m + big.ascent() + _off(g, "title")[1], 0.0, base, 0.0, [], angle)
     lay.title_cx = (left + right) / 2 + _off(g, "title")[0]
+    lay.x_title_cx = (left + right) / 2 + _off(g, "x.title")[0]
+    lay.x_title_baseline = foot + st.x_title_gap + xtt.ascent() + _off(g, "x.title")[1]
+    more = _pitch(ytt) * g.y_axis.title.count("\n")  # the last line is the one beside the names
+    lay.y_title_baseline_x = left - tick - gap - rw - HEAT_TITLE_GAP - ytt.descent() - more + _off(g, "y.title")[0]
+    lay.y_title_cy = (top + bottom) / 2 + _off(g, "y.title")[1]
     return lay
+
+
+HEAT_TITLE_GAP = 4.1  # pt between the row names and the Y title (one Prism graph; E-heat-real)
+HEAT_DARK = 102  # a cell darker than this (0 to 255) has its value in white (Prism's: 99 white, 104 black)
+HEAT_BAR_TICK = 3.36  # pt: the colour bar's ticks, inside it at both edges
+HEAT_BAR_GAP = 6.48  # pt between the colour bar and its labels
+
+
+def _heat_tick(g: Graph, st: Style) -> tuple[float, float]:
+    """A heat map's tick length and the gap to its row names: shorter where the axes have no line of their own."""
+    return (4.4, -0.56) if g.axis_width == 1.0 else (st.tick_length, st.y_label_gap)
+
+
+def _heat_bar(h: dict, height: float) -> tuple[float, float, float, float]:
+    """The colour bar: from the cells' right and top edge, its width and height."""
+    if h.get("bar"):
+        x, y, w, hh = h["bar"]
+        return x * DRAWN, y * DRAWN, w * DRAWN, hh * DRAWN
+    return HEAT_BAR[1], 0.0, HEAT_BAR[0], height
+
+
+def _heat_bar_labels(h: dict) -> list[tuple[str, float]]:
+    """The colour bar's labels and where they are, 0 its foot to 1 its top."""
+    if h.get("bar_labels") and h.get("bar"):
+        return [(txt, 1 - y / h["bar"][3]) for txt, y in h["bar_labels"]]
+    step, ticks = _heat_ticks(h["lo"], h["hi"])
+    span = (h["hi"] - h["lo"]) or 1.0
+    return [(fmt_tick(v, step), (v - h["lo"]) / span) for v in ticks]
 
 
 def _draw_heat(p, g: Graph, lay: Layout, st: Style) -> None:
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QLinearGradient, QPen
+    from PySide6.QtGui import QPen
 
     h = g.heatmap
     left, top, right, bottom = lay.plot
@@ -3136,7 +3489,21 @@ def _draw_heat(p, g: Graph, lay: Layout, st: Style) -> None:
                 continue
             p.setBrush(_qcolor(colormap(h["cmap"], (v - h["lo"]) / span)))
             p.drawRect(QRectF(left + c * cw, top + r * ch, cw + 0.3, ch + 0.3))
-    pen = QPen(_qcolor(g.axis_color or (0, 0, 0, 255)), st.axis_width)
+    if h.get("values_shown"):
+        decimals, size = h["values_shown"]
+        vf = _font(g.font, size)
+        vm = _metrics(vf)
+        set_font(p, vf)
+        for r, c in itertools.product(range(nr), range(nc)):
+            v = h["values"][r][c] if c < len(h["values"][r]) else None
+            if v is not None:
+                rgb = colormap(h["cmap"], (v - h["lo"]) / span)
+                light = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+                p.setPen(_qcolor((0, 0, 0, 255) if light > HEAT_DARK else (255, 255, 255, 255)))
+                txt = f"{v:.{decimals}f}"
+                draw_text(p, left + (c + 0.5) * cw - text_width(vm, txt) / 2, top + (r + 0.5) * ch + 0.3 * size, txt)
+    tick, gap = _heat_tick(g, st)
+    pen = QPen(_qcolor(g.axis_color or (0, 0, 0, 255)), g.axis_width or st.axis_width)
     pen.setJoinStyle(Qt.MiterJoin)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -3147,16 +3514,16 @@ def _draw_heat(p, g: Graph, lay: Layout, st: Style) -> None:
     for r, name in enumerate(h["rows"]):
         y = top + (r + 0.5) * ch
         p.setPen(pen)
-        p.drawLine(QPointF(left - st.tick_length, y), QPointF(left, y))
+        p.drawLine(QPointF(left - tick, y), QPointF(left, y))
         p.setPen(_qcolor(g.y_axis.label_style.color))
-        draw_text(p, left - st.tick_length - st.y_label_gap - text_width(m, name), y + m.capHeight() / 2, name)
+        draw_text(p, left - tick - gap - text_width(m, name), y + m.capHeight() / 2, name)
     xf = _sfont(g, g.x_axis.label_style, st.tick_label_size, True)
     xm = _metrics(xf)
     set_font(p, xf)
     for c, name in enumerate(h["cols"]):
         x = left + (c + 0.5) * cw
         p.setPen(pen)
-        p.drawLine(QPointF(x, bottom), QPointF(x, bottom + st.tick_length))
+        p.drawLine(QPointF(x, bottom), QPointF(x, bottom + tick))
         p.setPen(_qcolor(g.x_axis.label_style.color))
         if lay.label_angle:
             p.save()
@@ -3166,26 +3533,38 @@ def _draw_heat(p, g: Graph, lay: Layout, st: Style) -> None:
             p.restore()
         else:
             draw_text(p, x - text_width(xm, name) / 2, lay.x_label_baseline, name)
+    for ax, x, y, turn in ((g.x_axis, lay.x_title_cx, lay.x_title_baseline, 0),
+                                (g.y_axis, lay.y_title_baseline_x, lay.y_title_cy, -90)):
+        if ax.title:
+            tf = _sfont(g, ax.title_style, st.axis_title_size, True)
+            tm = _metrics(tf)
+            set_font(p, tf)
+            p.setPen(_qcolor(ax.title_style.color))
+            p.save()
+            p.translate(x, y)
+            p.rotate(turn)
+            for k, line in enumerate(ax.title.split("\n")):
+                draw_text(p, -text_width(tm, line, TRACK_TEXT) / 2, k * _pitch(tm), line, TRACK_TEXT)
+            p.restore()
     # colour bar
-    bx = right + HEAT_BAR[1]
-    grad = QLinearGradient(QPointF(0, bottom), QPointF(0, top))
-    for k in range(11):
-        grad.setColorAt(k / 10, _qcolor(colormap(h["cmap"], k / 10)))
-    p.setPen(Qt.NoPen)
-    p.setBrush(grad)
-    bar = QRectF(bx, top, HEAT_BAR[0], bottom - top)
-    p.drawRect(bar)
+    bx, by, bw, bh = _heat_bar(h, bottom - top)
+    bar = QRectF(right + bx, top + by, bw, bh)
+    fill_gradient(p, bar, lambda f: colormap(h["cmap"], f))
+    pen.setWidthF(st.axis_width)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
     p.drawRect(bar)
-    step, ticks = _heat_ticks(h["lo"], h["hi"])
-    set_font(p, lf)
-    for v in ticks:
-        y = bottom - (v - h["lo"]) / span * (bottom - top)
+    bs = h.get("bar_style") or g.y_axis.label_style
+    bf = _sfont(g, bs, st.tick_label_size, True)
+    bm = _metrics(bf)
+    set_font(p, bf)
+    for txt, at in _heat_bar_labels(h):
+        y = bar.bottom() - at * bh
         p.setPen(pen)
-        p.drawLine(QPointF(bx + HEAT_BAR[0], y), QPointF(bx + HEAT_BAR[0] + st.tick_length, y))
-        p.setPen(_qcolor(g.y_axis.label_style.color))
-        draw_text(p, bx + HEAT_BAR[0] + st.tick_length + st.y_label_gap, y + m.capHeight() / 2, fmt_tick(v, step))
+        p.drawLine(QPointF(bar.left(), y), QPointF(bar.left() + HEAT_BAR_TICK, y))
+        p.drawLine(QPointF(bar.right() - HEAT_BAR_TICK, y), QPointF(bar.right(), y))
+        p.setPen(_qcolor(bs.color))
+        draw_text(p, bar.right() + h.get("bar_gap", HEAT_BAR_GAP), y + bm.capHeight() / 2, txt)
     _main_title(p, g, lay, st)
 
 
@@ -3277,7 +3656,7 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
         p.fillRect(QRectF(left, top, right - left, bottom - top), _qcolor(g.plot_fill))
     _draw_back(p, g, lay, st)
     unit = abs(C(1.0) - C(0.0))
-    zero = V(max(V.lo, min(0.0, V.hi)))
+    zero = V(V.foot(g.family == "column"))
     for s in g.series:  # bars first, under the axes
         if s.kind != "bar":
             continue
@@ -3288,8 +3667,9 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
                 continue
             b = s.base[i] if s.base is not None and i < len(s.base) else None
             x0 = V(b) if b is not None else zero
-            half = s.width * unit / 2
-            r = QRectF(min(x0, V(v)), C(c) - half, abs(V(v) - x0), 2 * half)
+            half = _bar_half(s, unit, bw, g.family)
+            end = V(v) - (bw / 2 if V(v) > x0 else -bw / 2)  # as upright
+            r = QRectF(min(x0, end), C(c) - half, abs(end - x0), 2 * half)
             own = (s.bar_styles or {}).get(i) or {}  # this bar's own look (Format This Bar)
             fill, edge = own.get("fill", s.fill), own.get("border_width", bw)
             with _within(p, cut):
@@ -3330,9 +3710,9 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
     cm = _metrics(cf)
     set_font(p, cf)
     for i, name in enumerate(g.categories):
-        yy = C(float(i))
+        yy = C(category_at(g, i))
         p.setPen(pen)
-        if g.x_axis.ticks and i not in g.gaps:
+        if g.x_axis.ticks:
             p.drawLine(QPointF(left - st.tick_length, yy), QPointF(left + hw, yy))
         if not g.x_axis.numbers:
             continue
@@ -3359,8 +3739,9 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
         p.restore()
     _main_title(p, g, lay, st)
     for s in g.series:
+        _bar_line(p, g, s, lay, pen)
         epen = QPen(_qcolor(s.error_color or s.color), s.error_width or st.error_width)
-        epen.setCapStyle(Qt.FlatCap)
+        epen.setCapStyle(Qt.RoundCap)
         pcol = _qcolor(s.point_color or s.color)
         half = s.width * unit / 2
         cut = _cut(lay, s, False)
@@ -3380,7 +3761,8 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
                 b = s.box[i] if s.box is not None and i < len(s.box) else None
                 if not b:
                     continue
-                bp = QPen(_qcolor(s.color), st.error_width if s.border_width is None else max(s.border_width, 0.5))
+                bp = QPen(_qcolor(s.color), box_border(s))
+                wide, half = s.width * unit / 2, _bar_half(s, unit, box_border(s), g.family)
                 bp.setJoinStyle(Qt.MiterJoin)
                 bp.setCapStyle(Qt.FlatCap)
                 p.setPen(bp)
@@ -3389,10 +3771,10 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
                     if not b.get("kde"):
                         continue
                     with _within(p, cut):
-                        _violin(p, s, b, bp, half, yy, V, True)
+                        _violin(p, g, s, b, bp, half, yy, V, True)
                     continue
                 with _within(p, cut):
-                    _box_h(p, s, b, half, yy, V)
+                    _box(p, s, b, bp, half, wide, yy, V, True)
                 if s.kind == "box" and b.get("n", BOX_MIN_N) >= BOX_MIN_N:
                     out = s.points[i] if i < len(s.points) else []
                     if out:  # the values beyond the whiskers (or all of them), as upright
@@ -3408,7 +3790,7 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
             hi = s.err_hi[i] if i < len(s.err_hi) else None
             ends = [e for e in (lo, hi) if e is not None]
             if ends and v is not None:
-                cap = st.bar_cap_fraction * half if s.kind == "bar" else st.xy_cap_width / 2
+                cap = _cap(g, s, unit, st)
                 p.setPen(epen)
                 a, z = min(ends + [v]), max(ends + [v])
                 with _within(p, cut):
@@ -3441,44 +3823,51 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
     _draw_significance_h(p, g, lay, st)
 
 
-def _box_h(p, s: Series, b: dict, half: float, yy: float, V: Scale) -> None:
-    """One box on its side, or a floating bar."""
-    from PySide6.QtCore import QPointF, QRectF
-
-    if s.kind == "box" and b.get("n", BOX_MIN_N) < BOX_MIN_N:  # too few values: no box (Prism)
-        cap = half * 0.5
-        p.drawLine(QPointF(V(b["lo"]), yy), QPointF(V(b["hi"]), yy))
-        for v_ in (b["lo"], b["hi"], b["med"]):
-            p.drawLine(QPointF(V(v_), yy - cap), QPointF(V(v_), yy + cap))
-        return
-    lo, hi = (b["lo"], b["hi"]) if s.kind == "floating" else (b["q1"], b["q3"])
-    p.drawRect(QRectF(V(lo), yy - half, V(hi) - V(lo), 2 * half))
-    centre = b.get("centre", "median")
-    if centre:
-        cv = b["mean"] if centre == "mean" else b["med"]
-        p.drawLine(QPointF(V(cv), yy - half), QPointF(V(cv), yy + half))
-    if s.kind == "box":
-        cap = half * 0.5
-        for end, edge in ((b["lo"], b["q1"]), (b["hi"], b["q3"])):
-            p.drawLine(QPointF(V(edge), yy), QPointF(V(end), yy))
-            p.drawLine(QPointF(V(end), yy - cap), QPointF(V(end), yy + cap))
-
-
 def _label_gap(b: dict, label: str) -> float:
     """From a bracket (or what a group's letter stands over) to its label's baseline."""
     return b["gap"] if "gap" in b else STAR_GAP if _is_stars(label) else BRACKET_GAP
 
 
-def _sig_label_h(g: Graph, lay: Layout, st: Style, j: int) -> tuple:
-    """Where a horizontal graph's significance label is drawn: (left, baseline, font metrics, style) -
-    beside its bracket (past the values), centred on it."""
+@dataclass
+class SideLabel:
+    """A horizontal graph's significance label: its text and look, where its baseline starts, its angle and its box."""
+
+    text: str
+    style: TextStyle
+    origin: tuple[float, float]
+    angle: float
+    rect: tuple[float, float, float, float]
+
+
+def _sig_label_h(g: Graph, lay: Layout, st: Style, j: int) -> SideLabel:
+    """Where a horizontal graph's significance label is drawn: beside its bracket (past the values), centred on it."""
     b = g.significance[j]
     sts = b.get("style") or g.sig_style or g.legend_style
-    m = _metrics(_sfont(g, sts, st.legend_size, False))
+    font = _sfont(g, sts, st.legend_size, False)
+    m, text = _metrics(font), label_text(b["label"])
+    w = text_width(_metrics(label_font(font, text)), text)
     dx, dy = _off(g, f"sig.{j}")
-    bx, by = _off(g, f"bracket.{j}")
-    return (lay.x(b["y"]) + _label_gap(b, "") + dx + bx, (lay.y(b["x1"]) + lay.y(b["x2"])) / 2 + m.capHeight() / 2 + dy + by,
-            m, sts)
+    (x, y1), (_x, y2) = bracket_points(g, lay, j)[1:3]
+    x, y = x + _label_gap(b, "") + dx, (y1 + y2) / 2 + dy
+    if g.sig_turned:
+        left, x, y = x, x + (m.xHeight() if text == "ns" else m.capHeight()), y + w / 2
+        return SideLabel(text, sts, (x, y), -90.0, (left, y - w, x + m.descent(), y))
+    y += m.capHeight() / 2
+    return SideLabel(text, sts, (x, y), 0.0, (x, y - m.ascent(), x + w, y + m.descent()))
+
+
+def labels_run_over(g: Graph, st: Style = DEFAULT) -> bool:
+    """Whether a significance label of a graph on its side runs over another bracket or its label."""
+    lay = layout(g, st)
+    boxes = []
+    for j in range(len(g.significance)):
+        x0, _y0, x1, _y1 = _sig_label_h(g, lay, st, j).rect
+        (x, y1), (_x, y2) = bracket_points(g, lay, j)[1:3]
+        boxes.append((x0, x1, (y1 + y2) / 2, x, min(y1, y2), max(y1, y2)))
+    high = _metrics(_sfont(g, g.sig_style or g.legend_style, st.legend_size, False)).capHeight()
+    return any(a is not b and (a[0] < b[3] < a[1] and b[4] <= a[2] <= b[5]  # another's line, or its label
+                               or a[0] < b[1] and b[0] < a[1] and abs(a[2] - b[2]) < high)
+               for a in boxes for b in boxes)
 
 
 def _draw_significance_h(p, g: Graph, lay: Layout, st: Style) -> None:
@@ -3490,12 +3879,10 @@ def _draw_significance_h(p, g: Graph, lay: Layout, st: Style) -> None:
     for j, b in enumerate(g.significance):
         if b.get("hidden"):
             continue
-        bx, by = _off(g, f"bracket.{j}")
-        y1, y2, x = lay.y(b["x1"]) + by, lay.y(b["x2"]) + by, lay.x(b["y"]) + bx
-        path = QPainterPath(QPointF(x - BRACKET_LEG, y1))
-        path.lineTo(x, y1)
-        path.lineTo(x, y2)
-        path.lineTo(x - BRACKET_LEG, y2)
+        pts = bracket_points(g, lay, j)
+        path = QPainterPath(QPointF(*pts[0]))
+        for q in pts[1:]:
+            path.lineTo(*q)
         pen = QPen(_qcolor(b["color"] if b.get("color") is not None else (0, 0, 0, 255)),
                    float(b["width"]) if b.get("width") else BRACKET_PEN)
         pen.setCapStyle(Qt.FlatCap)
@@ -3504,11 +3891,14 @@ def _draw_significance_h(p, g: Graph, lay: Layout, st: Style) -> None:
         p.setBrush(Qt.NoBrush)
         if not b.get("letters"):
             p.drawPath(path)
-        left, base, _m, sts = _sig_label_h(g, lay, st, j)
-        label = label_text(b["label"])
-        set_font(p, label_font(_sfont(g, sts, st.legend_size, False), label))
-        p.setPen(_qcolor(sts.color))
-        draw_text(p, left, base, label)
+        label = _sig_label_h(g, lay, st, j)
+        set_font(p, label_font(_sfont(g, label.style, st.legend_size, False), label.text))
+        p.setPen(_qcolor(label.style.color))
+        p.save()
+        p.translate(*label.origin)
+        p.rotate(label.angle)
+        draw_text(p, 0.0, 0.0, label.text)
+        p.restore()
 
 
 # ------------------------------------------------------------- waffle charts
@@ -3654,11 +4044,9 @@ def text_items(g: Graph, lay: Layout, st: Style = DEFAULT) -> list[TextItem]:
         for j, b in enumerate(g.significance):
             if b.get("hidden"):
                 continue
-            x, base, sm, sts = _sig_label_h(g, lay, st, j)
-            label = label_text(b["label"])
-            w = text_width(_metrics(label_font(_sfont(g, sts, st.legend_size, False), label)), label)
-            out.append(TextItem(f"sig.{j}", (x, base - sm.ascent(), x + w, base + sm.descent()),
-                                b["label"], True, sts, st.legend_size, False, (x, base)))
+            label = _sig_label_h(g, lay, st, j)
+            out.append(TextItem(f"sig.{j}", label.rect, b["label"], True, label.style, st.legend_size, False, label.origin,
+                                label.angle))
         return out + _note_items(g, lay, st)
     if g.heatmap is not None or g.waffle is not None or g.cluster is not None:
         if g.title:
@@ -3731,6 +4119,14 @@ def text_items(g: Graph, lay: Layout, st: Style = DEFAULT) -> list[TextItem]:
         ts = s.legend_style or g.legend_style
         m = _metrics(_sfont(g, ts, st.legend_size, False))
         base = cy + m.capHeight() / 2
+        if g.legend_turned:
+            low = cy - (tx - cx)
+            rect = (cx + m.capHeight() / 2 - m.ascent(), low - text_width(m, s.title, TRACK_TEXT),
+                    cx + m.capHeight() / 2 + m.descent(), low)
+            out.append(TextItem(f"legend.{i}", rect, s.title, True, ts, st.legend_size, False,
+                                (cx + m.capHeight() / 2, low), -90.0))
+            entries.append((rect[0], rect[1], rect[2], cy + s.symbol_size / 2 + 2))
+            continue
         out.append(TextItem(f"legend.{i}", (tx, base - m.ascent(), tx + text_width(m, s.title, TRACK_TEXT),
                                             base + m.descent()), s.title, True, ts, st.legend_size, False, (tx, base)))
         entries.append((cx - s.symbol_size / 2 - 2, base - m.ascent(), out[-1].rect[2], base + m.descent()))

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QFont, QPageLayout, QPainter
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QMessageBox
 
 from ..render import page as PG
 from ..render import qt as Q
@@ -170,7 +170,8 @@ def data_table(sheet) -> Block:
     groups: dict = {}
     for k, c in enumerate(m.cols):
         groups.setdefault(c.gid, [k + 1, k + 1, c.title])[1] = k + 1
-    last = max((r for r in range(t.n_rows) if any(m.text(r, c).strip() for c in range(len(m.cols)))), default=-1)
+    last = max((r for r in range(t.n_rows) if any(m.text(r, c).strip() for c, col in enumerate(m.cols)
+                                                       if not col.series)), default=-1)
     rows = [[str(r + 1), *(m.text(r, c) for c in range(len(m.cols)))] for r in range(last + 1)]
     names = [(k + 1, k + 1, c.label) for k, c in enumerate(m.cols)]
     widths = [_width(str(len(rows) + 1))]
@@ -206,6 +207,8 @@ def widget_table(w, title: str) -> Block:
                                if not (i in bold and sum(map(bool, row)) == 1))]), 260.0) for c in range(n)]
     heads = [[(c + side, c + side, w.horizontalHeaderItem(c).text()) for c in range(w.columnCount())
               if w.horizontalHeaderItem(c)]] if headed else []
+    for c, _c, text in heads[0] if heads else ():
+        widths[c] = max(widths[c], min(_width(text, True), 160.0))
     return Block(title, widths, heads, rows, 1, {0}, bold)
 
 
@@ -320,7 +323,7 @@ def print_view(view, printer) -> int:
     first = printer.fromPage() or 1
     last = printer.toPage() or len(drawn)
     chosen = drawn[first - 1:last]
-    p = QPainter(printer)
+    p = Q.painter(printer, printer.outputFileName() or printer.printerName())
     try:
         for n, draw in enumerate(chosen):
             if n:
@@ -346,4 +349,8 @@ def run(window, view) -> bool:
         printer.setPageOrientation(QPageLayout.Orientation.Landscape)
     if QPrintDialog(printer, window).exec() != QPrintDialog.Accepted:
         return False
-    return print_view(view, printer) > 0
+    try:
+        return print_view(view, printer) > 0
+    except OSError as e:
+        QMessageBox.warning(window, "Print", f"Nothing was printed:\n{e}")
+        return False

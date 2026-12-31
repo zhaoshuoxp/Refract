@@ -68,6 +68,64 @@ def _ci_loglog(s: float, gw: float, z: float) -> tuple[float, float]:
 HALF_TOL = 1e-12  # S counts as exactly 0.5 within this (rounding of the product limit)
 
 
+def _tables(params: dict, subj, kms, titles: list[str], z: float) -> dict:
+    """Prism's result tables: one X column for every curve, 0 and then every subject's time; a curve has a
+    value at its own subjects' times. calc.tabulate EVENT: the proportion surviving, CENSOR: that of deaths;
+    calc.probabilityAs PERCENTAGE | FRACTION; graph.errorBars SE | CI (calc.ciMethod ASYMMETRICAL: the
+    log-log interval, SYMMETRICAL: Greenwood's standard error times z), given where a death happened."""
+    calc = params.get("calc") or {}
+    scale = 1.0 if calc.get("probabilityAs") == "FRACTION" else 100.0
+    deaths = calc.get("tabulate") == "CENSOR"
+    errors = (params.get("graph") or {}).get("errorBars", "NONE")
+    names = {"SE": ("", " SEM"), "CI": ("", " +", " -")}.get(errors, ("",))
+    times = [0.0, *sorted({r[0] for km in kms for r in km})]
+    out = {}
+
+    def add(view, columns, cell):
+        cols = []
+        for (t, _e), km in zip(subj, kms, strict=True):
+            at = {r[0]: r for r in km}
+            if len(t):
+                at[0.0] = (0.0, len(t), 0, 0, 1.0, 0.0)
+            cols.append([cell(at[u]) if u in at else [None] * len(columns) for u in times])
+        out[view] = {"columns": ["X", *(f"{g}{c}" for g in titles for c in columns)], "row_titles": None,
+                     "rows": [[u, *(v for c in cols for v in c[r])] for r, u in enumerate(times)]}
+
+    def proportion(r):
+        _t, _n, d, _c, s, gw = r
+        shown = [scale * (1 - s if deaths else s)]
+        se = s * math.sqrt(gw) if d and s > 0 and math.isfinite(gw) else None
+        if errors == "SE":
+            return [*shown, None if se is None else scale * se]
+        if errors == "CI":
+            if se is None:
+                return [*shown, None, None]
+            lo, hi = ((max(0.0, s - z * se), min(1.0, s + z * se)) if calc.get("ciMethod") == "SYMMETRICAL"
+                      else _ci_loglog(s, gw, z))
+            more = [scale * (hi - s), scale * (s - lo)]
+            return [*shown, *(reversed(more) if deaths else more)]
+        return shown
+
+    add("Survival proportions", names, proportion)
+    add("# at risk", ("",), lambda r: [float(r[1])])
+    add("# deaths/events", ("",), lambda r: [float(r[2])])
+    add("# censored subjects", ("",), lambda r: [float(r[3])])
+    return out
+
+
+def blank_columns(tables: dict, kept: list[int], n: int) -> dict:
+    """The result tables of the kept data sets, with an empty column for each of the n that has no subject."""
+    out = {}
+    for view, t in tables.items():
+        w = (len(t["columns"]) - 1) // len(kept)
+
+        def spread(row, blank, w=w):
+            return [row[0], *(v for i in range(n) for v in (
+                row[1 + kept.index(i) * w:1 + (kept.index(i) + 1) * w] if i in kept else [blank] * w))]
+        out[view] = {**t, "columns": spread(t["columns"], ""), "rows": [spread(r, None) for r in t["rows"]]}
+    return out
+
+
 def median_survival(km, z: float):
     """Median and its CI, as Prism:
     - median = first time with S <= 0.5; when S is exactly 0.5 there, the
@@ -149,6 +207,8 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
     if any(xi is not None and xi <= 0 and any(r < len(g) and g[r] in (ev, ce) for g in groups)
            for r, xi in enumerate(x)):
         warnings.append("X_NOT_TIME")  # verified (a coded subject at time 0)
+    if any(c not in (None, ev, ce) for g in groups for c in g[:len(x)]):  # left out, whatever
+        warnings.append("Y_NOT_VALID_CODE")  # data.treatUndefinedValuesAs says (verified)
     out: dict = {"status": {"error": "VALID", "warning": warnings}}
     # the curves are compared over the data sets that have subjects (an empty data set is
     # not a group, as in the ANOVAs); with no event at all there is nothing to compare
@@ -168,6 +228,10 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
     if k >= 2 and calc.get("logrankTest", True):
         oe, v, o, ex = _logrank_parts(live)
         chi, df = _chi2(oe, v)
+        if calc.get("logrankTestMethod") == "CONSERVATIVE" and k >= 3:  # sum of (O - E)^2 / E, below the
+            # variance-based one (Prism ignores the choice for two curves, verified)
+            seen = ex > 0
+            chi, df = float((oe[seen] ** 2 / ex[seen]).sum()), int(seen.sum()) - 1
         cc["logrankMantelCoxTest"] = {"status": "VALID", "chiSquared": chi, "df": float(df), "pValue": _p(stats.chi2.sf(chi, df), alpha)}
     if k >= 2 and (calc.get("twoGroupsGehanBreslowWilcoxonTest", True) if k == 2 else calc.get("gehanBreslowWilcoxonTest", False)):
         oe_w, v_w, _, _ = _logrank_parts(live, "gehan")
@@ -175,9 +239,11 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
         cc["gehanBreslowWilcoxonTest"] = {"status": "VALID", "chiSquared": chi, "df": float(df), "pValue": _p(stats.chi2.sf(chi, df), alpha)}
     if k >= 3 and calc.get("logrankTestForTrend", True):
         sc = np.arange(1, k + 1, dtype=float)
-        oe, v, _, _ = _logrank_parts(live)
+        oe, v, _, ex = _logrank_parts(live)
         num = float(sc @ oe)
         den = float(sc @ v @ sc)
+        if calc.get("logrankTestForTrendMethod") == "CONSERVATIVE" and den > 0:  # the variance from E alone
+            den = float(sc ** 2 @ ex - (sc @ ex) ** 2 / ex.sum())
         if den > 0:  # (v has variance in at least two groups with different scores here)
             chi = num * num / den
             cc["logrankTestForTrend"] = {"status": "VALID", "chiSquared": chi, "df": 1.0, "pValue": _p(stats.chi2.sf(chi, 1), alpha)}
@@ -246,23 +312,28 @@ def survival(params: dict, x, groups, titles: list[str]) -> dict:
             v["medianSurvival"] = "undefined"
         summ[f"col{i}"] = {"id": {"col": {"title": titles[i], "idx": i}}, "value": v}
     out["dataSummary"] = summ
+    out["_tables"] = _tables(params, subj, kms, titles, z)
     pt = params.get("postTests") or {}
     if pt.get("type") == "PAIRWISE_TESTS" and k >= 3 and k == len(groups) and params.get("_mv"):  # Prism: Multiple-variables tables only
         out["multipleComparisons"] = _pairwise(pt.get("pairwiseTests") or {}, subj, meds, titles)
     return out
 
 
-MC_LABEL = {"HOLM_SIDAK": "Holm-Šídák"}
+MC_LABEL = {"HOLM_SIDAK": "Holm-Šídák", "BONFERRONI_SIDAK": "Bonferroni-Šídák", "BONFERRONI_DUNN": "Bonferroni-Dunn"}
 
 
 def _pairwise(pw: dict, subj, meds, titles: list[str]) -> dict:
     """Post tests: a log-rank test of each pair of curves (the control against each other group,
-    or every pair), its P value corrected for the family (Holm-Šídák, Bonferroni, Šídák or none).
+    or every pair), its P value corrected for the family (Holm-Šídák, Šídák, Bonferroni-Dunn or none).
     Verified against Prism's own sample (control vs. all, Holm-Šídák)."""
-    from .multiple_comparisons import _holm_sidak, pairs
+    from .multiple_comparisons import _holm_sidak, pairs, sidak
 
     design = (pw.get("pairwiseDesign") or {})
-    ctl = (((design.get("controlID") or {}).get("col")) or {}).get("idx", 0)
+    control = design.get("controlID") or {}
+    if design.get("type") == "CONTROL_VS_ALL" and (control.get("var") or {}).get("factorList"):  # (a level found names its group)
+        raise ValueError(f"the control group {control['var']['factorList'][0].get('value')} has no values: change the "
+                         "parameters to choose again")
+    ctl = (control.get("col") or {}).get("idx", 0)
     sel = [((a.get("col") or {}).get("idx"), (b.get("col") or {}).get("idx"))
            for a, b in (design.get("selectedPairIDList") or []) if isinstance(a, dict) and isinstance(b, dict)]
     todo = pairs(len(subj), design.get("type", "ALL_VS_ALL"), int(ctl or 0), sel)
@@ -286,6 +357,8 @@ def _pairwise(pw: dict, subj, meds, titles: list[str]) -> dict:
         adj_valid = valid
     elif test == "HOLM_SIDAK":  # (BONFERRONI and SIDAK are not Prism's names here: it stores UNKNOWN)
         adj_valid = _holm_sidak(valid) if valid else []
+    elif kind == "STATISTICAL" and test in ("BONFERRONI_SIDAK", "BONFERRONI_DUNN"):
+        adj_valid = [min(1.0, m * p if test == "BONFERRONI_DUNN" else sidak(p, m)) for p in valid]
     else:
         raise NotImplementedError(f"survival post tests corrected by {kind} {test}")
     it = iter(adj_valid)

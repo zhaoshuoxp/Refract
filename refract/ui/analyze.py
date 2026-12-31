@@ -4,6 +4,8 @@ options come from refract.stats.catalog."""
 
 from __future__ import annotations
 
+import html
+import math
 import re
 
 from PySide6.QtCore import Qt
@@ -11,7 +13,6 @@ from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPlainTextEdit,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -34,7 +36,10 @@ from ..model.document import DataTable
 from ..stats import catalog
 from ..stats import equations as EQ
 from ..stats.catalog import TEST_NAMES, Choice, Field
+from ..stats.stepwise import OPTIMISTIC
 from . import look
+from .equation_editor import EquationBox
+from .model_terms import ChooseTerms, Points, References, Terms, Variables
 
 KIND_NAMES = {"column": "Column", "grouped": "Grouped", "xy": "XY", "survival": "Survival",
               "contingency": "Contingency", "parts_of_whole": "Parts of whole", "multivariable": "Multiple variables",
@@ -55,7 +60,7 @@ def _set_label(t: DataTable, i: int) -> str:
     return f"{_letters(i)}: {ds.title}" if ds.title else _letters(i)
 
 
-class AnalyzeDialog(QDialog):
+class AnalyzeDialog(look.Dialog):
     """Which analysis, of which data sets of `table`."""
 
     def __init__(self, table: DataTable, parent=None):
@@ -87,6 +92,7 @@ class AnalyzeDialog(QDialog):
         self.sets = QListWidget()
         for i in range(len(table.datasets)):
             it = QListWidgetItem(_set_label(table, i))
+            it.setToolTip(it.text())
             it.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
             it.setCheckState(Qt.Checked)
             self.sets.addItem(it)
@@ -95,7 +101,9 @@ class AnalyzeDialog(QDialog):
         self.note.setObjectName("muted")
         self.note.setWordWrap(True)
         right = QVBoxLayout()
-        right.addWidget(QLabel(f"Data table: <b>{table.title}</b> ({KIND_NAMES.get(table.kind, table.kind)})"))
+        about = QLabel(f"Data table: <b>{html.escape(look.short(table.title))}</b> ({KIND_NAMES.get(table.kind, table.kind)})")
+        about.setToolTip(html.escape(table.title))
+        right.addWidget(about)
         right.addWidget(QLabel("Analyze these data sets:"))
         right.addWidget(self.sets, 1)
         right.addWidget(self.note)
@@ -239,7 +247,43 @@ class Constraints(QTableWidget):
         return out
 
 
-class ParametersDialog(QDialog):
+class InitialValues(QTableWidget):
+    """Where the fit starts: a row per parameter, a column per data set; an empty cell: chosen from the data."""
+
+    def __init__(self, sets: list[tuple[int, str]]):
+        super().__init__(0, 1 + len(sets))
+        self.sets = [i for i, _ in sets]
+        self.setHorizontalHeaderLabels(["Parameter", *(label for _, label in sets)])
+        self.verticalHeader().setVisible(False)
+        self.setMinimumHeight(170)
+
+    def show_model(self, names: list[str], values: dict) -> None:
+        self.setRowCount(0)
+        for r, n in enumerate(names):
+            self.insertRow(r)
+            it = QTableWidgetItem(n)
+            it.setFlags(Qt.ItemIsEnabled)
+            self.setItem(r, 0, it)
+            for c, i in enumerate(self.sets):
+                x = (values.get(n) or {}).get(i)
+                self.setItem(r, c + 1, QTableWidgetItem("" if x is None else f"{x:.15g}"))
+
+    def value(self) -> dict:
+        """{parameter: {data set: value}} of the cells that hold a number."""
+        out: dict = {}
+        for r in range(self.rowCount()):
+            for c, i in enumerate(self.sets):
+                text = self.item(r, c + 1).text().strip().replace(",", ".")
+                try:
+                    x = float(text)
+                except ValueError:
+                    continue
+                if math.isfinite(x):
+                    out.setdefault(self.item(r, 0).text(), {})[i] = x
+        return out
+
+
+class ParametersDialog(look.Dialog):
     """The options of one analysis, on tabs."""
 
     def __init__(self, choice: Choice, table: DataTable, sets: list[int], values: dict | None = None, parent=None):
@@ -247,9 +291,13 @@ class ParametersDialog(QDialog):
         self.choice, self.table, self.sets = choice, table, sets
         self.setWindowTitle(f"Parameters: {choice.short or choice.label}")
         self.widgets: dict[str, QWidget] = {}
-        self._own_equation: dict | None = None  # a file's equation that is not one of ours
+        self._chosen: dict[str, list] = {}  # what a "checks" option held: its order is kept
+        self._default_variables: list[int] = []
+        self._gathered: Variables | None = None
+        self._holders: dict[str, QWidget] = {}  # what stands in the form for a widget with buttons beside it
         self._given = set(values or {})  # options the caller set (the others: the catalog's defaults)
-        v = {**catalog.initial(choice), **(values or {})}
+        v = {**catalog.initial(choice, table), **(values or {})}
+        self._shown = v
         tabs = QTabWidget()
         forms: dict[str, QFormLayout] = {}
 
@@ -267,12 +315,19 @@ class ParametersDialog(QDialog):
             main.addRow(QLabel("This analysis has no options here yet; Prism's defaults are used."))
         for f in choice.fields:
             w = self._widget(f, v.get(f.key))
+            if isinstance(w, QComboBox) and f.kind in ("control", "variable", "row"):
+                look.cut_titles(w)
             self.widgets[f.key] = w
             if f.note:
                 w.setToolTip(f.note)
             page = form(f.tab or ("Multiple comparisons" if f.key in COMPARISON_TAB else "Options"))
-            page.addRow(f.label if f.kind != "bool" else "", w)
-        for key in ("design", "compare"):
+            if isinstance(w, EquationBox):
+                w = self._holders[f.key] = w.with_buttons()
+            if f.kind in ("terms", "references", "points"):  # a whole panel
+                page.addRow(w)
+            else:
+                page.addRow(f.label if f.kind != "bool" else "", w)
+        for key in ("design", "compare", "post"):
             w = self.widgets.get(key)
             if isinstance(w, QComboBox):
                 w.currentIndexChanged.connect(self._refill_tests)
@@ -282,8 +337,13 @@ class ParametersDialog(QDialog):
         self._forms = list(forms.values())
         self._refill_tests(selected=v.get("test"))
         if "constraints" in self.widgets:
-            self._show_parameters(v.get("constraints"), v.get("cmp_params"))
-            self.widgets["equation"].currentIndexChanged.connect(lambda _i: self._show_parameters())
+            self._show_parameters(v)
+            self.widgets["equation"].currentIndexChanged.connect(self._equation_changed)
+            if isinstance(self.widgets.get("factor"), QComboBox):  # its levels are the data sets
+                for key in ("x", "y", "factor"):
+                    self.widgets[key].currentIndexChanged.connect(self._levels_changed)
+        if "terms" in self.widgets:
+            self._connect_model()
         for f in choice.fields:
             w = self.widgets[f.when[0]] if f.when else None
             if isinstance(w, QComboBox):
@@ -301,7 +361,65 @@ class ParametersDialog(QDialog):
         lay.addWidget(QLabel(f"<b>{choice.label}</b>"))
         lay.addWidget(tabs, 1)
         lay.addWidget(buttons)
-        self.resize(max(560, self.sizeHint().width()), max(340, self.sizeHint().height()))
+        self.resize(max(560, self.sizeHint().width(), min(1100, tabs.tabBar().sizeHint().width() + 40)), max(340, self.sizeHint().height()))
+
+    # ------------------------------------------------------------ a multiple regression's model
+    def _connect_model(self) -> None:
+        terms, second = self.widgets["terms"], self.widgets["terms2"]
+        for f in self.choice.fields:
+            if f.kind == "variable":  # the outcome (and time)
+                self.widgets[f.key].currentIndexChanged.connect(self._model_roles)
+        terms.changed.connect(self._model_changed)
+        second.changed.connect(self._model_changed)
+        self.widgets["cmp"].currentIndexChanged.connect(self._second_model)
+        terms.add_button("Choose terms automatically...", self.choose_terms)
+        second.add_button("Same as the first model", lambda: second.show_value(terms.terms))
+        self._model_changed()
+
+    def _role_values(self) -> list[int]:
+        return [self.value(f.key) for f in self.choice.fields if f.kind == "variable"]
+
+    def _model_roles(self, *_a) -> None:
+        for key in ("terms", "terms2", "references"):
+            self.widgets[key].set_roles(self._role_values())
+        self._model_changed()
+
+    def _model_changed(self) -> None:
+        points = self.widgets.get("points")
+        if points is not None:
+            used = {*self.widgets["terms"].used(), *self.widgets["terms2"].used()}
+            points.set_variables([*([self.value("time")] if points.time else []), *sorted(used)])
+
+    def _second_model(self, *_a) -> None:
+        """A comparison was asked for: the second model starts as a copy of the first."""
+        second = self.widgets["terms2"]
+        if self.value("cmp") != "NO" and not second.terms:
+            second.show_value(self.widgets["terms"].terms)
+
+    def terms_dialog(self) -> ChooseTerms:
+        terms = self.widgets["terms"]
+        content = catalog.build(self.choice, {**self.values(), "cmp": "NO"}, self.table, self.sets, strict=False)
+        return ChooseTerms(self.choice.analysis_class, content, terms.variables, terms.terms, terms.used(), self)
+
+    def choose_terms(self) -> None:
+        d = self.terms_dialog()
+        if d.exec() and d.found:
+            self.use_terms(d.found)
+
+    def use_terms(self, found: list) -> None:
+        """The terms found by the automatic choice, as the ordinary model."""
+        terms = self.widgets["terms"]
+        terms.show_value([*(t for t in terms.terms if t[0] == "INTERCEPT"), *found])
+        terms.text.setText(f"{terms.text.text()} Chosen automatically. {OPTIMISTIC}")
+        self._model_changed()
+
+    def _variables(self) -> Variables:
+        if self._gathered is None:
+            from ..stats.inputs import gather
+
+            got = gather(self.choice.analysis_class, self.table)
+            self._gathered = Variables([str(x) for x in got.titles], got.columns)
+        return self._gathered
 
     def _states(self, *_a) -> None:
         """An option that has no use beside the others chosen is greyed out."""
@@ -311,12 +429,12 @@ class ParametersDialog(QDialog):
                 continue
             key, values = f.when
             on = shown.get(key, True) and self.value(key) in values
-            if f.key == "control" and self.choice.key == "two_way":
+            if f.key == "control" and self.choice.key in ("two_way", "three_way"):
                 on = on and self._controls()[0]
             elif f.key == "control_row":
                 on = on and self._controls()[1]
             shown[f.key] = on
-            w = self.widgets[f.key]
+            w = self._holders.get(f.key, self.widgets[f.key])
             w.setEnabled(on)
             for page in self._forms:
                 label = page.labelForField(w)
@@ -324,38 +442,88 @@ class ParametersDialog(QDialog):
                     label.setEnabled(on)
 
     def _controls(self) -> tuple[bool, bool]:
-        """Two-way ANOVA: whether the control is a column, and whether it is a row."""
+        """Two- or three-way ANOVA: whether the control is a column, and whether it is a row."""
         md = str(self.value("compare"))
         return (md in ("COMPARE_COLUMNS", "COMPARE_CELLS") or md.startswith("COMPARE_CELLS_BY_COLUMNS"),
                 md in ("COMPARE_ROWS", "COMPARE_CELLS") or md.startswith("COMPARE_CELLS_BY_ROWS"))
 
-    def _show_parameters(self, constraints: dict | None = None, compared: list | None = None) -> None:
-        """The chosen equation's parameters on the Constraints and Compare tabs."""
-        key = self.value("equation")
-        eq = key if isinstance(key, dict) else EQ.EQUATIONS[key]
+    def _show_parameters(self, v: dict | None = None) -> None:
+        """The chosen equation's parameters on the Constraints, Initial values, Compare and Summary tabs."""
+        v = v or {}
+        eq = self.widgets["equation"].equation()
+        constraints = v.get("constraints")
         if constraints is None:
-            constraints = {n: [x["type"], x["value"]] for n, x in (eq.get("defaultConstraints") or {}).items()}
+            constraints = {n: [x["type"], x["value"] if isinstance(x.get("value"), (int, float)) else 0.0]
+                           for n, x in (eq.get("defaultConstraints") or {}).items()}
         names = list(eq.get("parameters") or [])
+        self._eq = eq
         self.widgets["constraints"].show_model(names, constraints)
-        w = self.widgets["cmp_params"]
-        w.clear()
-        for n in names:
-            it = QListWidgetItem(n)
-            it.setData(Qt.UserRole, n)
-            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Checked if n in (compared or []) else Qt.Unchecked)
-            w.addItem(it)
+        self.widgets["initial"].show_model(names, v.get("initial") or {})
+        for key, offered in (("cmp_params", names), ("summary_params", EQ.reported(eq))):
+            w = self.widgets[key]
+            w.clear()
+            for n in offered:
+                it = QListWidgetItem(n)
+                it.setData(Qt.UserRole, n)
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if n in (v.get(key) or []) else Qt.Unchecked)
+                w.addItem(it)
+
+    def _equation_changed(self, *_a) -> None:
+        """Another equation: its own defaults. The same one edited: what was chosen for the parameters it
+        still has is kept, but for a constraint or an initial value changed in the equation itself."""
+        old, new = self._eq, self.widgets["equation"].equation()
+        same = set(old.get("parameters") or []) & set(new.get("parameters") or [])
+        if old.get("name") != new.get("name") or not same or not isinstance(self.value("equation"), dict):
+            self._show_parameters()
+            return
+        kept = {k: self.value(k) for k in ("constraints", "initial", "cmp_params", "summary_params")}
+        def differs(key: str, n: str) -> bool:
+            return (old.get(key) or {}).get(n) != (new.get(key) or {}).get(n)
+
+        own = {n for n in same if not differs("defaultConstraints", n)}
+        fresh = {n: [x["type"], x["value"] if isinstance(x.get("value"), (int, float)) else 0.0]
+                 for n, x in (new.get("defaultConstraints") or {}).items() if n not in own}
+        kept["constraints"] = {**fresh, **{n: x for n, x in kept["constraints"].items() if n in own}}
+        kept["initial"] = {n: x for n, x in kept["initial"].items() if not differs("initialValueRules", n)}
+        self._show_parameters(kept)
+
+    def _fit_sets(self) -> list[tuple[int, str]]:
+        """The data sets a curve fit reads: (place in the table, label); of a Multiple variables table,
+        the levels of the factor."""
+        if self.choice.key != "mv_nonlinear":
+            return [(i, _set_label(self.table, i)) for i in self.sets]
+        from ..stats.inputs import mv_design
+
+        def chosen(key):
+            x = self.value(key) if key in self.widgets else self._shown.get(key)
+            return {"col": {"idx": x}}
+        try:
+            shaped = mv_design(self.choice.analysis_class, {"variableDesign": {
+                "responseList": [chosen("y")], "factorList": [chosen("factor")], "x": chosen("x")}}, self.table)
+        except ValueError:  # the same variable twice, until another one is chosen
+            shaped = None
+        return [] if shaped is None else [(i, str(d.title or i + 1)) for i, d in enumerate(shaped.datasets)]
+
+    def _levels_changed(self, *_a) -> None:
+        w = self.widgets["initial"]
+        names, given = [w.item(r, 0).text() for r in range(w.rowCount())], w.value()
+        found = self._fit_sets()
+        w.sets = [i for i, _ in found]
+        w.setColumnCount(1 + len(found))
+        w.setHorizontalHeaderLabels(["Parameter", *(label for _, label in found)])
+        w.show_model(names, given)
 
     def _widget(self, f: Field, value) -> QWidget:
+        if f.kind == "equation":
+            return EquationBox(f.options, value, [i for i, _ in self._fit_sets()] or [0])
+        if f.kind == "initial":
+            return InitialValues(self._fit_sets())
         if f.kind == "choice":
             w = QComboBox()
             for key, label in f.options:
                 w.addItem(label, key)
-            if isinstance(value, dict):  # an equation of the file's own
-                self._own_equation = value
-                w.addItem(f"{value.get('name') or 'Equation'} (as in this file)", "")
-                value = ""
-            elif f.path and isinstance(value, str) and value not in [k for k, _ in f.options]:  # one Refract does not offer
+            if isinstance(value, str) and value not in [k for k, _ in f.options]:  # one Refract does not offer
                 w.addItem(f"{value.replace('_', ' ').capitalize()} (as in this file)", value)
             w.setCurrentIndex(max(0, w.findData(value)))
             return w
@@ -381,6 +549,49 @@ class ParametersDialog(QDialog):
                     w.addItem(it)
             w.setMinimumHeight(110)
             return w
+        if f.kind == "factors":  # some of the chosen text variables
+            from ..stats.inputs import gather
+
+            w = QListWidget()
+            columns = gather(self.choice.analysis_class, self.table).columns
+            for i in self.sets:
+                if any(isinstance(x, str) and x != "" for x in columns[i]):
+                    it = QListWidgetItem(_set_label(self.table, i))
+                    it.setData(Qt.UserRole, i)
+                    it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                    it.setCheckState(Qt.Checked if i in (value or []) else Qt.Unchecked)
+                    w.addItem(it)
+            w.setMaximumHeight(110)
+            return w
+        if f.kind in ("terms", "references", "points"):
+            var = self._variables()
+            if f.kind == "terms":
+                w = Terms(var, list(self.sets), self.choice.key != "cox", f.key == "terms2")
+            else:
+                w = References(var) if f.kind == "references" else Points(var, self.choice.key == "cox")
+            if f.kind != "points":
+                w.set_roles(self._role_values())
+            w.show_value(value)
+            return w
+        if f.kind in ("checks", "variables"):  # some of the options, or of the table's numeric variables
+            options = f.options
+            if f.kind == "variables":
+                levels = self._variables().levels
+                options = [(i, _set_label(self.table, i)) for i in range(len(levels)) if levels[i] is None]
+                self._default_variables = [i for i in self.sets if levels[i] is None]
+            chosen = list((self._default_variables if f.kind == "variables" else []) if value is None else value)
+            known = [k for k, _ in options]
+            w = QListWidget()
+            w.setMinimumHeight(110)
+            self._chosen[f.key] = chosen
+            for k, label in [*options, *((k, f"{str(k).replace('_', ' ').capitalize()} (as in this file)") for k in chosen
+                                         if k not in known)]:
+                it = QListWidgetItem(label)
+                it.setData(Qt.UserRole, k)
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if k in chosen else Qt.Unchecked)
+                w.addItem(it)
+            return w
         if f.kind == "constraints":
             return Constraints()
         if f.kind == "params":
@@ -391,7 +602,7 @@ class ParametersDialog(QDialog):
             from ..stats.inputs import gather
 
             w = QComboBox()
-            titles = gather(self.choice.analysis_class, self.table, self.sets).row_titles or []
+            titles = gather(self.choice.analysis_class, self.table, self.sets).row_titles or [""] * self.table.n_rows
             for r, title in enumerate(titles):
                 w.addItem(str(title or f"Row {r + 1}"), r)
             w.setCurrentIndex(max(0, w.findData(value)))
@@ -406,6 +617,9 @@ class ParametersDialog(QDialog):
                 opts = sorted(set(self.sets) | ({value} if keep else set()))
                 if not keep:
                     value = self._roles[f.key]
+            elif f.key == "regress_y" and value is None:  # rather a variable that is not analysed
+                numeric = [i for i in opts if self._variables().levels[i] is None]
+                value = next((i for i in numeric if i not in self.sets), numeric[0] if numeric else 0)
             for i in opts:
                 w.addItem(_set_label(self.table, i), i)
             w.setCurrentIndex(max(0, w.findData(value)))
@@ -416,6 +630,11 @@ class ParametersDialog(QDialog):
                 from ..stats.transforms import variable_letter
 
                 w.setText(", ".join(variable_letter(i) for i in range(len(self.table.datasets))))
+            return w
+        if f.kind == "lines":
+            w = QPlainTextEdit(str(value or ""))
+            w.setTabChangesFocus(True)
+            w.setMaximumHeight(110)
             return w
         if f.kind == "bool":
             w = QCheckBox(f.label)
@@ -468,7 +687,7 @@ class ParametersDialog(QDialog):
             return  # no post-test method (observed vs expected: its "test" is a choice of its own)
         keep = selected or w.currentData()
         design = self.value("design")
-        compare = self.value("compare")
+        compare = self.value("compare") or self.value("post")
         tests = catalog.post_tests(self.choice.analysis_class, design, compare, self.value("against") or "ALL_VS_ALL")
         w.blockSignals(True)
         w.clear()
@@ -478,13 +697,20 @@ class ParametersDialog(QDialog):
         w.setEnabled(bool(tests))
         w.blockSignals(False)
         ctl = self.widgets.get("control")
-        if ctl is not None and self.choice.key == "one_way":
+        if ctl is not None and self.choice.key in ("one_way", "nested_one_way"):
             ctl.setEnabled(compare == "CONTROL_VS_ALL")
         pairs = self.widgets.get("pairs")
         if pairs is not None:
             pairs.setEnabled(compare == "SELECTED_VS_SELECTED")
         if hasattr(self, "_forms"):
             self._states()
+
+    def show_stored_test(self, test: str | None) -> None:
+        """The comparisons' method the parameters hold, when it is not one offered for their design."""
+        w = self.widgets.get("test")
+        if isinstance(w, QComboBox) and w.count() and test and w.findData(test) < 0:
+            w.addItem(f"{TEST_NAMES.get(test, test)} (as in this file)", test)
+            w.setCurrentIndex(w.count() - 1)
 
     def _complete_rows_state(self, *_a) -> None:
         """Correlation of X with each Y: "Only rows with every value" has no effect (Prism 11.1 ignores it
@@ -500,32 +726,47 @@ class ParametersDialog(QDialog):
 
     def value(self, key: str):
         w = self.widgets.get(key)
-        if isinstance(w, Constraints):
+        if isinstance(w, Constraints | InitialValues | Terms | References | Points):
             return w.value()
+        if isinstance(w, EquationBox):
+            return w.chosen()
         if isinstance(w, QComboBox):
-            x = w.currentData()
-            return self._own_equation if x == "" and key == "equation" else x
+            return w.currentData()
         if isinstance(w, QCheckBox):
             return w.isChecked()
         if isinstance(w, QDoubleSpinBox):
             return int(w.value()) if w.decimals() == 0 else w.value()
         if isinstance(w, QLineEdit):
             return w.text()
+        if isinstance(w, QPlainTextEdit):
+            return w.toPlainText()
+        if isinstance(w, QListWidget) and key in self._chosen:
+            on = [w.item(k).data(Qt.UserRole) for k in range(w.count()) if w.item(k).checkState() == Qt.Checked]
+            on = [*(k for k in self._chosen[key] if k in on), *(k for k in on if k not in self._chosen[key])]
+            return None if key == "variables" and on == self._default_variables else on
         if isinstance(w, QListWidget):
             return [w.item(k).data(Qt.UserRole) for k in range(w.count()) if w.item(k).checkState() == Qt.Checked]
         return None
 
     def set_value(self, key: str, value) -> None:
         w = self.widgets[key]
-        if isinstance(w, Constraints):
+        if isinstance(w, (Constraints, InitialValues)):
             w.show_model([w.item(r, 0).text() for r in range(w.rowCount())], value or {})
-        elif isinstance(w, QListWidget) and key == "cmp_params":
+        elif isinstance(w, Terms | References | Points):
+            w.show_value(value)
+            if "terms" in self.widgets:
+                self._model_changed()
+        elif isinstance(w, EquationBox):
+            w.choose(value)
+        elif isinstance(w, QListWidget) and (key in ("cmp_params", "summary_params", "random") or key in self._chosen):
             for k in range(w.count()):
                 w.item(k).setCheckState(Qt.Checked if w.item(k).data(Qt.UserRole) in (value or []) else Qt.Unchecked)
         elif isinstance(w, QComboBox):
             w.setCurrentIndex(max(0, w.findData(value)))
         elif isinstance(w, QCheckBox):
             w.setChecked(bool(value))
+        elif isinstance(w, QPlainTextEdit):
+            w.setPlainText(str(value or ""))
         elif isinstance(w, QLineEdit):
             w.setText(str(value or ""))
         elif isinstance(w, QListWidget):
@@ -553,6 +794,8 @@ def parameters_dialog(doc, a, parent=None) -> ParametersDialog | None:
     if choice is None:
         return None
     sets = list(range(len(t.datasets))) if sets is None else sets
-    p = ParametersDialog(choice, t, sets, catalog.options_of(choice, content), parent)
+    shown = catalog.options_of(choice, content, sets)
+    p = ParametersDialog(choice, t, sets, shown, parent)
+    p.show_stored_test(shown.get("test"))
     p.shown = p.values()  # what it shows before any change: accepting it unchanged changes nothing
     return p

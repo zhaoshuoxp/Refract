@@ -17,6 +17,7 @@ import re
 import numpy as np
 
 from ._scipy import special, stats
+from .numeric import number_title
 
 
 def _ok(v) -> bool:
@@ -41,7 +42,9 @@ def normalize(params: dict, table: dict) -> dict:
     """Per data set: 0 % / 100 % from the row means (data.handleReplicatesAs
     AVERAGE): SMALLEST | FIRST | CUSTOM, and LARGEST | LAST | SUM_OF_VALUES |
     CUSTOM; every value becomes 100 (y - v0) / (v100 - v0) (FRACTIONS: no
-    factor 100). A data set whose 0 % and 100 % coincide is left unchanged."""
+    factor 100). A data set whose 0 % and 100 % coincide is left unchanged.
+    removeFromResults (of value_0 / value_100) blanks the row that defined
+    it; it only acts on FIRST and LAST (verified)."""
     calc = params.get("calc", {})
     frac = params.get("options", {}).get("reportResultsAs", "PERCENTAGES") == "FRACTIONS"
     nr = _n_rows(table)
@@ -51,7 +54,10 @@ def normalize(params: dict, table: dict) -> dict:
         avail = [m for m in means if m is not None]
         z, h = calc.get("value_0", {}), calc.get("value_100", {})
 
-        def pick(spec, kind, avail=avail, d=d):
+        ends = sorted(avail[::max(len(avail) - 1, 1)]) if avail else []  # the first and last mean, the lower one
+        # first: Prism's FIRST is the lower of the two and its LAST the higher (verified on falling data)
+
+        def pick(spec, kind, avail=avail, ends=ends):
             how = spec.get("defineAs")
             if how == "CUSTOM":
                 v = spec.get("customValue")
@@ -63,17 +69,14 @@ def normalize(params: dict, table: dict) -> dict:
             if how == "LARGEST":
                 return max(avail)
             if how == "FIRST":
-                return avail[0]
+                return ends[0]
             if how == "LAST":
-                return avail[-1]
+                return ends[-1]
             if how == "SUM_OF_VALUES":
                 return float(sum(avail))  # sum of the row means (verified)
             raise NotImplementedError(f"normalize {kind} {how}")
 
         v0, v1 = pick(z, "0%"), pick(h, "100%")
-        if (v0 is not None and v1 is not None and v1 < v0
-                and "CUSTOM" not in (z.get("defineAs"), h.get("defineAs"))):  # FIRST > LAST: Prism swaps (verified)
-            v0, v1 = v1, v0
         if v0 is None or v1 is None:
             subs = [[None] * len(s) for s in ds["subs"]]
         elif v1 == v0:
@@ -81,33 +84,76 @@ def normalize(params: dict, table: dict) -> dict:
         else:
             k = 1.0 if frac else 100.0
             subs = [[k * (v - v0) / (v1 - v0) if _ok(v) else None for v in s] for s in ds["subs"]]
+        at = [r for r, m in enumerate(means) if m is not None]
+        drop = {at[0 if (spec["defineAs"] == "FIRST") == (means[at[0]] <= means[at[-1]]) else -1] for spec in (z, h)
+                if at and spec.get("removeFromResults") and spec.get("defineAs") in ("FIRST", "LAST")}
+        if drop:
+            subs = [[None if r in drop else v for r, v in enumerate(s)] for s in subs]
         out.append({"title": ds["title"], "subs": subs})
     return _out(table, "y_replicates" if len(table["sets"][0]["subs"]) > 1 else "y_single", out)
 
 
 # ---------------------------------------------------------------- transform
-def _fn(name: str):
-    """Prism's standard transform functions (Y or X), with constant K and X."""
-    logit = special.logit
+_PLAIN = {  # Prism's standard functions, written for Y; v the value, k the constant K, w the other coordinate
+    "Y*K": lambda v, k, w: v * k, "Y+K": lambda v, k, w: v + k, "Y-K": lambda v, k, w: v - k,
+    "Y/K": lambda v, k, w: v / k, "Y^2": lambda v, k, w: v * v, "Y^K": lambda v, k, w: v ** k,
+    "K-Y": lambda v, k, w: k - v, "K/Y": lambda v, k, w: k / v, "1/Y": lambda v, k, w: 1.0 / v,
+    "10^Y": lambda v, k, w: 10.0 ** v, "2^Y": lambda v, k, w: 2.0 ** v,
+    "Y*X": lambda v, k, w: v * w, "Y/X": lambda v, k, w: v / w, "Y-X": lambda v, k, w: v - w,
+    "Y+X": lambda v, k, w: v + w, "X/Y": lambda v, k, w: w / v, "X-Y": lambda v, k, w: w - v,
+    "LOG10(Y)": lambda v, k, w: math.log10(v), "LN(Y)": lambda v, k, w: math.log(v),
+    "LOG2(Y)": lambda v, k, w: math.log2(v), "EXP(Y)": lambda v, k, w: math.exp(v),
+    "SQRT(Y)": lambda v, k, w: math.sqrt(v), "ABS(Y)": lambda v, k, w: abs(v),
+    "LOGIT(Y)": lambda v, k, w: float(special.logit(v)),
+    "PROBIT(Y)": lambda v, k, w: float(stats.norm.ppf(v)) + 5.0,  # classic probit (verified)
+    "SIN(Y)": lambda v, k, w: math.sin(v), "COS(Y)": lambda v, k, w: math.cos(v), "TAN(Y)": lambda v, k, w: math.tan(v),
+    "ARCSIN(Y)": lambda v, k, w: math.asin(v), "-LOG10(Y)": lambda v, k, w: -math.log10(v),
+    "ROUND(Y)": lambda v, k, w: _round(v, k),
+}
+_ALIASES = {"K*Y": "Y*K", "K+Y": "Y+K", "X*Y": "Y*X", "X+Y": "Y+X"}
+# the standard functions that only move or stretch a data set: an entered SD or SEM is stretched along
+_LINEAR = {"Y*K", "Y+K", "Y-K", "Y/K", "K-Y", "Y*X", "Y/X", "Y-X", "Y+X", "X-Y", "ABS(Y)"}
 
-    f = {
-        "*K": lambda v, k, x: v * k, "+K": lambda v, k, x: v + k, "-K": lambda v, k, x: v - k,
-        "/K": lambda v, k, x: v / k, "^2": lambda v, k, x: v * v, "^K": lambda v, k, x: v ** k,
-        "LOG10": lambda v, k, x: math.log10(v), "LN": lambda v, k, x: math.log(v), "10^": lambda v, k, x: 10.0 ** v,
-        "EXP": lambda v, k, x: math.exp(v), "1/": lambda v, k, x: 1.0 / v, "SQRT": lambda v, k, x: math.sqrt(v),
-        "LOGIT": lambda v, k, x: float(logit(v)), "PROBIT": lambda v, k, x: float(stats.norm.ppf(v)) + 5.0,  # classic probit (verified)
-        "ABS": lambda v, k, x: abs(v), "*X": lambda v, k, x: v * x, "/X": lambda v, k, x: v / x,
-        "-X": lambda v, k, x: v - x, "+X": lambda v, k, x: v + x, "K-": lambda v, k, x: k - v,
-        "K/": lambda v, k, x: k / v, "LOG2": lambda v, k, x: math.log2(v), "2^": lambda v, k, x: 2.0 ** v,
-    }
-    s = name.replace(" ", "")
-    for var in ("Y", "X"):
-        if s.startswith(var) and s[1:] in f and s != var:
-            return f[s[1:]]
-        if s.endswith(var) and s[:-1] in f:
-            return f[s[:-1]]
-        if s.startswith(("LOG10(", "LN(", "EXP(", "SQRT(", "LOGIT(", "PROBIT(", "ABS(", "LOG2(")) and s.endswith(f"({var})"):
-            return f[s.split("(")[0]]
+
+_WITH_OTHER = {"Y*X", "Y/X", "Y-X", "Y+X", "X/Y", "X-Y"}
+
+
+def _round(v: float, k: float) -> float:
+    """v to k decimals (K blank: to a whole number), halves away from zero."""
+    f = 10.0 ** (int(k) if _ok(k) else 0)
+    r = math.floor(abs(v) * f + 0.5) / f
+    return math.copysign(r, v) if r else 0.0
+
+
+def _name(name: str, var: str) -> str:
+    """A standard function's name as _PLAIN spells it: for Y (an X function's X and Y exchanged)."""
+    s = str(name).replace(" ", "")
+    if var == "X":
+        s = re.sub(r"(?<![A-Z])[XY](?![A-Z])", lambda m: "Y" if m.group() == "X" else "X", s)
+    return _ALIASES.get(s, s)
+
+
+def standard_name(name: str, var: str) -> str:
+    """The function named as Prism's own list names it ("K*Y" is "Y*K")."""
+    return _name(_name(name, var), "X") if var == "X" else _name(name, "Y")
+
+
+def _fn(name: str, pool=None, var: str = "Y"):
+    """Prism's standard transform functions: f(value, K, the other coordinate). pool: the data set's
+    values, one list per row, which RANK (ties: their mean rank) and ZSCORE (mean and SD of the row
+    means) refer to."""
+    s = _name(name, var)
+    if s in _PLAIN:
+        return _PLAIN[s]
+    if s == "RANK(Y)":
+        flat = [v for c in pool or [] for v in c]
+        ranks = dict(zip(flat, stats.rankdata(flat).tolist(), strict=True)) if flat else {}
+        return lambda v, k, w: ranks.get(v)
+    if s == "ZSCORE(Y)":
+        means = [float(np.mean(c)) for c in pool or [] if c]
+        m = float(np.mean(means)) if means else math.nan
+        sd = float(np.std(means, ddof=1)) if len(means) > 1 else math.nan
+        return lambda v, k, w: (v - m) / sd
     raise NotImplementedError(f"transform function {name}")
 
 
@@ -123,35 +169,216 @@ def _apply(fn, v, k, x):
     return float(r) if math.isfinite(r) else None
 
 
+def _num(v) -> float:
+    return float(v) if _ok(v) and not isinstance(v, bool) else math.nan
+
+
+_WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_SET_LINE = re.compile(r"^\s*<\s*(~?)\s*([A-Za-z]+)\s*>")
+
+
+def user_function(spec: dict, var: str):
+    """A user-defined transform -> f(value, other coordinate, data set's index). The definition is a
+    user equation (refract.stats.equation) assigning `var`: intermediate lines, "; comment" and lines
+    that start with <A> or <~A> (for data set A alone, for all but A) as in Prism. parameters:
+    {name: number}."""
+    from .equation import EquationError, Model
+
+    other = "X" if var == "Y" else "Y"
+    params = {str(k): _num(v) for k, v in (spec.get("parameters") or {}).items()}
+    lines = [ln.split(";", 1)[0] for ln in str(spec.get("definition") or "").replace("\r", "\n").split("\n")]
+    if not any(ln.strip() for ln in lines):
+        raise ValueError(f"the user-defined {var} function has no definition")
+    if any(re.match(rf"\s*(<[^>]*>)?\s*{other}\s*=", ln, re.IGNORECASE) for ln in lines):
+        raise EquationError(f"a user-defined {var} function cannot assign {other}")
+    if var == "X":  # the parser computes Y from X
+        lines = [_WORD.sub(lambda m: {"X": "Y", "Y": "X"}.get(m.group().upper(), m.group()), ln) for ln in lines]
+    models: dict[int, tuple] = {}
+
+    def model(d: int):
+        if d not in models:
+            keep = []
+            for ln in lines:
+                m = _SET_LINE.match(ln)
+                if m is None or (m.group(2).upper() == variable_letter(d)) != bool(m.group(1)):
+                    keep.append(ln[m.end():] if m else ln)
+            uses = {w.upper() for ln in keep for w in _WORD.findall(ln.split("=", 1)[-1])}
+            # what the equation computes has the name of what it is computed from: that one gets another
+            body = [ln.split("=", 1) for ln in keep]
+            text = "\n".join("=".join([a, *(_WORD.sub(lambda m: "Y_given" if m.group().upper() == "Y" else m.group(), b)
+                                            for b in rest)]) for a, *rest in body)
+            models[d] = Model(text, ["Y_given", *params]), "X" in uses, "Y" in uses
+        return models[d]
+
+    def f(value, w, d: int):
+        m, by_other, by_value = model(d)
+        if (by_other and not _ok(w)) or (by_value and not _ok(value)):
+            return None
+        r = m(w if _ok(w) else 0.0, [value if _ok(value) else 0.0, *params.values()])
+        return float(r) if np.ndim(r) == 0 and np.isrealobj(r) and math.isfinite(r) else None
+
+    f.uses_other = any(w.upper() == "X" for ln in lines for w in _WORD.findall(ln.split("=", 1)[-1])) or \
+        any(_SET_LINE.match(ln) for ln in lines)
+    model(0)  # an equation that cannot be read is reported at once
+    return f
+
+
+def _constant(spec: dict, d: int) -> float:
+    k = spec.get("k")
+    if not spec.get("kSameForAll", True) and d < len(spec.get("kList") or []):
+        k = spec["kList"][d]
+    return _num(k)
+
+
+def _with_errors(entry: str, errors: list, means: list, f, slope, convert: bool):
+    """The transformed error columns of a data set entered as a mean (or value) with its error.
+    f(v, r): the function at value v of row r. A function that only moves or stretches (slope(r): by
+    how much) stretches an SD or SEM and keeps N; any other (slope None) leaves none (DELETE), or the
+    distances from the transformed mean to its transformed 95% confidence limits (CONVERT_TO_CI),
+    which entered limits always become. -> (result format, further subcolumns)."""
+    nr = len(means)
+    cols = [(list(e) + [None] * nr)[:nr] for e in errors]
+    has_n = entry in ("y_sd_n", "y_se_n")
+    if entry in ("y_high_low", "y_plus_minus"):
+        if entry == "y_high_low":
+            up, lo = cols[0], cols[1]
+        else:
+            up = [m + e if _ok(m) and _ok(e) else None for m, e in zip(means, cols[0], strict=True)]
+            lo = [m - e if _ok(m) and _ok(e) else None for m, e in zip(means, cols[1], strict=True)]
+    elif slope is not None:
+        by = [slope(r) for r in range(nr)]
+        return entry, [[e * abs(k) if _ok(e) and _ok(k) else None for e, k in zip(cols[0], by, strict=True)], *cols[1:]]
+    elif convert and has_n:
+        up, lo = [None] * nr, [None] * nr
+        for r, (m, e, n) in enumerate(zip(means, cols[0], cols[1], strict=True)):
+            if _ok(m) and _ok(e) and _ok(n) and n > 1:
+                h = float(stats.t.ppf(0.975, n - 1)) * (e / math.sqrt(n) if entry == "y_sd_n" else e)
+                up[r], lo[r] = m + h, m - h
+    else:
+        return "y_single", []
+    plus, minus = [], []
+    for r, m in enumerate(means):
+        at = f(m, r) if _ok(m) else None
+        ends = [f(v, r) if _ok(v) and at is not None else None for v in (up[r], lo[r])]
+        if (ends[0] is not None and ends[0] < at) or (ends[1] is not None and ends[1] > at):
+            ends.reverse()  # a falling function: the limits change places
+        plus.append(None if ends[0] is None else abs(ends[0] - at))
+        minus.append(None if ends[1] is None else abs(at - ends[1]))
+    return "y_plus_minus", [plus, minus]
+
+
+def _special_functions(calc: dict):
+    """calc.specialFunction -> (new X of (X, Y), new Y of (Y, X, the new X), Y needs the row means, Y is kept)."""
+    spec = calc.get("specialFunction") or {}
+    name, vmax = spec.get("function", "EADIE_HOFSTEE"), _num(spec.get("vMax"))
+    log10 = _PLAIN["LOG10(Y)"]
+    if name == "SCATCHARD":  # bound / free against bound
+        return (lambda x, y: y), (lambda y, x: y / x), True, False
+    if name == "EADIE_HOFSTEE":  # V against V / [S]
+        return (lambda x, y: y / x), (lambda y, x: y), False, True
+    if name == "HANES_WOOLF":  # [S] / V against [S]
+        return (lambda x, y: x), (lambda y, x: x / y), False, False
+    if name == "HILL":  # log(Y / (Ymax - Y)) against log[S]
+        logged = spec.get("xValuesAs", "LOG_CONCENTRATION") != "CONCENTRATION"
+        return (lambda x, y: x if logged else log10(x, 0, 0)), (lambda y, x: log10(y / (vmax - y), 0, 0)), False, False
+    if name == "LOG_LOG":
+        return (lambda x, y: log10(x, 0, 0)), (lambda y, x: log10(y, 0, 0)), False, False
+    raise NotImplementedError(f"special transform {name}")
+
+
 def transform(params: dict, table: dict) -> dict:
     """calc.transformType STANDARD: xTransform / yTransform (each value; K
-    from k or, when kSameForAll is false, kList per data set)."""
+    from k or, when kSameForAll is false, kList per data set), first
+    interchanging X and Y when asked; SPECIAL: a pharmacology or enzyme
+    kinetics plot; USER_DEFINED_X / _Y: a user's equation. When the new X
+    depends on Y the data sets no longer share their X values: they come
+    below one another, each in its own column (Prism's layout), Y being the
+    mean of the row's replicates."""
     calc = params.get("calc", {})
-    if calc.get("transformType", "STANDARD") != "STANDARD":
-        raise NotImplementedError(f"transform type {calc.get('transformType')}")
-    sf = calc.get("standardFunction", {})
-    if sf.get("interchangeXY"):
-        raise NotImplementedError("interchange X and Y")
-    xt, yt = sf.get("xTransform", {}), sf.get("yTransform", {})
-    x = table.get("x")
-    if x is not None and xt.get("enabled"):
-        fx = _fn(xt.get("function", "X"))
-        kx = xt.get("k")
-        x = [_apply(fx, v, kx if isinstance(kx, (int, float)) else math.nan, None) for v in x]
-    sets = []
+    kind = calc.get("transformType", "STANDARD")
+    nr = _n_rows(table)
+    x0 = table.get("x")
+    xs = [v if _ok(v) else None for v in (list(x0) if x0 is not None else [])] + [None] * nr
+    xs = xs[:nr]
+    sf = calc.get("standardFunction") or {}
+    xt, yt = sf.get("xTransform") or {}, sf.get("yTransform") or {}
+    # replicates are only averaged where Y is transformed (verified)
+    average = params.get("data", {}).get("handleReplicatesAs") == "AVERAGE" and (
+        kind == "USER_DEFINED_Y" or kind == "STANDARD" and bool(yt.get("enabled")))
+    entry = table.get("entry")
+    sets = []  # (title, format, subcolumns, its own X)
+    fx = fy = None
+    stacked = swap = by_mean = y_kept = False
+    if kind == "SPECIAL":
+        fx, fy, by_mean, y_kept = _special_functions(calc)
+        stacked = (calc.get("specialFunction") or {}).get("function", "EADIE_HOFSTEE") in ("SCATCHARD", "EADIE_HOFSTEE")
+    elif kind in ("USER_DEFINED_X", "USER_DEFINED_Y"):
+        var = kind[-1]
+        user = user_function(calc.get(f"userDefined{var}Function") or {}, var)
+        stacked = var == "X" and user.uses_other
+    elif kind == "STANDARD":
+        swap = bool(sf.get("interchangeXY"))
+        stacked = swap or bool(xt.get("enabled") and _name(xt.get("function", "X"), "X") in _WITH_OTHER)
+    else:
+        raise NotImplementedError(f"transform type {kind}")
+    stacked = stacked and x0 is not None  # a table without X values keeps its layout
+    if x0 is None and (swap or kind == "SPECIAL"):
+        raise ValueError("this transform needs a table with X values")
     for d, ds in enumerate(table["sets"]):
-        subs = [list(s) for s in ds["subs"]]
-        if yt.get("enabled"):
-            fy = _fn(yt.get("function", "Y"))
-            k = yt.get("k")
-            if not yt.get("kSameForAll", True) and d < len(yt.get("kList", [])):
-                k = yt["kList"][d]
-            k = k if isinstance(k, (int, float)) else math.nan
-            xs = table.get("x") or [None] * _n_rows(table)
-            subs = [[_apply(fy, v, k, xs[r] if r < len(xs) and _ok(xs[r]) else math.nan) for r, v in enumerate(s)]
-                    for s in subs]
-        sets.append({"title": ds["title"], "subs": subs})
-    return _out(table, "y_replicates" if len(table["sets"][0]["subs"]) > 1 else "y_single", sets, x=x)
+        cells = [_cell(table, d, r) for r in range(nr)]
+        means = [float(np.mean(c)) if c else None for c in cells]
+        subs = [[v if _ok(v) else None for v in (list(s) + [None] * nr)[:nr]] for s in ds["subs"]]
+        if average or by_mean or swap:
+            subs = [list(means)]
+        errors, x, ys = ds.get("errors") if entry else None, list(xs), list(means)
+        if swap:
+            x, ys, subs, errors = list(means), list(xs), [list(xs)], None
+        new_x, f, slope, name = x, None, None, None
+        if kind == "SPECIAL":
+            new_x = list(means) if by_mean else [_apply(lambda v, k, w: fx(v, w), x[r], 0, _num(ys[r])) for r in range(nr)]
+
+            def f(v, r, x=x):
+                return _apply(lambda a, k, w: fy(a, w), v, 0, _num(x[r]))
+            slope = (lambda r: 1.0) if y_kept else None
+        elif kind == "STANDARD":
+            if xt.get("enabled"):
+                g, kx = _fn(xt.get("function", "X"), [[v] for v in x if _ok(v)], "X"), _constant(xt, d)
+                new_x = [_apply(g, x[r], kx, _num(ys[r])) for r in range(nr)]
+            name = _name(yt.get("function", "Y"), "Y") if yt.get("enabled") else None
+            if name is not None:
+                h, k = _fn(name, [[v for v in (s[r] for s in subs) if _ok(v)] for r in range(nr)]), _constant(yt, d)
+
+                def f(v, r, x=x, h=h, k=k):
+                    return _apply(h, v, k, _num(x[r]))
+                if name in _LINEAR:
+                    def slope(r, x=x, k=k, name=name):
+                        return {"Y*K": k, "Y/K": 1 / k if k else math.nan, "Y*X": _num(x[r]),
+                                "Y/X": 1 / x[r] if x[r] else math.nan}.get(name, 1.0)
+        elif kind == "USER_DEFINED_X":
+            new_x = [user(x[r], ys[r], d) for r in range(nr)]
+        else:
+            def f(v, r, x=x, d=d):
+                return user(v, x[r], d) if _ok(v) else None
+        fmt = "y_replicates" if len(subs) > 1 else "y_single"
+        if f is None:
+            if errors:
+                fmt, subs = entry, [*subs, *[(list(e) + [None] * nr)[:nr] for e in errors]]
+        else:
+            more = []
+            if errors and name != "RANK(Y)":  # a rank has no error
+                fmt, more = _with_errors(entry, errors, subs[0], f, slope, sf.get("handleSDAs") == "CONVERT_TO_CI")
+            subs = [[f(v, r) for r, v in enumerate(s)] for s in subs] + more
+        sets.append((ds["title"], fmt, subs, new_x))
+    fmt = sets[0][1] if sets else "y_single"
+    if not stacked:
+        x = None if x0 is None else sets[0][3] if sets else x0
+        if x is not None and kind == "STANDARD" and not xt.get("enabled"):
+            x = x0
+        return _out(table, fmt, [{"title": t, "subs": subs} for t, _f, subs, _x in sets], x=x)
+    n = len(sets)
+    return {"format": fmt, "x": [v for s in sets for v in s[3]], "rows": None,
+            "sets": [{"title": t, "subs": [[None] * (nr * d) + sub + [None] * (nr * (n - d - 1)) for sub in subs]}
+                     for d, (t, _f, subs, _x) in enumerate(sets)]}
 
 
 # ---------------------------------------------------------- remove baseline
@@ -163,6 +390,11 @@ _EXPR = {  # calc.expression -> (title template, value(a, b), SE(ma, sa, mb, sb)
                 lambda ma, sa, mb, sb: 100 * abs(ma / mb) * math.sqrt((sa / ma) ** 2 + (sb / mb) ** 2)),
     "PERCENTAGE_DIFFERENCE": ("100 * (({a} - {b}) / {b})", lambda a, b: 100 * (a - b) / b,
                               lambda ma, sa, mb, sb: 100 * abs(ma / mb) * math.sqrt((sa / ma) ** 2 + (sb / mb) ** 2)),
+    "FRACTIONAL_DIFFERENCE": ("({a} - {b}) / {b}", lambda a, b: (a - b) / b,
+                              lambda ma, sa, mb, sb: abs(ma / mb) * math.sqrt((sa / ma) ** 2 + (sb / mb) ** 2)),
+    "SUM": ("{a} + {b}", lambda a, b: a + b, lambda ma, sa, mb, sb: math.sqrt(sa * sa + sb * sb)),
+    "PRODUCT": ("{a} * {b}", lambda a, b: a * b,
+                lambda ma, sa, mb, sb: abs(ma * mb) * math.sqrt((sa / ma) ** 2 + (sb / mb) ** 2)),
 }
 
 
@@ -176,10 +408,13 @@ def _mean_se(vals):
 
 def remove_baseline(params: dict, table: dict) -> dict:
     """Baseline column (data.columnBaseline.type EVERY_OTHER_COLUMN_2_4_6:
-    A vs B, C vs D, ...; _1_3_5: B vs A, ...) or baseline row (FIRST_ROW /
-    LAST_ROW); calc.expression DIFFERENCE | RATIO | PERCENT |
-    PERCENTAGE_DIFFERENCE. treatSubcolumnsAs MEANS: mean with SE (delta
-    method), REPLICATES: replicate by replicate."""
+    A vs B, C vs D, ...; _1_3_5: B vs A, ...) or baseline row (FIRST_ROW,
+    LAST_ROW, or MEAN_OF_FIRST_AND_LAST_ROWS: the mean of the first
+    firstRowsMeanCount and last lastRowsMeanCount rows); calc.expression:
+    _EXPR. treatSubcolumnsAs MEANS: mean with SE (delta method; a baseline
+    of several rows: the mean and SE of their means), REPLICATES: each
+    replicate against the baseline's mean, REPEATED_MEASURES: against the
+    same replicate of the baseline."""
     data = params.get("data", {})
     expr = params.get("calc", {}).get("expression", "RATIO")
     if expr not in _EXPR:
@@ -187,6 +422,9 @@ def remove_baseline(params: dict, table: dict) -> dict:
     tmpl, fval, fse = _EXPR[expr]
     single = all(len(d["subs"]) == 1 for d in table["sets"])
     means_mode = data.get("treatSubcolumnsAs", "MEANS") == "MEANS" and not single
+    matched = data.get("treatSubcolumnsAs") == "REPEATED_MEASURES" and not single
+    letters = {id(d): variable_letter(i) for i, d in enumerate(table["sets"])}
+    labels = params.get("options", {}).get("labelingColumnResults", "EXPRESSION_COLUMN_SHORTCUTS")
     nr = _n_rows(table)
 
     def safe(f, *a):
@@ -197,7 +435,7 @@ def remove_baseline(params: dict, table: dict) -> dict:
         return float(v) if v is not None and math.isfinite(v) else None
 
     def combine(a_vals, b_vals, a_subs, b_subs, r, rb):
-        """-> list of subcolumn values for one result cell."""
+        """-> list of subcolumn values for one result cell; rb: the baseline's rows in b_subs."""
         if means_mode:
             ma, sa = _mean_se(a_vals)
             mb, sb = _mean_se(b_vals)
@@ -206,9 +444,22 @@ def remove_baseline(params: dict, table: dict) -> dict:
             v = safe(fval, ma, mb)
             se = safe(fse, ma, sa, mb, sb) if sa is not None and sb is not None else None
             return [v, se]
+        if matched:
+            out = []
+            for sa_, sb_ in zip(a_subs, [*b_subs, *[[]] * len(a_subs)], strict=False):
+                base = [sb_[q] for q in rb if q < len(sb_) and _ok(sb_[q])]
+                out.append(safe(fval, sa_[r], float(np.mean(base))) if base and r < len(sa_) and _ok(sa_[r]) else None)
+            return out
         # replicates: each replicate of the data set against the baseline's mean (verified)
         mb = float(np.mean(b_vals)) if b_vals else None
         return [safe(fval, sa_[r], mb) if mb is not None and r < len(sa_) and _ok(sa_[r]) else None for sa_ in a_subs]
+
+    def title(a, b):
+        if labels == "COLUMN_TITLES":
+            return a["title"]
+        if labels == "EXPRESSION_COLUMN_TITLES":
+            return tmpl.format(a=a["title"], b=b["title"])
+        return tmpl.format(a=letters[id(a)], b=letters[id(b)])
 
     sets = []
     if data.get("baselineType", "BASELINE_COLUMN") == "BASELINE_COLUMN":
@@ -219,37 +470,43 @@ def remove_baseline(params: dict, table: dict) -> dict:
         for i in range(0, n - 1, 2):
             ai, bi = (i, i + 1) if cb == "EVERY_OTHER_COLUMN_2_4_6" else (i + 1, i)
             a, b = table["sets"][ai], table["sets"][bi]
-            cells = [combine(_cell(table, ai, r), _cell(table, bi, r), a["subs"], b["subs"], r, r) for r in range(nr)]
+            cells = [combine(_cell(table, ai, r), _cell(table, bi, r), a["subs"], b["subs"], r, [r]) for r in range(nr)]
             subs = [[c[s] for c in cells] for s in range(len(cells[0]))] if cells else []
-            sets.append({"title": tmpl.format(a=a["title"], b=b["title"]), "subs": subs})
+            sets.append({"title": title(a, b), "subs": subs})
         rows, x = table.get("rows"), table.get("x")
         if rows:  # a row with no result loses its title (verified)
             rows = ["" if all(sub[r] is None for st in sets for sub in st["subs"][:1]) else t for r, t in enumerate(rows)]
     else:
         which = data.get("rowBaseline", {}).get("type", "FIRST_ROW")
-        if which not in ("FIRST_ROW", "LAST_ROW"):
+        if which not in ("FIRST_ROW", "LAST_ROW", "MEAN_OF_FIRST_AND_LAST_ROWS"):
             raise NotImplementedError(f"row baseline {which}")
-        rb = 0 if which == "FIRST_ROW" else nr - 1
+        head, tail = int(which == "FIRST_ROW"), int(which == "LAST_ROW")
+        if which == "MEAN_OF_FIRST_AND_LAST_ROWS":
+            rb_ = data["rowBaseline"]
+            head, tail = (max(0, int(rb_.get(k, 3))) for k in ("firstRowsMeanCount", "lastRowsMeanCount"))
+            if not head + tail:
+                raise ValueError("the baseline needs at least one row")
+        rb = [r for r in range(nr) if r < head or r >= nr - tail]
         remove = params.get("options", {}).get("removeBaselineFromResults", True)
         for d, ds in enumerate(table["sets"]):
+            base = [_cell(table, d, r) for r in rb]
+            base = base[0] if len(rb) == 1 else [float(np.mean(c)) for c in base if c]
             cells = []
             for r in range(nr):
-                if remove and r == rb:
+                if remove and r in rb:
                     cells.append([None, None] if means_mode else [None] * len(ds["subs"]))
                 else:
-                    cells.append(combine(_cell(table, d, r), _cell(table, d, rb), ds["subs"], ds["subs"], r, rb))
+                    cells.append(combine(_cell(table, d, r), base, ds["subs"], ds["subs"], r, rb))
             subs = [[c[s] for c in cells] for s in range(len(cells[0]))]
             sets.append({"title": ds["title"], "subs": subs})
         rows, x = table.get("rows"), table.get("x")
-        if remove and which == "LAST_ROW":  # the last row is dropped; the first row stays, blank (verified)
-            sets = [{"title": s["title"], "subs": [sub[:-1] for sub in s["subs"]]} for s in sets]
-            rows = rows[:-1] if rows else rows
-            x = x[:-1] if x else x
-        elif remove:
+        if remove:  # the last rows are dropped; the first ones stay, blank (verified)
+            keep = max(nr - tail, 0)
+            sets = [{"title": s["title"], "subs": [sub[:keep] for sub in s["subs"]]} for s in sets]
             if rows:
-                rows = ["" if r == rb else t for r, t in enumerate(rows)]
+                rows = ["" if r < head else t for r, t in enumerate(rows[:keep])]
             if x:
-                x = [None if r == rb else v for r, v in enumerate(x)]
+                x = [None if r < head else v for r, v in enumerate(x[:keep])]
     return _out(table, "y_se" if means_mode else "y_single" if single else "y_replicates", sets, rows=rows, x=x)
 
 
@@ -257,7 +514,8 @@ def remove_baseline(params: dict, table: dict) -> dict:
 _ROW_FORMAT = {"MEAN_WITH_SD": "y_sd_n", "MEAN_WITH_SEM": "y_se_n", "MEAN_WITH_CV": "y_cv_n",
                "MEAN_WITH_CI": "y_high_low", "SUM": "y_single", "MEDIAN": "y_single",
                "MEDIAN_WITH_RANGE": "y_high_low", "MEDIAN_WITH_QUARTILES": "y_high_low",
-               "MEDIAN_WITH_PERCENTILES": "y_high_low"}
+               "MEDIAN_WITH_PERCENTILES": "y_high_low", "MEAN": "y_single", "GEOMETRIC_MEAN": "y_single",
+               "GEOMETRIC_MEAN_WITH_CI": "y_high_low"}
 
 
 def _row_stat(vals, what, level, pct):
@@ -267,8 +525,10 @@ def _row_stat(vals, what, level, pct):
     n = len(a)
     m = float(a.mean())
     sd = float(a.std(ddof=1)) if n > 1 else 0.0  # one value: SD 0 (verified)
-    if what in ("MEAN_WITH_SD", "MEAN_WITH_CV"):  # %CV tables store the SD (verified)
+    if what == "MEAN_WITH_SD":
         return [m, sd, float(n)]
+    if what == "MEAN_WITH_CV":  # Prism stores the SD in its result sheet, but shows this (E-row-cv)
+        return [m, 100 * sd / abs(m) if m else None, float(n)]
     if what == "MEAN_WITH_SEM":
         return [m, sd / math.sqrt(n) if sd is not None else None, float(n)]
     if what == "MEAN_WITH_CI":
@@ -278,6 +538,19 @@ def _row_stat(vals, what, level, pct):
         return [m, h, h]
     if what == "SUM":
         return [float(a.sum())]
+    if what == "MEAN":
+        return [m]
+    if what in ("GEOMETRIC_MEAN", "GEOMETRIC_MEAN_WITH_CI"):
+        if a.min() <= 0:
+            return None
+        logs = np.log(a)
+        g = math.exp(float(logs.mean()))
+        if what == "GEOMETRIC_MEAN":
+            return [g]
+        if n < 2:
+            return [g, None, None]
+        f = math.exp(float(stats.t.ppf(1 - (1 - level / 100) / 2, n - 1) * logs.std(ddof=1) / math.sqrt(n)))
+        return [g, g * f - g, g - g / f]
     med = float(np.median(a))
     if what == "MEDIAN":
         return [med]
@@ -322,15 +595,19 @@ def row_statistics(params: dict, table: dict) -> dict:
 
 # ------------------------------------------------------------------ transpose
 def transpose(params: dict, table: dict) -> dict:
-    """XY_TABLE result: each original row becomes a data set (titled with its
-    X value or row title), each original data set a row; replicates stay
-    subcolumns. X of the result: the original data-set titles as numbers
-    (0 when not numeric)."""
+    """Each original row becomes a data set (titled with its X value or row
+    title), each original data set a row; replicates (or the entered SD,
+    SEM, N or limits) stay subcolumns.
+    GROUPED_TABLE: the data sets' titles are the row titles. XY_TABLE: they
+    are the X values, as numbers (0 when not numeric)."""
     tt = params.get("calc", {}).get("transposedTable", {})
-    if tt.get("type", "XY_TABLE") != "XY_TABLE":
+    grouped = tt.get("type", "XY_TABLE") == "GROUPED_TABLE"
+    if not grouped and tt.get("type", "XY_TABLE") != "XY_TABLE":
         raise NotImplementedError(f"transposed table {tt.get('type')}")
     nr = _n_rows(table)
-    reps = max(len(d["subs"]) for d in table["sets"])
+    columns = [[*d["subs"], *(d.get("errors") or [])] for d in table["sets"]]
+    reps = max(len(c) for c in columns)
+    fmt = table.get("entry") or ("y_replicates" if reps > 1 else "y_single")
     xs = table.get("x")
     rts = table.get("rows")
     sets = []
@@ -340,8 +617,7 @@ def transpose(params: dict, table: dict) -> dict:
             title = ("" if v is None else (str(int(v)) if float(v).is_integer() else repr(float(v))))
         else:
             title = rts[r] if rts and r < len(rts) else ""
-        subs = [[d["subs"][s][r] if s < len(d["subs"]) and r < len(d["subs"][s]) else None for d in table["sets"]]
-                for s in range(reps)]
+        subs = [[c[s][r] if s < len(c) and r < len(c[s]) else None for c in columns] for s in range(reps)]
         sets.append({"title": title, "subs": subs})
 
     def as_num(t):
@@ -350,8 +626,12 @@ def transpose(params: dict, table: dict) -> dict:
         except (TypeError, ValueError):
             return 0.0
 
+    if grouped:
+        named = tt.get("rowTitles", "COLUMN_TITLES_OF_ORIGINAL_TABLE") != "NONE"
+        return {"kind": "grouped", "format": fmt, "replicates": 1 if table.get("entry") else reps, "x": None,
+                "rows": [d["title"] or "" for d in table["sets"]] if named else None, "sets": sets}
     x = [as_num(d["title"]) for d in table["sets"]]
-    return {"format": "y_replicates" if reps > 1 else "y_single", "x": x, "rows": None, "sets": sets}
+    return {"format": fmt, "x": x, "rows": None, "sets": sets}
 
 
 ANALYSES = {"NORMALIZE": normalize, "TRNSFORM": transform, "REMOVE_BASELINE": remove_baseline,
@@ -572,6 +852,90 @@ def rename_variables(definition: str, m: dict[int, int | None], titles: list[str
     return "".join(out)
 
 
+# A condition on the rows, written with the only two comparisons known to be Prism's own names (">" and ">=";
+# an unknown one crashes it): L < R as (R)-(L) > 0. A row with a blank on either side meets none of them.
+_CONDITIONS = {"<": ("({r})-({l})", ">"), "<=": ("({r})-({l})", ">="), "<>": ("abs(({l})-({r}))", ">"),
+               "=": ("-abs(({l})-({r}))", ">="), ">": ("({l})-({r})", ">"), ">=": ("({l})-({r})", ">=")}
+_WRITTEN = [(re.compile(r"abs\(\((.+)\)-\((.+)\)\)"), ">", "{0} <> {1}"), (re.compile(r"-abs\(\((.+)\)-\((.+)\)\)"), ">=", "{0} = {1}"),
+            (re.compile(r"\(((?:[^()]|\([^()]*\))+)\)-\(((?:[^()]|\([^()]*\))+)\)"), ">", "{0} > {1}"),
+            (re.compile(r"\(((?:[^()]|\([^()]*\))+)\)-\(((?:[^()]|\([^()]*\))+)\)"), ">=", "{0} >= {1}")]
+
+
+def _number(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def split_definitions(text) -> list[str]:
+    """Definitions separated by commas; a comma within brackets or quotes belongs to its definition."""
+    out, depth, quoted = [""], 0, False
+    for c in str(text or ""):
+        quoted ^= c == '"'
+        depth += 0 if quoted else (c == "(") - (c == ")")
+        if c == "," and depth <= 0 and not quoted:
+            out.append("")
+        else:
+            out[-1] += c
+    return out
+
+
+def row_conditions(text: str, entries: list[dict], letters: list[str]) -> list[dict]:
+    """The rowFilters.variableValue of conditions such as "A > 5; B <= C": all must hold. A filter tests an entry
+    of the transforms, so one that is not there yet is added to `entries`, not enabled (Prism's own way)."""
+    from .equation import expression
+
+    out = []
+    shown = sum(1 for e in entries if e.get("enabled", True))
+    for part in str(text or "").replace("\n", ";").split(";"):
+        if not part.strip():
+            continue
+        m = re.fullmatch(r"([^<>=!]+)(<=|>=|<>|!=|==|=|<|>)([^<>=!]+)", part.strip())
+        if m is None:
+            raise ValueError(f"rows to keep: {part.strip()!r} is not a comparison such as A > 5 or B <= C")
+        left, right = m.group(1).strip(), m.group(3).strip()
+        op = {"!=": "<>", "==": "="}.get(m.group(2), m.group(2))
+        for side in (left, right):
+            try:
+                expression(side, letters)
+            except (ValueError, IndexError):
+                raise ValueError(f"rows to keep: {side!r} is not a variable (A, B, C...), a number or a formula") from None
+        value = _number(right)
+        if op in (">", ">=") and value is not None:
+            definition, logic = left.upper() if left.upper() in letters else left, op
+        else:
+            definition, logic = _CONDITIONS[op]
+            definition, value = definition.format(l=left, r=right), 0.0
+        i = next((i for i, e in enumerate(entries) if e.get("definition") == definition), None)
+        if i is None:
+            i = len(entries)
+            entries.append({"title": definition, "definition": definition, "enabled": False, "variableIdx": i,
+                            "parameter": "undefined", "variableViewIdx": shown})
+        out.append({"variableIdx": i, "logic": logic, "value": value})
+    return out
+
+
+def conditions_text(entries: list[dict], filters: list[dict]) -> str:
+    """The row filters as row_conditions reads them."""
+    out = []
+    for f in filters:
+        entry = _filtered_entry(entries, f.get("variableIdx")) or {}
+        dfn, logic, value = str(entry.get("definition", "")), str(f.get("logic", "")), f.get("value")
+        if not dfn or logic not in (">", ">=", "<", "<=", "=", "==", "<>", "!=") or not isinstance(value, int | float):
+            continue  # not one the dialog can write: it stays as stored
+        if value == 0 and not entry.get("enabled", True):
+            plain = dfn.replace(" ", "")
+            hit = next(((m, form) for rx, op, form in _WRITTEN if op == logic and (m := rx.fullmatch(plain))), None)
+            if hit is not None:
+                left, right = hit[0].groups()
+                flip = _number(left) is not None and hit[1][4:6] in ("> ", ">=")  # 5 > A reads A < 5
+                out.append(f"{right} {hit[1][4:-4].replace('>', '<')} {left}" if flip else hit[1].format(left, right))
+                continue
+        out.append(f"{dfn} {logic} {value:.15g}")
+    return "; ".join(out)
+
+
 def select_transform(params: dict, table: dict) -> dict:
     """A Multiple-variables table rebuilt: one variable per enabled entry of
     params.transforms, titled with its title, its values the definition
@@ -585,7 +949,9 @@ def select_transform(params: dict, table: dict) -> dict:
 
     filt = params.get("rowFilters", {})
     if filt.get("variableVariable"):
-        raise NotImplementedError("row filters comparing two variables")
+        # how Prism stores these is not known (none was ever seen in a file); Refract's own dialog writes them
+        # as a filter of the variables' difference (row_conditions)
+        raise NotImplementedError("row filters comparing two variables, as this file stores them")
     nr = _n_rows(table)
     rng = filt.get("range", {})
     a, b = int(rng.get("from", -1)), int(rng.get("to", -1))
@@ -602,7 +968,7 @@ def select_transform(params: dict, table: dict) -> dict:
         if dfn.upper() in letters and any(isinstance(v, str) for v in cols[letters.index(dfn.upper())]):
             src = cols[letters.index(dfn.upper())]
             return [src[r] if r < len(src) else None for r in range(nr)]
-        g = expression(dfn, letters)
+        g = expression(dfn, letters, texts=True)  # a text value makes a categorical variable
         out = []
         for r in range(nr):
             vals = [c[r] if r < len(c) and isinstance(c[r], (int, float)) else math.nan for c in cols]
@@ -649,14 +1015,23 @@ def _levels(values: list) -> list:
     return out
 
 
+def _sorted_levels(values: list) -> list:
+    """A factor's levels: numbers in ascending order, text as it first appears (verified)."""
+    out = _levels(values)
+    return sorted(out) if out and all(isinstance(v, int | float) for v in out) else out
+
+
 def extract_rearrange(params: dict, table: dict) -> dict:
     """Extract and rearrange (Prism: EXTRACT_REARRANGE): a Multiple-variables
     table rearranged as a grouped table (dataArrangement.rowFactorVariable's
     levels as rows, columnFactorVariable's as data sets, the response values
     of each cell as its replicates, in table order) or a column table
     (groupingVariable's levels as data sets; without one, the response as a
-    single column). Rows whose response or factor is blank are left out;
-    levels keep their first-appearance order. includeVarNamePrefix titles a
+    single column), an XY table (xVariable, yVariable, groupingVariable's
+    levels as data sets: see _to_xy) or a contingency table (how many rows
+    have each level of rowVariable and of columnVariable). Rows whose
+    response or factor is blank are left out; text levels keep their
+    first-appearance order, numbers ascend. includeVarNamePrefix titles a
     level `Name = "level"`; rowTitles.VARIABLE titles the rows of a column
     table without groups. Verified against Prism 11.1 (E-extract)."""
     arr = params.get("dataArrangement") or {}
@@ -675,9 +1050,32 @@ def extract_rearrange(params: dict, table: dict) -> dict:
         return c[r] if r < len(c) else None
 
     def label(i, lv):
-        text = lv if isinstance(lv, str) else f"{lv:g}" if isinstance(lv, float) else str(lv)
+        text = lv if isinstance(lv, str) else number_title(lv) if isinstance(lv, float) else str(lv)
         return f'{names[i]} = "{text}"' if params.get("includeVarNamePrefix") else text
 
+    def text(v):
+        return None if v in (None, "") else v if isinstance(v, str) else number_title(v)
+
+    if fmt == "CONTINGENCY":
+        a, b = ref("rowVariable"), ref("columnVariable")
+        if a is None or b is None:
+            raise ValueError("a contingency table needs a variable for its rows and one for its columns")
+        pairs = [(cell(a, r), cell(b, r)) for r in range(nr)]
+        rows_lv, cols_lv = _sorted_levels([p[0] for p in pairs]), _sorted_levels([p[1] for p in pairs])
+        return {"kind": "contingency", "format": "y_single", "x": None, "rows": [label(a, lv) for lv in rows_lv],
+                "sets": [{"title": label(b, c), "subs": [[float(pairs.count((lv, c))) for lv in rows_lv]]} for c in cols_lv]}
+    if fmt == "XY":
+        i, j, g = ref("xVariable"), ref("yVariable"), ref("groupingVariable")
+        if i is None or j is None:
+            raise ValueError("an XY table needs an X and a Y variable")
+        if any(isinstance(v, str) and v for k in (i, j) for v in cols[k]):
+            raise ValueError("the X and Y variables of an XY table must be numbers")
+        rt = params.get("rowTitles") or {}
+        ti = (rt.get("variable") or {}).get("col", {}).get("idx") if rt.get("type") == "VARIABLE" else None
+        named = [text(cell(ti, r)) or "" for r in range(nr)] if isinstance(ti, int) and 0 <= ti < len(cols) else None
+        return _to_xy([cell(i, r) for r in range(nr)], [cell(j, r) for r in range(nr)],
+                      None if g is None else [cell(g, r) for r in range(nr)],
+                      names[j] if g is None else lambda lv: label(g, lv), named)
     resp = ref("responseVariable")
     if resp is None:
         raise ValueError("no response variable")
@@ -688,8 +1086,8 @@ def extract_rearrange(params: dict, table: dict) -> dict:
             raise ValueError("a grouped table needs a row and a column factor")
         keep = [r for r in range(nr) if cell(resp, r) not in blank and cell(rf, r) not in blank
                 and cell(cf, r) not in blank]
-        rows_lv = _levels([cell(rf, r) for r in range(nr)])
-        cols_lv = _levels([cell(cf, r) for r in range(nr)])
+        rows_lv = _sorted_levels([cell(rf, r) for r in range(nr)])
+        cols_lv = _sorted_levels([cell(cf, r) for r in range(nr)])
         cells = {(a, b): [cell(resp, r) for r in keep if cell(rf, r) == a and cell(cf, r) == b]
                  for a in rows_lv for b in cols_lv}
         reps = max((len(v) for v in cells.values()), default=1) or 1
@@ -709,11 +1107,46 @@ def extract_rearrange(params: dict, table: dict) -> dict:
             return {"kind": "column", "format": "y_single", "x": None, "rows": rows,
                     "sets": [{"title": names[resp], "subs": [[cell(resp, r) for r in keep]]}]}
         keep = [r for r in range(nr) if cell(resp, r) not in blank and cell(g, r) not in blank]
-        groups = {lv: [cell(resp, r) for r in keep if cell(g, r) == lv] for lv in _levels([cell(g, r) for r in range(nr)])}
+        groups = {lv: [cell(resp, r) for r in keep if cell(g, r) == lv] for lv in _sorted_levels([cell(g, r) for r in range(nr)])}
         n = max((len(v) for v in groups.values()), default=0)
         return {"kind": "column", "format": "y_single", "x": None, "rows": None,
                 "sets": [{"title": label(g, lv), "subs": [v + [None] * (n - len(v))]} for lv, v in groups.items()]}
     raise NotImplementedError(f"Extract and rearrange to a {fmt} table")
+
+
+def _to_xy(xs: list, ys: list, groups: list | None, title, named: list | None) -> dict:
+    """Prism's XY table of a Multiple-variables table's rows: a row per distinct X, in ascending order; every
+    data set has a subcolumn per distinct Y of the whole variable, in ascending order, and a Y stands in its
+    own one (verified). A Y that repeats at one X of one data set has no other place there: Prism drops it
+    (warning OVERLAPPING_VALUES); here it goes to further subcolumns, so that no value is lost. A row is titled
+    by the last of its values."""
+    rows = [r for r in range(len(xs)) if xs[r] is not None and ys[r] is not None
+            and (groups is None or groups[r] not in (None, ""))]
+    x = sorted({xs[r] for r in rows})
+    slots = sorted({y for y in ys if y is not None})
+    levels = [None] if groups is None else _sorted_levels(groups)
+    cells: dict = {}
+    for r in rows:
+        cells.setdefault((None if groups is None else groups[r], xs[r]), []).append(ys[r])
+    more = max((c.count(y) - 1 for c in cells.values() for y in c), default=0)
+    sets = []
+    for lv in levels:
+        subs = [[None] * len(x) for _ in range(len(slots) * (more + 1))]
+        for n, v in enumerate(x):
+            seen: dict = {}
+            for y in cells.get((lv, v), []):
+                k = seen[y] = seen.get(y, -1) + 1
+                subs[k * len(slots) + slots.index(y)][n] = y
+        while len(subs) > len(slots) and all(v is None for v in subs[-1]):
+            subs.pop()
+        sets.append({"title": title if groups is None else title(lv), "subs": subs})
+    reps = max([len(s["subs"]) for s in sets] or [1])
+    for s in sets:
+        s["subs"] += [[None] * len(x) for _ in range(reps - len(s["subs"]))]
+    at = {xs[r]: r for r in range(len(xs)) if r in set(rows)} if named else {}
+    return {"kind": "xy", "format": "y_replicates" if reps > 1 else "y_single", "replicates": reps, "x": x,
+            "rows": [named[at[v]] for v in x] if named else None, "sets": sets,
+            "warning": ["OVERLAPPING_VALUES"] if more else []}
 
 
 ANALYSES["EXTRACT_REARRANGE"] = extract_rearrange

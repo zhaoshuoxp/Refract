@@ -68,6 +68,7 @@ def frequency(params: dict, columns: list, titles: list[str]) -> dict:
                 for j in range(len(cols)):
                     sets[j].append(int(k) if j == i else None)
         binned = [len(c) for c in cols]
+        inside = cols
     else:
         if not any(len(c) for c in cols):
             raise ValueError("no values to tabulate")
@@ -92,7 +93,7 @@ def frequency(params: dict, columns: list, titles: list[str]) -> dict:
             raise ValueError("too many bins: choose a wider bin width")
         nb = round((last - first) / w) + 1
         x = [first + i * w for i in range(nb)]
-        sets, binned = [], []
+        sets, binned, inside = [], [], []
         for c in cols:
             idx = np.floor((c - first) / w + 0.5).astype(int)  # Prism's float arithmetic, no tolerance
             # Rounding a centre and subtracting it can put a half-bin tie just
@@ -104,15 +105,16 @@ def frequency(params: dict, columns: list, titles: list[str]) -> dict:
             ok = (idx >= 0) & (idx < nb)
             sets.append([int((idx[ok] == i).sum()) for i in range(nb)])
             binned.append(int(ok.sum()))
+            inside.append(c[ok])
     if calc.get("distributionType", "FREQUENCY") == "CUMULATIVE_FREQUENCY":
-        sets = [[int(v) for v in np.cumsum([0 if u is None else u for u in s])] for s in sets]
+        sets = [[None if u is None else int(v) for u, v in zip(s, np.cumsum([u or 0 for u in s]), strict=True)] for s in sets]
     scale = RELATIVE.get(calc.get("tabulate", "VALUE_COUNT"))
     if scale is not None:  # relative frequencies: of the data set's binned values (E-stats8)
         sets = [[None if u is None else (u * scale / binned[i] if binned[i] else 0.0) for u in s]
                 for i, s in enumerate(sets)]
     samples = {}
     for i, c in enumerate(cols):
-        d = describe(list(c))
+        d = describe(list(inside[i]))  # Prism describes the binned values alone (verified)
         samples[f"col{i}"] = {"id": {"col": {"idx": i}}, "value": {
             "dataSummary": {k: d[k] for k in _SUMMARY if k in d},
             "binsSummary": {"binnedValuesCount": binned[i], "excludedValuesCount": len(c) - binned[i]}}}

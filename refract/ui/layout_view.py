@@ -344,16 +344,19 @@ class PrismLayoutView(_Base):
 
     def refresh(self, *_a) -> None:
         try:
-            self.page = PL.page(self.doc.project, self.index, self.doc.archive, paper=True)
+            self.page = self._page(paper=True)
         except NotImplementedError as e:
             self.page = PG.Page(200, 100, [], [str(e)])
         self.canvas.set_page(self.page)
         self._show_notes()
 
+    def _page(self, paper: bool = False) -> PG.Page:
+        return PL.page(self.doc.project, self.index, self.doc.archive, paper, draw=self.doc.prism_graph)
+
     def export(self, path: str) -> None:  # as Prism exports a layout: the graphs without the paper around them
         if self.graph is None:
             raise ValueError("nothing to export")
-        PG.export(PL.page(self.doc.project, self.index, self.doc.archive), path)
+        PG.export(self._page(), path)
 
 
 class NativeLayoutView(_Base):

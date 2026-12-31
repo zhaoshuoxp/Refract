@@ -42,7 +42,7 @@ def _outcomes(outs: list[dict], rows: list[int]) -> list[dict]:
     return [named.get(r, {}) for r in rows] if named else outs
 
 
-def observed_expected(params: dict, columns: list) -> dict:
+def observed_expected(params: dict, columns: list, row_titles: list[str] | None = None) -> dict:
     data, calc = params.get("data", {}), params.get("calc", {})
     i = (data.get("datasetID") or {}).get("col", {}).get("idx", 0)
     col = columns[i] if 0 <= i < len(columns) else (columns[0] if columns else [])
@@ -80,7 +80,9 @@ def observed_expected(params: dict, columns: list) -> dict:
     out: dict = {"status": {"error": status, "warning": []}}
     rows = {}
     for k, (o, e) in enumerate(zip(obs, exp, strict=True)):
-        rows[f"row{at[k]}"] = {"id": {"row": {"idx": at[k]}},
+        title = (row_titles[at[k]] if row_titles and at[k] < len(row_titles) else "") or \
+            (outs[k].get("rowTitle") if k < len(outs) else "")
+        rows[f"row{at[k]}"] = {"id": {"row": {"idx": at[k], **({"title": title} if title else {})}},
                            "value": {"observedCount": o, "expectedCount": e, "observedPercentage": 100 * o / n,
                                      "expectedPercentage": 100 * e / n}}
     if test == "CHI_SQUARE_TEST":
@@ -90,7 +92,7 @@ def observed_expected(params: dict, columns: list) -> dict:
                                 "pValueTwoTailed": _p(stats.chi2.sf(chi, df))}
     elif test == "BINOMIAL_TEST":
         if len(obs) != 2:
-            raise NotImplementedError("a binomial test of more than two outcomes")
+            raise ValueError("the binomial test compares two outcomes: use the chi-square test for more")
         x, m = round(obs[0]), round(obs[0] + obs[1])
         p0 = exp[0] / (exp[0] + exp[1])
         side = "less" if x < m * p0 else "greater"

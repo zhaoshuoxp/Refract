@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from ..model.document import DataTable
 from . import build
 from .model import Axis, Graph, Series
-from .style import BAR_FILLS, BARS_ONLY_FILLS
+from .style import BAR_FILLS
 
 # --------------------------------------------------------------- options
 PLOTS_ERROR = [("mean_sd", "Mean with SD"), ("mean_sem", "Mean with SEM"), ("mean_ci", "Mean with 95% CI"),
@@ -195,7 +195,7 @@ SEEDED = frozenset({'nest_scatter_bar', 'col_floating', 'grp_scatter_sep', 'grp_
                     # the second reference batch (E-types round 2)
                     'surv_inverted_ticks', 'surv_steps_symbols', 'cont_stacked_h', 'grp_stacked_h', 'grp_bars_sep_h',
                     'grp_box_h', 'col_floating_h', 'nest_box', 'nest_floating', 'nest_violin',
-                    'grp_heat_viridis'})  # E-heat: the other colour maps are drawn from this one (HEAT_SEED)
+                    'grp_heat_viridis'})  # E-heat: the other colour maps are written from this one (HEAT_SEED)
 
 
 def from_prism_plots(kind: str, plots: list[dict], horizontal: bool) -> tuple[str, str | None] | None:
@@ -237,6 +237,11 @@ def from_prism_plots(kind: str, plots: list[dict], horizontal: bool) -> tuple[st
 HORIZONTAL_KINDS = {"column"}  # table kinds whose horizontal graphs Prism keeps on their side
 
 
+def _is_part(s: Series) -> bool:
+    """Sorts each data set's first line to the front: a format counts the series as the table's data sets."""
+    return s.part_of is not None
+
+
 def places(style: str | None, kind: str, n: int) -> list[int | None]:
     """The data set each of a graph's series shows, for a table with n of them (None: the line joining a column
     graph's means). A format's "sets" and "legend.<i>" count the series."""
@@ -259,9 +264,7 @@ def plot_places(style: str | None, kind: str, n: int, series: int, plots: int) -
         return [i if i < n else None for i in range(series)]
     if key == "col_before_after":
         return [None] * series
-    if key.startswith("grp_rep_lines"):  # one per replicate
-        shown: list[int | None] = [i // max(series // max(n, 1), 1) for i in range(series)]
-    elif key == "xy_bars" or key.startswith("col_means_line") or "_stacked" in key:
+    if key == "xy_bars" or key.startswith(("col_means_line", "grp_rep_lines")) or "_stacked" in key:
         shown = places(style, kind, n)
     else:
         return None
@@ -295,7 +298,8 @@ def is_heat(gt: GraphType | None) -> bool:
 # Prism keeps a grouped graph on its side only when it starts from one of its own (E-types round 2)
 # key -> (the seed's type, the plot written on it: refract.formats.graph_patch.on_side)
 BORROWED = {"grp_means_h": ("grp_bars_h", "means"), "grp_means_line_h": ("grp_bars_h", "means_line"),
-            "grp_violin_h": ("grp_box_h", "violin"), "grp_floating_h": ("grp_box_h", "floating")}
+            "grp_violin_h": ("grp_box_h", "violin"), "grp_floating_h": ("grp_box_h", "floating"),
+            "grp_floating_sep": ("grp_box_sep", "floating"), "nest_bars": ("nest_scatter_bar", "bars_only")}
 
 
 # graph types Prism has no graph for (its own Create New Graph window, checked by the user: survival
@@ -313,7 +317,7 @@ def in_prism(gt: GraphType | None, table_kind: str | None = None) -> str:
             gt.prism != "stacked_h" and gt.key not in BORROWED:
         return "In Prism: the same graph, upright"
     if is_heat(gt) and gt.key != HEAT_SEED and HEAT_SEED in SEEDED:
-        return "In Prism: the same heat map, in Prism's viridis colours"
+        return "In Prism: the same graph"
     if gt.key in SEEDED or gt.key in BORROWED or gt.prism is not None or gt.key in ("mv_bubble", "mv_scatter"):
         return "In Prism: the same graph"
     return "In Prism: its default graph of the table (not written as this type yet)"
@@ -500,10 +504,11 @@ def kept_cells(t: DataTable, keep_empty: bool = False) -> tuple[list[str], list[
 
 
 # --------------------------------------------------------------- builders
-COL_WIDTH = 0.6
-# Prism's stacked and separated graphs: bars 0.67 of the slot, the X axis 95.76 pt (stacked) or the grouped
+COL_WIDTH = build.COLUMN_BAR_WIDTH
+BLOCK_GAP = 2 / 3  # between the blocks of a separated graph: a bar's width more than between bars (E-widths)
+# Prism's stacked and separated graphs: the X axis 95.76 pt (stacked) or the grouped
 # graphs' 143.89 pt (separated) long whatever the number of slots (E-types, Prism's exports)
-TYPE_BAR_WIDTH = 0.67
+BOX_BORDER = 2.16  # points: boxes and violins in new column and interleaved graphs (E-widths)
 TYPE_BORDER = 1.44  # points: the borders of the bars in the same graphs (their 0x009C records and drawings)
 STACKED_LENGTH, SEPARATED_LENGTH = 95.76, 143.89
 WIDE_LENGTH = 215.87  # Prism's nested graphs and grouped replicates joined across rows: 3 in, as an XY graph's
@@ -527,7 +532,8 @@ def _column(t: DataTable, gt: GraphType, plot: str | None, title: str, gs=None) 
                 if plot == "median":
                     b["q1"] = b["q3"] = None
             s = Series(name, kind, [x], [b["med"] if b else None], [b["lo"] if b else None], [b["hi"] if b else None],
-                       [out], fill=fill, width=COL_WIDTH, box=[b], symbol_size=BOX_SYMBOL if kind == "box" else 4.73)
+                       [out], fill=fill, width=COL_WIDTH, box=[b], symbol_size=BOX_SYMBOL if kind == "box" else 4.73,
+                       border_width=TYPE_BORDER if kind == "floating" else BOX_BORDER)
         elif k in ("col_bar", "col_scatter_bar"):
             c, lo, hi = summary(vals, plot)
             s = Series(name, "bar", [x], [c], [lo], [hi], [vals] if k == "col_scatter_bar" else [],
@@ -578,10 +584,9 @@ def _grouped_series(g: Graph, rows, sets, vals, k: str, plot: str | None, offset
                     names: list[str] | None = None) -> None:
     """Interleaved series of one block of rows starting at category `offset`."""
     n, m = len(rows), max(len(sets), 1)
-    pitch = 1 / (m + 0.5)
-    fills = BARS_ONLY_FILLS if k == "grp_bars" else BAR_FILLS
+    pitch = 1 / (m + build.DEFAULT.grouped_gap)
     for j, name in enumerate(sets):
-        fill = fills[j % len(fills)]
+        fill = BAR_FILLS[j % len(BAR_FILLS)]
         sym = build.SYMBOLS[j % len(build.SYMBOLS)]
         xs = [offset + r + ((j - (m - 1) / 2) * pitch if k != "grp_stacked" else 0.0) for r in range(n)]
         col = [vals[r][j] for r in range(n)]
@@ -598,14 +603,15 @@ def _grouped_series(g: Graph, rows, sets, vals, k: str, plot: str | None, offset
                         b_["q1"] = b_["q3"] = None
             s_ = Series(label, kind, xs, [b_["med"] if b_ else None for b_ in boxes],
                         [b_["lo"] if b_ else None for b_ in boxes], [b_["hi"] if b_ else None for b_ in boxes],
-                        [o for _, o in stats], fill=fill, width=0.8 * pitch, box=boxes,
-                        symbol_size=BOX_SYMBOL if kind == "box" else 4.0)
+                        [o for _, o in stats], fill=fill, width=build.DEFAULT.grouped_bar_fraction * pitch, box=boxes,
+                        symbol_size=BOX_SYMBOL if kind == "box" else 4.0,
+                        border_width=TYPE_BORDER if kind == "floating" or names else BOX_BORDER)
         elif k == "grp_stacked":
-            s_ = Series(label, "bar", xs, [], fill=fill, width=0.6)
+            s_ = Series(label, "bar", xs, [], fill=fill, width=COL_WIDTH)
         elif k in ("grp_bars", "grp_bars_points"):
             sm = [summary(v, plot) for v in col]
             s_ = Series(label, "bar", xs, [c for c, _, _ in sm], [lo for _, lo, _ in sm], [hi for _, _, hi in sm],
-                        col if k == "grp_bars_points" else [], fill=fill, width=0.8 * pitch,
+                        col if k == "grp_bars_points" else [], fill=fill, width=build.DEFAULT.grouped_bar_fraction * pitch,
                         spread_step=build.GROUPED_STEP)
         elif k in ("grp_means", "grp_means_line"):
             sm = [summary(v, plot) for v in col]
@@ -614,7 +620,7 @@ def _grouped_series(g: Graph, rows, sets, vals, k: str, plot: str | None, offset
         else:  # interleaved scatter (grp_dots: no centre line)
             sm = [summary(v, "none" if k == "grp_dots" else plot) for v in col]
             s_ = Series(label, "scatter", xs, [c for c, _, _ in sm], [lo for _, lo, _ in sm], [hi for _, _, hi in sm],
-                        col, symbol=sym, symbol_size=4.73, spread_step=2.6, width=0.8 * pitch)
+                        col, symbol=sym, symbol_size=4.73, spread_step=2.6, width=build.DEFAULT.grouped_bar_fraction * pitch)
         g.series.append(s_)
     if k == "grp_stacked":
         up, down = [0.0] * n, [0.0] * n  # negative values are stacked down from zero, apart from the positive ones
@@ -631,7 +637,7 @@ def _grouped_series(g: Graph, rows, sets, vals, k: str, plot: str | None, offset
         g.legend_reverse = True  # Prism lists a stack's parts top down
         g.x_as_columns, g.x_columns_length = True, STACKED_LENGTH  # one bar per row (E-types)
         for s_ in g.series[-len(sets):]:
-            s_.width = TYPE_BAR_WIDTH
+            s_.width = COL_WIDTH
 
 
 THREE_WAY = {"grp3_means_line": "grp_means_line", "grp3_bars": "grp_bars", "grp3_scatter": "grp_scatter",
@@ -640,21 +646,20 @@ THREE_WAY = {"grp3_means_line": "grp_means_line", "grp3_bars": "grp_bars", "grp3
 
 def _separated(rows, sets, vals, k: str, plot: str | None, title: str) -> Graph:
     """Data sets side by side, each a block of every row (labelled by row,
-    coloured by data set), one empty category between blocks, as Prism draws
+    coloured by data set), a wider gap between blocks, as Prism draws
     its separated grouped graphs (E-types)."""
     g = Graph(title=title, family="grouped", x_as_columns=True, x_columns_length=SEPARATED_LENGTH)
     n = len(rows)
     for j, name in enumerate(sets):
         before = len(g.series)
-        _grouped_series(g, rows, [name], [[vals[r][j]] for r in range(n)], k, plot, float(j * (n + 1)), [name])
+        _grouped_series(g, rows, [name], [[vals[r][j]] for r in range(n)], k, plot, j * (n + BLOCK_GAP), [name])
         for s_ in g.series[before:]:
             s_.fill = BAR_FILLS[j % len(BAR_FILLS)]
             s_.symbol = build.SYMBOLS[(j + 1) % len(build.SYMBOLS)]  # Prism's separated graphs start at the square
             if s_.kind in ("bar",) or s_.box is not None:
-                s_.width = TYPE_BAR_WIDTH
-        g.categories += rows + ([""] if j + 1 < len(sets) else [])
-        if j + 1 < len(sets):
-            g.gaps.append(len(g.categories) - 1)
+                s_.width = COL_WIDTH
+        g.categories += rows
+        g.places += [j * (n + BLOCK_GAP) + r for r in range(n)]
     return g
 
 
@@ -725,11 +730,12 @@ def _grouped_graph(t: DataTable, gt: GraphType, plot: str | None, title: str) ->
                   x_as_columns=True, x_columns_length=WIDE_LENGTH)
         for j, name in enumerate(sets):
             reps = max((len(vals[r][j]) for r in range(len(rows))), default=0)
-            for q in range(reps):
+            for q in range(max(reps, 1)):
                 pts = [(float(r), vals[r][j][q]) for r in range(len(rows)) if q < len(vals[r][j])]
                 g.series.append(Series(name, "points", [x for x, _ in pts], [y for _, y in pts],
                                        symbol=build.SYMBOLS[(j + 1) % 6], connect=True, symbol_size=5.0,
-                                       in_legend=q == 0))
+                                       in_legend=q == 0, part_of=j if q else None))
+        g.series.sort(key=_is_part)
         return g
     g = Graph(title=title, family="grouped", categories=rows)
     _grouped_series(g, rows, sets, vals, k, plot)
@@ -745,11 +751,11 @@ def _contingency(t: DataTable, gt: GraphType, title: str) -> Graph:
     n, m = len(rows), max(len(sets), 1)
     if gt.key == "cont_bars_sep":  # grouped by outcome: the outcomes are the categories
         g.categories, n, m = sets, len(sets), max(len(rows), 1)
-        pitch = 1 / (m + 0.5)
+        pitch = 1 / (m + build.DEFAULT.grouped_gap)
         for i, name in enumerate(rows):
             g.series.append(Series(name, "bar", [j + (i - (m - 1) / 2) * pitch for j in range(n)],
                                    [counts[i][j] for j in range(n)], fill=BAR_FILLS[i % len(BAR_FILLS)],
-                                   width=0.8 * pitch))
+                                   width=build.DEFAULT.grouped_bar_fraction * pitch))
         g.y_axis = Axis(title="Number of subjects")
         return g
     base = [0.0] * n
@@ -760,14 +766,14 @@ def _contingency(t: DataTable, gt: GraphType, title: str) -> Graph:
             c = counts[r][j] * (100.0 / total if gt.key == "cont_percent" else 1.0)
             tops.append(base[r] + c)
         g.series.append(Series(name, "bar", [float(r) for r in range(n)], tops, fill=BAR_FILLS[j % len(BAR_FILLS)],
-                               width=0.6, base=list(base)))
+                               width=COL_WIDTH, base=list(base)))
         base = tops
     for s_ in g.series:
         s_.border_width = TYPE_BORDER
     g.legend_reverse = True  # Prism lists a stack's parts top down
     g.x_as_columns, g.x_columns_length = True, STACKED_LENGTH  # one bar per row (E-types)
     for s_ in g.series:
-        s_.width = TYPE_BAR_WIDTH
+        s_.width = COL_WIDTH
     g.y_axis = Axis()  # Prism's stacked graphs of a contingency table have no Y title (E-types)
     if gt.key == "cont_percent":
         g.y_axis.min, g.y_axis.max, g.y_axis.tick = 0.0, 100.0, 25.0
@@ -886,7 +892,8 @@ def _survival_error(t: DataTable, g: Graph, error: str, f: float, full: float, i
             if s_.xs:
                 xs.append(max(s_.xs))
                 ys.append(ys[-1])
-            bands.append(Series("", "steps", xs, ys, color=s_.color, dash=True, in_legend=False))
+            bands.append(Series("", "steps", xs, ys, color=s_.color, dash=True, in_legend=False,
+                                colored_as=j))
     g.series += bands
 
 
@@ -918,7 +925,7 @@ def _parts(t: DataTable, gt: GraphType, title: str) -> Graph:
             continue
         top = base + 100.0 * v / total
         g.series.append(Series((rows[r] if r < len(rows) else "") or f"Part {r + 1}", "bar", [0.0], [top],
-                               fill=BAR_FILLS[r % len(BAR_FILLS)], width=0.6, base=[base]))
+                               fill=BAR_FILLS[r % len(BAR_FILLS)], width=COL_WIDTH, base=[base]))
         base = top
     g.y_axis = Axis(title="Percent of total", min=0.0, max=100.0, tick=25.0)
     g.legend = True
@@ -948,6 +955,7 @@ def _nested(t: DataTable, gt: GraphType, plot: str | None, title: str) -> Graph:
                 name = row[s]
             g.categories.append(name or f"{t.datasets[0].title or ''} {s + 1}".strip())  # untitled: as Prism
             xs.append(x)
+            g.places.append(x)
             if k in ("nest_box", "nest_floating", "nest_violin"):
                 centre = None if plot == "none" else ("mean" if plot == "mean" else "median")
                 b, out = box_stats(vals, plot if k == "nest_box" else "min_max", centre)
@@ -969,16 +977,17 @@ def _nested(t: DataTable, gt: GraphType, plot: str | None, title: str) -> Graph:
             x += 1.0
         if k in ("nest_box", "nest_floating", "nest_violin"):
             kind = {"nest_box": "box", "nest_floating": "floating", "nest_violin": "violin"}[k]
-            s_ = Series(ds.title or "", kind, xs, ys, lo, hi, pts if kind == "box" else [], fill=fill, width=0.6,
+            s_ = Series(ds.title or "", kind, xs, ys, lo, hi, pts if kind == "box" else [], fill=fill, width=COL_WIDTH,
                         box=boxes, symbol_size=4.0)
         elif k in ("nest_bars", "nest_scatter_bar"):
-            s_ = Series(ds.title or "", "bar", xs, ys, lo if k == "nest_bars" else [], hi if k == "nest_bars" else [],
-                        pts if k == "nest_scatter_bar" else [], fill=fill, width=0.6, spread_step=3.0, symbol_size=4.0)
+            s_ = Series(ds.title or "", "bar", xs, ys, lo, hi,
+                        pts if k == "nest_scatter_bar" else [], fill=fill, width=COL_WIDTH, spread_step=build.COLUMN_STEP, symbol_size=4.0)
         else:
-            s_ = Series(ds.title or "", "scatter", xs, ys, lo, hi, pts, symbol=sym, symbol_size=6.32, spread_step=3.0)
+            s_ = Series(ds.title or "", "scatter", xs, ys, lo, hi, pts, symbol=sym, symbol_size=6.32, spread_step=build.COLUMN_STEP)
         g.series.append(s_)
         if j < len(t.datasets) - 1:
-            g.dividers.append(x - 0.5)
+            g.dividers.append(x - 0.5 + BLOCK_GAP / 2)
+            x += BLOCK_GAP
     return g
 
 
@@ -1222,7 +1231,7 @@ def _make(t: DataTable, gt: GraphType, plot: str | None, title: str, options: di
                 s.fill = s.color
         if gt.key == "xy_bars":  # Prism: every data set's bar at the X itself, the first on top (E-types)
             xs_all = sorted({x for s in g.series for x in s.xs})
-            gap = min((b - a for a, b in itertools.pairwise(xs_all)), default=1.0) or 1.0
+            gap = min((b - a for a, b in itertools.pairwise(xs_all)), default=0.0)  # (0: one X, qt.ONE_BAR)
             for j, s in enumerate(g.series):
                 s.width = 0.45 * gap
                 s.fill = (0, 0, 0, 255) if j == 0 else BAR_FILLS[1]
@@ -1236,8 +1245,9 @@ def _make(t: DataTable, gt: GraphType, plot: str | None, title: str, options: di
                            if x is not None and r < len(t.values(j, q)) and t.values(j, q)[r] is not None]
                     out.append(Series(ds.title or "", "points", [x for x, _ in pts], [y for _, y in pts],
                                       symbol=build.SYMBOLS[(j + 1) % 6], connect=True, symbol_size=5.0,
-                                      in_legend=q == 0))  # a legend entry per data set, as Prism
-            g.series = out
+                                      in_legend=q == 0,  # a legend entry per data set, as Prism
+                                      part_of=j if q else None))
+            g.series = sorted(out, key=_is_part)
         if gt.key in ("xy_replicates", "xy_replicates_line", "xy_rep_lines"):  # Prism starts these at the square
             for j, s in enumerate(g.series):
                 if gt.key != "xy_rep_lines":

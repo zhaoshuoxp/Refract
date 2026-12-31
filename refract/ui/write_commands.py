@@ -6,9 +6,10 @@ from __future__ import annotations
 import datetime
 
 from PySide6.QtCore import QLocale
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QMenu
+from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QFormLayout, QMenu
 
 from ..render import formatting, letters, links, rich
+from . import look
 from .views import scripted
 
 ALIGNED = ("title", "x.title", "y.title")
@@ -22,7 +23,7 @@ def words(v) -> str:
     return "" if v is None else str(v)
 
 
-class LettersDialog(QDialog):
+class LettersDialog(look.Dialog):
     def __init__(self, options: dict, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Compact Letter Display")
@@ -98,7 +99,7 @@ class WriteCommands:
             return False
         if key.startswith(("note.", "ann.")) or key == "y.title":
             return not (key == "y.title" and v.canvas.lay.horizontal)
-        return key == "x.labels" and bool(v.graph.categories) and not v.canvas.lay.horizontal
+        return key == "x.labels" and v.graph.x_axis.numbers and not v.canvas.lay.horizontal
 
     def rotate_text(self, way: int) -> bool:
         """Turn the selected text a quarter left (1) or right (-1); category labels by 45 degrees."""
@@ -186,7 +187,7 @@ class WriteCommands:
     # ------------------------------------------------------------- linked values
     def _fill_info_menu(self) -> None:
         m = self.info_menu
-        m.clear()
+        look.empty_menu(m)
         if self.doc is None:
             return
         p = self.doc.project

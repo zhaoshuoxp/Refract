@@ -54,6 +54,8 @@ def dagostino_pearson(x: np.ndarray, alpha: float) -> dict:
     c = centered(x)
     c = c - c.mean()
     m2, m3, m4 = (float(np.mean(c ** k)) for k in (2, 3, 4))
+    if not m2 ** 2 > 0:  # no scatter
+        return {"status": "INVALID"}
     k2 = _skew_z(m3 / m2 ** 1.5, n) ** 2 + _kurtosis_z(m4 / m2 ** 2, n) ** 2
     if not math.isfinite(k2):
         return {"status": "INVALID"}

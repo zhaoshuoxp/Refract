@@ -9,7 +9,7 @@ where the PCFF field is verified:
                                      (E7i; stored in Generic RGB, refract.render.color)
   graph and axis titles, their size  text objects (refract.formats.pcff.texts; E-axes)
   tick label size                    0x8025 +38 and 0x00AD +33 (E-axes)
-  category label angle 0 / 90        X 0x8025 +26: 0, 0x40, its 0x0103 copies, and
+  X label angle 0 / 45 / 90          X 0x8025 +26: 0, 0x80, 0x40, its 0x0103 copies, and
                                      for 90° 0x00AD +41 = 1 (E-axes, E-layoutfix)
   symbol shape                       0x009C +34, +109 and 0x8028 +60 (E-axes)
   symbol size                        0x009C +81, 0x8028 +62 and the f32 at
@@ -54,6 +54,7 @@ import struct
 from statistics import NormalDist
 
 from ..render import autoscale, color, formatting
+from . import graph_texts
 from .pcff import fields as F
 from .pcff import propstore as P
 from .pcff import texts as TX
@@ -79,6 +80,7 @@ SYMBOL_WIDTH = (124, 157, 273)  # the same three for a symbol's border (E-border
 # between slices; f32 +592 the outer width in 1/600 inch - only a copy: Prism goes on drawing the width the
 # pie had when it is changed here, and where it takes that from is not known
 PIE_TAG, PIE_FLAGS, PIE_WIDTH = 0x80D6, 16, 592
+SLICE_TAG = 0x00D7  # one per slice
 WIDTH_FIELDS = {"border_width": (94, 149, 265), "line_width": (92, 145, 261), "error_width": (122, 153, 269)}
 # hatch patterns: 0x8028 +96 and 0x009C +85 the pattern (Prism numbers the data sets' unhatched fills 2, 3,
 # 4, ...), drawn in PCFF_Plot::patterncolor (none: ffffff00) with copies at 0x8028 +80 (RGB, then 0) and
@@ -94,7 +96,7 @@ SIZE_DEFAULT = -3.0  # 0x009C +289 when the size is Prism's default
 MINOR_AUTO = 0x01  # 0x00AD +29: Prism chooses the minor ticks
 # symbol shape codes (from_prism.SHAPES): 1-5 filled, 6-10 the same with a border
 SHAPE_CODES = {"none": 0, "square": 1, "triangle": 2, "triangle_down": 3, "diamond": 4, "circle": 5}
-ANGLES = {0: 0x00, 90: 0x40}  # X category labels; 45 is Prism's automatic choice only
+ANGLES = {0: 0x00, 90: 0x40, 45: 0x80}  # the X axis's labels (E-label-angle)
 ANGLE_AUTO = 0x04  # 0x00AD +29: Prism chooses the label angle (bit 0x01: the minor ticks)
 ANGLE_SET = 41  # 0x00AD +41 = 1: a 90° angle the user set (4 of 4 corpus axes at 90°, 0 of 841 others)
 ERROR_KINDS = {"sd": 1, "sem": 2}  # 0x8028 +12
@@ -427,19 +429,20 @@ def _labels(ch: list[Chunk], which: int, f: dict, axis: str, notes: list[str]) -
                 q = bytearray(ad.payload)
                 struct.pack_into("<f", q, 33, size)
                 ad.payload = bytes(q)
-        if angle is not None:  # +26, and its copy in each 0x0103 entry (u32 count, 8-byte entries)
-            code = ANGLES[round(float(angle))]
-            p[26] = code
+        auto = "angle" in f and f["angle"] is None and which == 0
+        if angle is not None or auto:  # +26, and its copy in each 0x0103 entry (u32 count, 8-byte entries)
+            code = ANGLES[45 if auto else round(float(angle))]  # automatic: as Prism's new graphs start
+            p[26] = code | p[26] & 0x3F
             for ad in (c for c in sub if c.tag == 0x00AD and c.payload and len(c.payload) > ANGLE_SET):
-                q = bytearray(ad.payload)  # the angle no longer automatic, and 90° marked as set
-                q[29] &= ~ANGLE_AUTO & 0xFF
+                q = bytearray(ad.payload)  # whether it is automatic, and 90° marked as set
+                q[29] = q[29] | ANGLE_AUTO if auto else q[29] & ~ANGLE_AUTO & 0xFF
                 q[ANGLE_SET] = 1 if code == ANGLES[90] else 0
                 ad.payload = bytes(q)
             for c in (c for c in sub if c.tag == 0x0103 and c.payload and len(c.payload) >= 4):
                 q = bytearray(c.payload)
                 for k in range(struct.unpack_from("<I", q, 0)[0]):
                     if 8 + 8 * k < len(q):
-                        q[8 + 8 * k] = code
+                        q[8 + 8 * k] = code | q[8 + 8 * k] & 0x3F
                 c.payload = bytes(q)
         ch[i].payload = bytes(p)
 
@@ -745,6 +748,18 @@ GROUPED_SIDE = 2  # 0x009C base-style copies (+67 too for symbols) and 0x8028 +1
 SIDE_CODES = (129, 177, 293)  # the base copies; 133, 181, 297 hold the plot's own style (E-types round 2)
 
 
+def _bars_alone(r: bytearray, h: bytearray, i: int, code: int) -> None:
+    """Data set i's bars without their values, as Prism writes them."""
+    for o in STYLE_COPIES:
+        r[o] = code
+    r[15] = 0
+    r[66] = r[212] = r[224] = 0xFF
+    r[85] = h[96] = 2 + i  # per-set indices, as Prism numbers them
+    h[110] = 5
+    if code == BARS_ONLY["column"]:
+        h[126] = 5
+
+
 def on_side(ch: list[Chunk], style: str) -> None:
     """A horizontal grouped plot of another style written on Prism's own
     horizontal bars (means) or box plot (violin, floating bars) - as Prism
@@ -765,6 +780,8 @@ def on_side(ch: list[Chunk], style: str) -> None:
             if style == "means_line":
                 r[CONNECT] = 1
                 r[4:8] = b"\xff\xff\xff\xff"
+        elif style == "bars_only":  # a nested graph
+            _bars_alone(r, h, i, BARS_ONLY["grouped"])
         elif style == "violin":
             r[67] = r[297] = VIOLIN
         elif style == "floating":
@@ -858,15 +875,7 @@ def _plot_style(ch: list[Chunk], family: str, style: str, error: str, sets: dict
         f = sets.get(str(i)) or {}
         if f.get("points") is False and family in BARS_ONLY and style != "means":  # means: no points
             if r[133] == SCATTER and r[15] & BAR:
-                code = BARS_ONLY[family]
-                for o in STYLE_COPIES:
-                    r[o] = code
-                r[15] = 0
-                r[66] = r[212] = r[224] = 0xFF
-                r[85] = h[96] = 2 + i  # per-set indices, as Prism numbers them
-                h[110] = 5
-                if family == "column":
-                    h[126] = 5
+                _bars_alone(r, h, i, BARS_ONLY[family])
             else:
                 notes.append(f"data set {i + 1}: individual values hidden (only over bars)")
         elif f.get("points") is True and r[66] == 0xFF:
@@ -916,6 +925,29 @@ def _colors(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool | list[int 
                 notes.append(f"data set {i + 1}: {prop} colour (no such colour in the seed)")
     if changed:
         store.payload = P.encode_payload(v, 6, tail)
+
+
+def _slice_colors(ch: list[Chunk], colors: list[str], notes: list[str]) -> None:
+    """A pie's slices in these colours in turn, in the store and in the slices' own records (+12 RGB, +20 the row)."""
+    store = next((c for c in ch if c.tag == P.TAG and c.payload), None)
+    v, _raw, tail = P.decode_payload(store.payload) if store is not None else (None, None, b"")
+    arr = v.get("SEDObject_Array") if isinstance(v, P.Dict) else None
+    plots = [it.get("XYPlot_Map") for it in (arr.items if arr is not None else []) if isinstance(it, P.Dict)]
+    slices = next((sl.items for pm in plots if isinstance(pm, P.Dict)
+                   and isinstance(sl := pm.get("PCFF_PieSlice_Array"), P.Array)), [])
+    if not slices:
+        notes.append("the colours of the slices")
+        return
+    raw = [bytes(color.from_srgb(formatting.rgba(c))) for c in colors]
+    for k, x in enumerate(slices):
+        sc = x.get("PCFF_PieSlice::fillcolor") if isinstance(x, P.Dict) else None
+        if isinstance(sc, P.Scalar) and len(sc.raw) == 4:
+            sc.raw = raw[k % len(raw)]
+    for c in ch:
+        if c.tag == SLICE_TAG and c.payload and len(c.payload) >= 24:
+            row = struct.unpack_from("<I", c.payload, 20)[0]
+            c.payload = c.payload[:12] + raw[row % len(raw)][:3] + c.payload[15:]
+    store.payload = P.encode_payload(v, 6, tail)
 
 
 def _xy_bar_color(ch: list[Chunk], at: int, k: int, rgba: bytes) -> None:
@@ -1016,6 +1048,34 @@ def fit_heat(ch: list[Chunk], rows: int, cols: int) -> None:
             c.payload = bytes(q)
 
 
+HEAT_SCHEME, HEAT_COLORS = 0x00FE, 0x00F5  # E-heat-colours
+HEAT_SCHEMES = {"grays": 0, "rainbow_r": 3, "rainbow": 4, "magma": 5, "inferno": 6, "plasma": 7, "viridis": 8}
+HEAT_GRADIENT = 1  # from a lowest over a middle to a highest colour of the graph's own
+
+
+def heat_colors(ch: list[Chunk]) -> str:
+    """A heat map's colour map, as refract.render.qt.colormap takes it."""
+    scheme = next((c.payload[8] for c in ch if c.tag == HEAT_SCHEME and c.payload and len(c.payload) >= 12), 8)
+    if scheme == HEAT_GRADIENT:
+        rec = next((c.payload for c in ch if c.tag == HEAT_COLORS and c.payload and len(c.payload) >= 40), None)
+        if rec is not None:
+            return ",".join("#" + bytes(color.to_srgb(tuple(rec[at:at + 4]))[:3]).hex() for at in (32, 28, 36))
+    return next((k for k, v in HEAT_SCHEMES.items() if v == scheme), "grays")
+
+
+def set_heat_colors(ch: list[Chunk], name: str) -> None:
+    """Write a colour map Prism has no scheme for as a gradient of its lowest, middle and highest colour."""
+    from ..render.qt import colormap
+
+    scheme = HEAT_SCHEMES.get(name, HEAT_GRADIENT)
+    for c in ch:
+        if c.tag == HEAT_SCHEME and c.payload and len(c.payload) >= 12:
+            c.payload = c.payload[:4] + struct.pack("<2I", int(scheme == HEAT_GRADIENT), scheme) + c.payload[12:]
+        elif c.tag == HEAT_COLORS and c.payload and len(c.payload) >= 40 and scheme == HEAT_GRADIENT:
+            low, middle, high = (bytes(color.from_srgb(colormap(name, f))) for f in (0.0, 0.5, 1.0))
+            c.payload = c.payload[:12] + struct.pack("<2I", 1, 0) + c.payload[20:28] + middle + low + high + c.payload[40:]
+
+
 def set_horizontal(ch: list[Chunk], on: bool) -> None:
     """The graph turned on its side (0x0013 +29 bit 0x80), or upright."""
     for c in ch:
@@ -1091,22 +1151,14 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
             hatched[k] = v
     _colors(ch, {k: v for k, v in hatched.items() if any(p in v for p in COLOR_PROPS)}, n_plots, reverse, notes)
     _parts(ch, hatched, n_plots, reverse, notes)
+    if fmt.get("slices"):
+        _slice_colors(ch, fmt["slices"], notes)
     _lengths(ch, fmt, notes)
-    # formatting made on the canvas or by the colour menu that Prism's graph does not take yet
-    texts = fmt.get("texts") or {}
-    if any(k in v for v in texts.values() if isinstance(v, dict) for k in ("dx", "dy")):
-        notes.append("texts moved on the graph")
-    if any(k in v for v in texts.values() if isinstance(v, dict) for k in ("bold", "italic", "underline", "color",
-                                                                          "family", "text")):
-        notes.append("text styles changed on the graph")
-    if any("size" in v for v in texts.values() if isinstance(v, dict)):
-        notes.append("text sizes changed on the graph")
+    graph_texts.write(ch, fmt, turned, lambda i: _place(i, min(n_plots, len(plot_records(ch))), reverse), notes)
     if any("title_angle" in (fmt.get(a) or {}) for a in ("x", "y")):
         notes.append("a turned axis title")
-    if any(k in v for v in texts.values() if isinstance(v, dict) for k in ("align", "spacing", "angle")):
-        notes.append("texts aligned, turned or with another line spacing")
-    if any(v.get("scripts") for v in [*texts.values(), *(fmt.get("notes") or [])] if isinstance(v, dict)):
-        notes.append("raised and lowered characters (Prism shows them on the line)")
+    if any(v.get("scripts") for v in fmt.get("notes") or [] if isinstance(v, dict)):
+        notes.append("raised and lowered characters in text boxes (Prism shows them on the line)")
     if any(k in v for v in fmt.get("notes") or [] if isinstance(v, dict) for k in ("align", "spacing", "angle")):
         notes.append("text boxes aligned, turned or with another line spacing")
     if fmt.get("letters"):
@@ -1145,11 +1197,9 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
                 notes.append("text boxes' fonts and styles (Prism uses its default)")
             if measure is not None and not all(TX.encodable(str(n.get("text", "")), (1252,)) for n in boxes):
                 notes.append("text boxes: characters outside Windows-1252 (shown as ?)")
-    if any(k in v for key, v in texts.items() if key.startswith("bracket.") and isinstance(v, dict)
+    if any(k in v for key, v in (fmt.get("texts") or {}).items() if key.startswith("bracket.") and isinstance(v, dict)
            for k in ("color", "width", "dx", "dy")):
         notes.append("significance brackets moved or restyled")
-    if any(fmt.get(k) for k in ("background", "plot_fill", "axis_color")):
-        notes.append("background, plotting area or axis colours")
     if fmt.get("page"):
         notes.append("the graph's place on its page")
     if "legend" in fmt:  # last: it removes objects

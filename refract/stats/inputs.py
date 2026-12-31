@@ -24,7 +24,7 @@ from ..model.document import (
     limits_of,
 )
 from . import engine
-from .numeric import Summary
+from .numeric import Entered, Summary, number_title
 
 # analysis class -> how its data sets are passed
 COLUMNS = {"COLUMN_STATISTICS", "T_TESTS_AND_NONPARAMETRIC", "ONE_WAY_ANOVA", "NORMALITY_TESTS",
@@ -46,6 +46,10 @@ TABLE_OUT = {"NORMALIZE", "TRNSFORM", "REMOVE_BASELINE", "ROW_STATISTICS", "TRAN
 # ... of which these name the table's own variables whatever the selection: Select and Transform's
 # letters (A, B, C... the table's variables in order) and Extract and Rearrange's variable references
 TABLE_REFS = {"SELECT_TRANSFORM", "EXTRACT_REARRANGE"}
+# whatever the analysis, what these parameters keep per data set goes by its place in the table
+# (nonlinear.place: a fit's initial values, of its model and of the one it is compared with)
+TABLE_KEYS = {"initialValues"}
+NO_INPUT = {"PLOT_FUNCTION", "SIMULATE_COLUMN_DATA", "SIMULATE_CONTINGENCY_TABLE"}  # tables made from settings (simulate)
 SUPPORTED = COLUMNS | REPLICATES | WHOLE_TABLE | XY_MEANS | NESTED | VARIABLES | TABLE_OUT
 # column tables of entered mean, SD or SEM, and N: the parametric tests depend on these alone
 SUMMARY_FORMATS = {"y_sd_n", "y_se_n"}
@@ -149,6 +153,8 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
     elif analysis_class in SUMMARY_CELLS and t.data_format in SUMMARY_FORMATS and \
             any(v is not None for i in sets for v in col(i, 2)):
         columns, summary = _summary_cells(t, sets, rows), True
+    elif analysis_class in ("NONLINEAR_REGRESSION", "INTERPOLATION"):
+        columns = [_entered(t, i, rows) for i in sets]
     else:  # entered mean with SD/SEM/N...: the means, one value per row
         columns = [[col(i, 0)] for i in sets]
     row_titles = None
@@ -227,6 +233,23 @@ def _row_sds(t: DataTable, sets: list[int]) -> list[list]:
     return out
 
 
+def _entered(t: DataTable, i: int, rows: int) -> Entered:
+    """Data set i's entered means with their SD and N for a curve fit (Prism 11.1, E-fit): the SD as
+    entered, from SEM and N or from %CV and the mean; a table of means with SEM alone gives none."""
+    subs = [(t.values(i, k) + [None] * rows)[:rows] for k in range(t.subcolumns_per_dataset)]
+    n = subs[2] if t.data_format in ("y_sd_n", "y_se_n", "y_cv_n") and len(subs) > 2 else None
+    sd = None
+    if t.data_format in ("y_sd_n", "y_sd"):
+        sd = subs[1]
+    elif t.data_format == "y_se_n":
+        sd = [e * math.sqrt(k if k is not None and k > 0 else 1) if e is not None else None
+              for e, k in zip(subs[1], subs[2], strict=True)]
+    elif t.data_format == "y_cv_n":
+        sd = [abs(m) * e / 100 if e is not None and m is not None else None
+              for m, e in zip(subs[0], subs[1], strict=True)]
+    return Entered(subs[0], sd, n)
+
+
 def _row_means(subs: list[list]) -> list:
     out = []
     for r in range(max((len(s) for s in subs), default=0)):
@@ -253,8 +276,8 @@ def _trim(c: list) -> list:
     return c
 
 
-SUB_NAMES = {"y_sd_n": ["Mean", "SD", "N"], "y_se": ["Mean", "SEM"], "y_se_n": ["Mean", "SEM", "N"],
-             "y_cv_n": ["Mean", "%CV", "N"],
+SUB_NAMES = {"y_sd_n": ["Mean", "SD", "N"], "y_sd": ["Mean", "SD"], "y_se": ["Mean", "SEM"],
+             "y_se_n": ["Mean", "SEM", "N"], "y_cv_n": ["Mean", "%CV", "N"],
              "y_high_low": ["", "Upper", "Lower"], "y_plus_minus": ["", "+", "-"]}
 
 
@@ -268,14 +291,19 @@ def table_dict(t: DataTable, sets: list[int] | None = None) -> dict:
         cells = t.row_titles.subcolumns[0] if t.row_titles.subcolumns else []
         titles = [(cells[r] if r < len(cells) else "") or "" for r in range(rows)]
     # entered mean with SD, SEM, %CV, N or limits: the means alone are values (the other subcolumns
-    # are not replicates)
+    # are not replicates; Transform reads them: "entry", the table's format, and each set's "errors")
     means_only = t.data_format not in REPLICATE_FORMATS and t.subcolumns_per_dataset > 1
-    return {"title": t.title, "x": None if x is None else (list(x) + [None] * rows)[:rows], "rows": titles,
-            "sets": [{"title": _title(t, i),
-                      "subs": ([_variable(t, i, rows)] if t.kind == "multivariable" else  # numbers, or a text variable
-                               [(t.values(i, k) + [None] * rows)[:rows]
-                                for k in range(1 if means_only else len(t.datasets[i].subcolumns))])}
-                     for i in sets]}
+    out = {"title": t.title, "x": None if x is None else (list(x) + [None] * rows)[:rows], "rows": titles,
+           "sets": [{"title": _title(t, i),
+                     "subs": ([_variable(t, i, rows)] if t.kind == "multivariable" else  # numbers, or a text variable
+                              [(t.values(i, k) + [None] * rows)[:rows]
+                               for k in range(1 if means_only else len(t.datasets[i].subcolumns))])}
+                    for i in sets]}
+    if means_only and t.kind != "multivariable":
+        out["entry"] = t.data_format
+        for st, i in zip(out["sets"], sets, strict=True):
+            st["errors"] = [(t.values(i, k) + [None] * rows)[:rows] for k in range(1, len(t.datasets[i].subcolumns))]
+    return out
 
 
 def table_results(out: dict) -> dict[str, Any]:
@@ -296,7 +324,7 @@ def table_results(out: dict) -> dict[str, Any]:
     n = max((len(c) for c in colvals), default=0)
     rows = [[(c[r] if r < len(c) else None) for c in colvals] for r in range(n)]
     rt = out.get("rows")
-    return {"status": {"error": out.get("error", "VALID"), "warning": []},
+    return {"status": {"error": out.get("error", "VALID"), "warning": list(out.get("warning") or [])},
             "_tables": {"Result": {"columns": cols, "rows": rows,
                                    "row_titles": None if rt is None else [str(v or "") for v in rt][:n] +
                                    [""] * max(0, n - len(rt))}}}
@@ -341,9 +369,7 @@ def mv_design(analysis_class: str, content: dict, t: DataTable) -> DataTable | N
     keep = [r for r in range(rows) if rv[r] is not None and fv[r] is not None and (xs is None or xs[r] is not None)]
     levels = list(dict.fromkeys(fv[r] for r in keep))
 
-    def title(lv):
-        return lv if isinstance(lv, str) else f"{lv:g}" if lv != "" else t.datasets[resp].title or ""
-
+    title = level_text
     meta = {"response": _var_ref(t, resp), "factor": _var_ref(t, fac) if fac is not None else None, "levels": levels}
     if analysis_class == "T_TESTS_AND_NONPARAMETRIC" or xv is None:
         if subj is not None and str(content.get("experimentalDesign", "")).startswith(("PAIRED", "RATIO_PAIRED",
@@ -380,6 +406,11 @@ def _var_ref(t: DataTable, i: int) -> dict:
     return {k: v for k, v in (("uid", d.uid), ("title", d.title or ""), ("idx", i)) if v is not None}
 
 
+def level_text(level) -> str:
+    """A level of a grouping variable as parameters and titles name it (Prism: always text)."""
+    return level if isinstance(level, str) else number_title(level)
+
+
 def _mv_refs(content, meta: dict):
     """Parameters naming a group by its level ({"var": ..., "value": level}, e.g. a post-test
     control) name the reshaped table's data set instead ({"col": {"idx": level index}})."""
@@ -387,8 +418,9 @@ def _mv_refs(content, meta: dict):
         v = content.get("var")
         if isinstance(v, dict) and v.get("factorList") and set(content) == {"var"}:
             level = v["factorList"][0].get("value")
-            if level in meta["levels"]:
-                return {"col": {"idx": meta["levels"].index(level)}}
+            names = meta["levels"] if level in meta["levels"] else [level_text(x) for x in meta["levels"]]
+            if level in names:
+                return {"col": {"idx": names.index(level)}}
         return {k: _mv_refs(x, meta) for k, x in content.items()}
     if isinstance(content, list):
         return [_mv_refs(x, meta) for x in content]
@@ -444,11 +476,22 @@ NO_SETS = ("the data sets this analysis was set up for have been deleted: analyz
            "the data sets to analyze")
 
 
-def ref_in_use(key: str | None, design: str | None) -> bool:
-    """Whether a data-set reference under `key` matters to the analysis: a pairwise design's
+def refs_by_table(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None) -> bool:
+    """Whether the data-set references in the parameters count the table's data sets, not the analysed
+    ones `sets` (None: all, where both are the same). Those under TABLE_KEYS always count the table's."""
+    return (sets is None or analysis_class in WHOLE_TABLE | VARIABLES | TABLE_REFS or "variableDesign" in content
+            or (analysis_class == "CORRELATION" and t.x is None))
+
+
+def ref_in_use(key: str | None, design: str | None, axis: str = "col", means: str | None = None) -> bool:
+    """Whether a reference to a data set or row under `key` matters to the analysis: a pairwise design's
     control only when comparing with a control, its chosen pairs only when comparing chosen pairs
-    (design: the enclosing pairwiseDesign's type; None: not inside one). Every other reference
-    names data the analysis reads."""
+    (design: the enclosing pairwiseDesign's type; None: not inside one), and of a two-way ANOVA's cell
+    only its data set (axis "col") or its row ("row") when it compares columns or rows (means: its
+    meansDesignType). Every other reference names data the analysis reads."""
+    if str(means).startswith(("COMPARE_COLUMNS", "COMPARE_CELLS_BY_COLUMNS")) and axis == "row" or \
+            str(means).startswith(("COMPARE_ROWS", "COMPARE_CELLS_BY_ROWS")) and axis == "col":
+        return False
     if not isinstance(design, str):
         return True
     if key == "controlID":
@@ -458,27 +501,52 @@ def ref_in_use(key: str | None, design: str | None) -> bool:
     return True
 
 
-def deleted_refs(content) -> list[str]:
-    """The titles of data sets the parameters still use but which were deleted: references left
-    unresolved ({"col": {"idx": None, "title": ...}}) by refract.ui.document when their data set
-    went, so that the analysis asks for a new choice instead of reading another data set."""
-    out: list[str] = []
+def pair_design(key: str | None, o: dict, design: tuple = (None, None)) -> tuple:
+    """(design, means) of ref_in_use for what is under `o`: from a pairwiseDesign, or the pairwiseTests
+    around it (which name the design themselves in a multifactor ANOVA)."""
+    if key == "pairwiseDesign":
+        return o.get("type"), design[1]
+    return (o.get("design"), o.get("meansDesignType")) if key == "pairwiseTests" else design
 
-    def walk(o, key=None, design=None):
+
+def unresolved(o) -> list[tuple[str, dict]]:
+    """[(kind, the part naming it)] of what the reference `o` in analysis parameters names but which was
+    deleted (its idx is None): a data set ({"col": ...}), a row ({"row": ...}), a cell (both), or a variable
+    of a group named by its level ({"var": {"response": ..., "factorList": [{"var": ..., "value": ...}]}})."""
+    if not isinstance(o, dict):
+        return []
+    found = [(k, o[k]) for k in ("col", "row") if isinstance(o.get(k), dict)]
+    v = o.get("var")
+    if isinstance(v, dict) and isinstance(v.get("factorList"), list):
+        found += [("col", q) for q in (v.get("response"), *((e or {}).get("var") for e in v["factorList"])) if isinstance(q, dict)]
+    return [(k, q) for k, q in found if "idx" in q and q["idx"] is None]
+
+
+def deleted_refs(content) -> list[str]:
+    """The titles of data sets and rows the parameters still use but which were deleted: references
+    left unresolved ({"col": {"idx": None, "title": ...}}) by refract.ui.document when what they name
+    went, so that the analysis asks for a new choice instead of reading another data set or row."""
+    return [title for _, title in _deleted(content)]
+
+
+def _deleted(content) -> list[tuple[str, str]]:
+    """[("col" or "row", title)] of deleted_refs."""
+    out: list[tuple[str, str]] = []
+
+    def walk(o, key=None, design=(None, None)):
         if key == "transforms" and isinstance(o, list):  # Select and Transform: deleted variables' letters
             from .transforms import deleted_in_use
 
-            out.extend(deleted_in_use(content))
+            out.extend(("col", title) for title in deleted_in_use(content))
             return
         if isinstance(o, dict):
-            c = o.get("col")
-            if isinstance(c, dict) and "idx" in c and c["idx"] is None:
-                if ref_in_use(key, design):
-                    out.append(str(c.get("title") or "?"))
+            gone = unresolved(o)
+            if gone:
+                out.extend((kind, str(q.get("title") or "?")) for kind, q in gone if ref_in_use(key, design[0], kind, design[1]))
                 return
             if key == "postTests" and o.get("type") == "NO_TESTS":
                 return
-            inner = o.get("type") if key == "pairwiseDesign" else design
+            inner = pair_design(key, o, design)
             for k, v in o.items():
                 walk(v, k, inner)
         elif isinstance(o, list):
@@ -489,17 +557,21 @@ def deleted_refs(content) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None = None,
+def run(analysis_class: str, content: dict, t: DataTable | None, sets: list[int] | None = None,
         as_stored: bool = False) -> dict[str, Any]:
     """Compute an analysis of table t: the `content` of a results.json. as_stored: exactly as Prism
     stores it, for comparing with a file's own results (see _real_discoveries)."""
+    if analysis_class in NO_INPUT:  # it reads no table
+        from . import simulate
+
+        return simulate.compute(analysis_class, content)
     if sets is not None and not sets:
         raise ValueError(NO_SETS)
-    gone = deleted_refs(content)
+    gone = _deleted(content)
     if gone:
-        one = len(gone) == 1
-        raise ValueError(f"{'data set' if one else 'data sets'} {', '.join(gone)}, used by this analysis, "
-                         f"{'has' if one else 'have'} been deleted: change the parameters to choose again, or "
+        names = [(what, [title for kind, title in gone if kind == k]) for k, what in (("col", "data set"), ("row", "row"))]
+        text = " and ".join(f"{what if len(ts) == 1 else what + 's'} {', '.join(ts)}" for what, ts in names if ts)
+        raise ValueError(f"{text}, used by this analysis, {'has' if len(gone) == 1 else 'have'} been deleted: change the parameters to choose again, or "
                          "analyze the table again")
     from .catalog import for_class
 
@@ -565,6 +637,10 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
         idx = list(range(len(t.datasets))) if sets is None else list(sets)
         content = {**content, "_replicates": [[v for k in range(t.subcolumns_per_dataset) for v in t.values(j, k)]
                                               for j in idx]}
+    if analysis_class in ("NONLINEAR_REGRESSION", "INTERPOLATION") and sets is not None:
+        content = {**content, "_sets": list(sets)}
+    if analysis_class in ("ONE_WAY_ANOVA", "TWO_WAY_ANOVA", "THREE_WAY_ANOVA") and sets is not None:
+        content = {**content, "_sets": list(sets)}  # the residuals are labelled with the table's own letters
     if analysis_class == "AREA_UNDER_CURVE" and t.subcolumns_per_dataset > 1:
         content = {**content, "_sds": _row_sds(t, list(range(len(t.datasets))) if sets is None else list(sets))}
     out = engine.compute(analysis_class, content, i.columns, i.titles, i.row_titles, i.x_values)
@@ -618,9 +694,11 @@ def source(project: Project, a: Analysis) -> tuple[DataTable, list[int] | None] 
 
 def recompute(project: Project, a: Analysis) -> dict[str, Any]:
     src = source(project, a)
+    content = a.parameters.get("content", a.parameters)
+    if a.analysis_class in NO_INPUT:
+        return run(a.analysis_class, content, None)
     if src is None:
         raise ValueError("the analysed data table was not found")
-    content = a.parameters.get("content", a.parameters)
     return run(a.analysis_class, content, *src, as_stored=True)
 
 

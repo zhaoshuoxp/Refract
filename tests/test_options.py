@@ -121,9 +121,9 @@ VALUE = {**FIT, "cmp": "CONSTRAINED_PARAMETER", "cmp_params": ["HillSlope"], "cm
     ("mv_logistic", OUTCOME, {"y": 0}, "level", 90.0),
     ("mv_logistic", OUTCOME, {"y": 0}, "hlTest", None),
     ("mv_logistic", OUTCOME, {"y": 0}, "parMulticollinearity", None),
-    ("nway", CELLS, {"y": 0}, "post", True),
-    ("nway", CELLS, {"y": 0, "post": True, "factor": 1, "level": "p"}, "level", "r"),
-    ("nway", CELLS, {"y": 0, "post": True, "factor": 1, "level": "p"}, "test", "HOLM_SIDAK"),
+    ("nway", CELLS, {"y": 0}, "post", "CONTROL_VS_ALL"),
+    ("nway", CELLS, {"y": 0, "post": "CONTROL_VS_ALL", "factor": 1, "level": "p", "test": "DUNNET"}, "level", "r"),
+    ("nway", CELLS, {"y": 0, "post": "CONTROL_VS_ALL", "factor": 1, "level": "p", "test": "DUNNET"}, "test", "HOLM_SIDAK"),
     ("hclust", OUTCOME, {"clusters": 0.0}, "height", 2.0),
 ])
 def test_option_changes_the_results(key, table, base, option, value):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
@@ -55,6 +56,12 @@ def units(text: str, chars: int) -> int:
 
 
 BREAK = "\u2028"  # a line break in the one-line editor that takes the keys
+
+
+def _along_bracket(g, key: str, dx: float, dy: float) -> tuple[float, float]:
+    """A drag of a significance bracket's end as (along the bracket, along its legs): on a graph on its side the
+    bracket runs down the page, its legs to the left."""
+    return (dy, -dx) if g is not None and g.horizontal and key.startswith("bracket.") else (dx, dy)
 
 
 class InfoView(QSplitter):
@@ -325,9 +332,10 @@ class ResultView(QWidget):
             w.deleteLater()
         ours = doc.results(a)
         src = doc.source_of(a)
-        what = f"<b>{a.title}</b>"
+        what = f"<b>{html.escape(look.short(a.title))}</b>"
         if src is not None:
-            what += f" · data: {src[0].title}"
+            what += f" · data: {html.escape(look.short(src[0].title))}"
+        self.info.setToolTip(html.escape(a.title) if look.short(a.title) != a.title else "")
         stored = a.results.get("content") if not doc.is_new(a) else None
         current = doc.stored_is_current(a)
         computed = None if ("error" in ours and len(ours) == 1) else ours
@@ -338,6 +346,12 @@ class ResultView(QWidget):
             state = f"Refract cannot compute this analysis: {ours['error']}"
         elif doc.is_new(a):
             state = "Computed by Refract from the current data."
+        elif current and a.analysis_class in INP.NO_INPUT:
+            state = "Prism's stored values." + ("" if a.analysis_class == "PLOT_FUNCTION" else
+                                                " Refract's own are other random numbers with the same settings.")
+        elif a.analysis_class in INP.NO_INPUT:
+            state = "Computed by Refract from the changed settings." + (
+                "" if a.analysis_class == "PLOT_FUNCTION" else " Prism draws other random numbers when it opens the file.")
         elif current:
             state = "Prism's stored results are current; Refract's recomputation agrees with them on " \
                     "{} of {} values (Compare tab).".format(*self._agreement(stored, computed))
@@ -345,12 +359,14 @@ class ResultView(QWidget):
             state = "Data or parameters changed since the file was saved: Refract's recomputed results."
         if has_both and computed is None:
             state += " Showing Prism's stored results."
-        self.info.setText(f"{what}<br><span style='color:{look.colors()['muted']}'>{state}</span>")
+        self.info.setText(f"{what}<br><span style='color:{look.colors()['muted']}'>{html.escape(state)}</span>")
         frozen = doc.marks(a).frozen
         if frozen:
             self.info.setText(self.info.text() + f"<br><span style='color:{look.colors()['accent']}'>Frozen: these results "
                               "stay as they are when the data change.</span>")
-        self.params_button.setEnabled(catalog.for_class(a.analysis_class) is not None and src is not None and not frozen)
+        made = a.analysis_class in INP.NO_INPUT
+        self.params_button.setEnabled((made or catalog.for_class(a.analysis_class) is not None and src is not None)
+                                      and not frozen)
         shown = stored if show_stored else computed
         self.comparison = None
         if shown is None:
@@ -363,12 +379,15 @@ class ResultView(QWidget):
                 for name, tb in (shown.get("_tables") or {}).items():
                     self.tabs.addTab(_result_table(tb), name)
             if show_stored:
-                for t in doc.project.tables:
-                    if t.is_result and t.title.startswith(a.title):
-                        self.tabs.addTab(TableSheet(doc, t, read_only=True),
-                                         t.title[len(a.title):].strip(": ") or "Table")
+                listed = [(t.title[len(a.title):].strip(": ") or "Table", t) for t in doc.project.tables
+                          if t.is_result and t.title.startswith(a.title)]
+                for name, t in listed or doc.stored_tables(a):
+                    self.tabs.addTab(TableSheet(doc, t, read_only=True), name)
         if has_both and computed is not None:
             self.comparison = Comparison(stored, computed)
+            if not self.comparison.total:  # a sheet that is its table alone
+                self.comparison = None
+        if self.comparison is not None:
             self.tabs.addTab(self.comparison, f"Compare ({self.comparison.agree}/{self.comparison.total})")
         if shown is not None:
             self.tabs.addTab(_tree(shown), "All values")
@@ -377,6 +396,9 @@ class ResultView(QWidget):
             name = self.tabs.tabText(k)
             if keep and (name == keep or (keep.startswith("Compare") and name.startswith("Compare"))):
                 self.tabs.setCurrentIndex(k)
+        w = self.window()
+        if hasattr(w, "_update_actions"):  # Change Parameters follows this sheet's own button
+            w._update_actions(self)
 
     @staticmethod
     def _agreement(stored, computed) -> tuple[int, int]:
@@ -849,6 +871,7 @@ class GraphCanvas(QWidget):
             FM._annotation_bracket(g, int(rest), f)
         elif kind == "bracket" and end:
             b = g.significance[int(rest)] = dict(g.significance[int(rest)])
+            dx, dy = _along_bracket(g, key, dx, dy)
             name, d = {1: ("dl", dx), 2: ("dr", dx), 3: ("ll", dy), 4: ("lr", dy)}[end]
             b[name] = b.get(name, 0.0) + d
         elif kind in ("ann", "note"):
@@ -1494,7 +1517,7 @@ class GraphView(QWidget):
             self.canvas.textEdited.connect(lambda key, text: self.change_text(key, text=text))
             self.canvas.textDeleted.connect(self.delete_text)
             self.canvas.objectMoved.connect(lambda key, dx, dy: self.change_object(key, {"move": (dx, dy)}))
-            self.canvas.shapeEndMoved.connect(lambda key, k, dx, dy: self.change_object(key, {"end": (k, dx, dy)}))
+            self.canvas.shapeEndMoved.connect(self._end_moved)
             self.canvas.shapeDrawn.connect(self.add_shape)
             self.canvas.toolDone.connect(lambda: self.set_tool(None))
             self.canvas.contextRequested.connect(self.show_context_menu)
@@ -1612,6 +1635,10 @@ class GraphView(QWidget):
             return None
         self.set_tool(None)
         return key
+
+    def _end_moved(self, key: str, k: int, dx: float, dy: float) -> None:
+        dx, dy = _along_bracket(self.graph, key, dx, dy)
+        self.change_object(key, {"end": (k, dx, dy)})
 
     def change_object(self, key: str, values: dict) -> bool:
         """Change a graph object (formatting.with_object); one undo step. With several data sets chosen

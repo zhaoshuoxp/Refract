@@ -24,7 +24,7 @@ def _headings(out):
 
 def test_regression_fits_are_not_called_clusters():
     heads = _headings(_run(_table([1, 4, 4, 9, 9, 11, 14, 13, 17, 20], list(range(10))), "mv_linear", y=0))
-    assert "Models" in heads and "Number of clusters" not in heads
+    assert "Model" in heads and "Number of clusters" not in heads
 
 
 def test_kmeans_models_keep_their_heading():

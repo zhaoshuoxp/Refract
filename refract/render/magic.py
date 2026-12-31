@@ -14,6 +14,7 @@ import copy
 from .formatting import SYMBOLS, hex_color
 from .model import Graph, TextStyle
 from .qt import DRAWN, Layout
+from .schemes import OUTLINED
 
 # what Magic can copy, with the format keys each part covers
 PARTS = {
@@ -53,11 +54,17 @@ def style_of(g: Graph, lay: Layout) -> dict:
         fmt[k].update({"range": rng})
         if ax.label_angle is not None:
             fmt[k]["angle"] = ax.label_angle
+    if g.family == "pie" and g.series and g.series[0].slice_fills:
+        fmt["slices"] = [hex_color(c) for c in g.series[0].slice_fills]
+    elif g.waffle is not None:
+        fmt["slices"] = [hex_color(c) for _t, _v, c in g.waffle["parts"]]
     for i, s in enumerate(g.series):
+        if s.part_of is not None or s.colored_as is not None:  # (as its data set)
+            continue
         f = {"fill": hex_color(s.fill), "color": hex_color(s.point_color or s.color), "size": s.symbol_size}
         if s.symbol in SYMBOLS:
             f["symbol"] = s.symbol
-        f["_bar"] = s.kind == "bar"
+        f["_bar"] = s.kind in OUTLINED
         fmt["sets"][str(i)] = f
     for k in ("background", "plot_fill", "axis_color"):
         v = getattr(g, k)
@@ -72,13 +79,21 @@ def match(target_fmt: dict | None, target: Graph, example: dict, parts) -> dict:
     colours in turn."""
     out = copy.deepcopy(target_fmt or {})
     parts = set(parts)
-    if "colors" in parts and example.get("sets"):
-        ex = [example["sets"][k] for k in sorted(example["sets"], key=int)]
+    if "colors" in parts and (target.family == "pie" or target.waffle is not None):  # its parts' colours
+        colors = example.get("slices") or [e["fill" if e.get("_bar", True) else "color"]
+                                           for _k, e in sorted((example.get("sets") or {}).items(), key=lambda x: int(x[0]))]
+        if colors:
+            out["slices"] = colors
+    elif "colors" in parts and example.get("sets"):
+        ex = [example["sets"][k] for k in sorted(example["sets"], key=int)] if not example.get("slices") else \
+            [{"fill": c, "color": c, "_bar": False} for c in example["slices"]]
         sets = out.setdefault("sets", {})
         for i, s in enumerate(target.series):
+            if s.part_of is not None or s.colored_as is not None:
+                continue
             e = ex[i % len(ex)]
             f = sets.setdefault(str(i), {})
-            if s.kind == "bar":
+            if s.kind in OUTLINED:
                 f["fill"] = e["fill"] if e.get("_bar", True) else e["color"]
                 if e.get("_bar"):
                     f["color"] = e["color"]

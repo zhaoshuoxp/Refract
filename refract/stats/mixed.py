@@ -166,6 +166,17 @@ def _wald(beta, cov, idx) -> float:
     return float(bb @ np.linalg.solve(cov[np.ix_(idx, idx)], bb) / len(idx))
 
 
+def f_entry(f: float, d1: float, d2: float, alpha: float) -> dict:
+    """The F test of a fixed effect. No P value without an epsilon (a pair of levels with one common subject:
+    Prism stores these values, verified, E-audit4), nor when the missing values leave the error no df."""
+    if not math.isfinite(d1) or not math.isfinite(d2):
+        return {"status": "VALID", "f": f, "dfNumerator": "+inf", "dfDenominator": "+inf",
+                "pValue": {"value": "undefined", "level": alpha, "isSignificant": False, "state": "P_VALUE_EQUAL"}}
+    if d2 <= 0:
+        return {"status": "TOO_FEW_POINTS"}
+    return {"status": "VALID", "f": f, "dfNumerator": d1, "dfDenominator": d2, "pValue": _p(stats.f.sf(f, d1, d2), alpha)}
+
+
 def _pairwise_cov(x: np.ndarray, minus: int) -> np.ndarray:
     """Covariance of the columns of x (rows with NaN) from all available
     pairs, centred at each column's mean of all its values."""
@@ -237,6 +248,12 @@ def two_way_mixed(cells, design: str, alpha: float = 0.05, assume_sphericity: bo
                 subj.append({"REPEATED_MEASURES_BY_ROWS": (c, s), "REPEATED_MEASURES_BY_COLS": (r, s)}.get(design, (s,)))
     y, ri, ci = np.array(ys), np.array(ri), np.array(ci)
     n_obs = len(y)
+    held = set(zip(ri.tolist(), ci.tolist(), strict=True))
+    empty = next(((r, c) for r in range(nr) for c in range(nc) if (r, c) not in held), None)
+    if empty is not None:  # the interaction, and with it every term beside it, has no estimate
+        raise ValueError(f"two-way ANOVA with matched values: {col_titles[empty[1]]} has no values in the row "
+                         f"{row_titles[empty[0]]}, so its effects cannot be told apart; leave out that row or data "
+                         "set, or choose the ordinary two-way ANOVA")
     # values missing from the subjects that have any: a subject without a value (a group with fewer
     # subjects than another) is absent, not missing
     per_subject = {"REPEATED_MEASURES_BY_ROWS": nr, "REPEATED_MEASURES_BY_COLS": nc}.get(design, nr * nc)
@@ -315,10 +332,9 @@ def two_way_mixed(cells, design: str, alpha: float = 0.05, assume_sphericity: bo
         d1, d2 = float(len(idx[k])), float(df[k])
         entry = {}
         if k in eps and not assume_sphericity and (design == "REPEATED_MEASURES_BY_BOTH_FACTORS" or within.get(k, 0) > 2):
-            entry["ggEpsilon"] = eps[k]
+            entry["ggEpsilon"] = eps[k] if math.isfinite(eps[k]) else "undefined"
             d1, d2 = d1 * eps[k], d2 * eps[k]
-        entry["fTest"] = {"status": "VALID", "f": f, "dfNumerator": d1, "dfDenominator": d2,
-                          "pValue": _p(stats.f.sf(f, d1, d2), alpha)}
+        entry["fTest"] = f_entry(f, d1, d2, alpha)
         fixed[term_names[k]] = entry
 
     random_effects = {nm: {"sd": math.sqrt(g * s2), "variance": float(g * s2)} for nm, g in zip(names, fit["g"], strict=True)}
@@ -343,9 +359,11 @@ def two_way_mixed(cells, design: str, alpha: float = 0.05, assume_sphericity: bo
     def diff_block(l1, l2, key):
         d = float((l1 - l2) @ beta)
         se = float(math.sqrt((l1 - l2) @ cov @ (l1 - l2)))
+        block = {"mean1": float(l1 @ beta), "mean2": float(l2 @ beta), "difference": d, "differenceSE": se}
+        if df[key] <= 0:
+            return block
         tc = stats.t.ppf(1 - alpha / 2, df[key])
-        return {"mean1": float(l1 @ beta), "mean2": float(l2 @ beta), "difference": d, "differenceSE": se,
-                "differenceCI": {"lower": d - tc * se, "upper": d + tc * se, "level": alpha}}
+        return {**block, "differenceCI": {"lower": d - tc * se, "upper": d + tc * se, "level": alpha}}
 
     if nc == 2:
         out["differenceBetweenColMeans"] = diff_block(lsm(None, 0), lsm(None, 1), "col")
@@ -364,7 +382,8 @@ def two_way_mixed(cells, design: str, alpha: float = 0.05, assume_sphericity: bo
     out["dataSummary"] = {"colCount": nc, "rowCount": nr, "matchedCount": n_sub, "missingCount": missing}
     n_removed = len(zs) - len(kept)
     warnings = ["MISSING_VALUES"] + ([] if not n_removed else ["RANDOM_EFFECT_REMOVED"] if n_removed == 1 else ["RANDOM_EFFECTS_REMOVED"])
-    out["_fit"] = {"beta": beta, "cov": cov, "df": df, "lsm": lsm, "nr": nr, "nc": nc, "n_obs": n_obs}
+    out["_fit"] = {"beta": beta, "cov": cov, "df": df, "lsm": lsm, "nr": nr, "nc": nc, "n_obs": n_obs,
+                   "goodness": (fit["nll"], n_obs, x.shape[1], len(kept) + 1)}
     return {"repeatedMeasuresRemlAnovaModel": out, "_warnings": warnings}
 
 
@@ -403,13 +422,7 @@ def one_way_mixed(columns, alpha: float = 0.05, assume_sphericity: bool = False,
         e = _gg_cov(cov_, _helmert(k)) if np.isfinite(cov_).all() else math.nan
         entry["ggEpsilon"] = e if math.isfinite(e) else "undefined"
         d1, d2 = d1 * e, d2 * e
-    if math.isfinite(d1) and math.isfinite(d2):
-        entry["fTest"] = {"status": "VALID", "f": f, "dfNumerator": d1, "dfDenominator": d2,
-                          "pValue": _p(stats.f.sf(f, d1, d2), alpha)}
-    else:  # no epsilon (a pair of levels with one common subject): Prism stores these (verified, E-audit4)
-        entry["fTest"] = {"status": "VALID", "f": f, "dfNumerator": "+inf", "dfDenominator": "+inf",
-                          "pValue": {"value": "undefined", "level": alpha, "isSignificant": False,
-                                     "state": "P_VALUE_EQUAL"}}
+    entry["fTest"] = f_entry(f, d1, d2, alpha)
     out = {"status": "VALID", "fixedEffects": {"colFactor": entry},
            "randomEffects": {"matchedFactor": {"sd": math.sqrt(fit["g"][0] * s2), "variance": float(fit["g"][0] * s2)},
                              "residual": {"sd": math.sqrt(s2), "variance": s2}}}
@@ -420,7 +433,8 @@ def one_way_mixed(columns, alpha: float = 0.05, assume_sphericity: bool = False,
     else:
         out["matchingTest"] = {"status": "INVALID"}
     lmat = np.array([np.concatenate([[1.0], _code(j, k)]) for j in range(k)])
-    out["_fit"] = {"beta": beta, "cov": cov, "df": float(df_den), "lsm": lmat @ beta, "lscov": lmat @ cov @ lmat.T, "k": k}
+    out["_fit"] = {"beta": beta, "cov": cov, "df": float(df_den), "lsm": lmat @ beta, "lscov": lmat @ cov @ lmat.T, "k": k,
+                   "goodness": (fit["nll"], n_obs, k, int(bool(kept)) + 1)}
     # the one-way fit removes a zero subject variance without a warning (verified, Prism 11.1, E-audit4:
     # no Prism-saved one-way mixed model carries RANDOM_EFFECT_REMOVED, unlike the two-way fits)
     return {"repeatedMeasuresRemlAnovaModel": out, "_warnings": []}

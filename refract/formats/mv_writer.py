@@ -12,6 +12,7 @@ written out) and size (one size, or sizes over a numeric variable).
 
 from __future__ import annotations
 
+from ..render.color import from_srgb
 from . import bundle as B
 from .bundle_builder import new_uid
 from .zipio import ZipArchive
@@ -20,7 +21,7 @@ PLACE = (198.0, 324.0)  # where Prism puts a new graph's plot on the page (its o
 
 
 def _hex(rgba) -> str:
-    r, g, b, a = (list(rgba) + [255])[:4]
+    r, g, b, a = from_srgb(tuple((list(rgba) + [255])[:4]))
     return f"#{r:02x}{g:02x}{b:02x}{a:02x}"
 
 

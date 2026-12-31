@@ -20,7 +20,9 @@ import math
 
 import numpy as np
 
+from . import multiple_comparisons as MC
 from ._scipy import stats
+from .diagnostics import reml_fit, residual_sheets
 from .mixed import Reml, _effect, _p, _wald
 from .numeric import no_spread, reference, stored
 
@@ -138,9 +140,51 @@ def nested_t(params: dict, groups) -> dict:
     return {"status": {"error": "VALID", "warning": []}, "tTestModel": model}
 
 
-def nested_one_way(params: dict, groups) -> dict:
+def _post_tests(params: dict, groups, f: dict, df: int, titles: list[str] | None) -> dict | None:
+    """The groups compared with each other: least-squares means of the mixed model, their covariance and
+    the df of the subcolumns (Prism 11.1, E-anova-posttests)."""
+    pt = params.get("postTests") or {}
+    pw = pt.get("pairwiseTests") or {}
+    s = MC.settings(pw)
+    if pt.get("type") != "PAIRWISE_TESTS" or s["design"] == "NO_TESTS":
+        return None
+    k = len(groups)
+    titles = titles or [chr(65 + i) for i in range(k)]
+    pd_ = pw.get("pairwiseDesign") or {}
+    chosen = [(int(p[0]["col"]["idx"]), int(p[1]["col"]["idx"])) for p in pd_.get("selectedPairIDList") or []
+              if isinstance(p, list) and len(p) == 2]
+    prs = MC.pairs(k, s["design"], ((pd_.get("controlID") or {}).get("col") or {}).get("idx", 0), chosen)
+    lmat = np.hstack([np.ones((k, 1)), _effect(np.arange(k), k)])
+    beta = f["beta"].copy()
+    base, beta[0] = float(beta[0]), 0.0  # differences without the common baseline in their rounding
+    est, cov = lmat @ beta, lmat @ f["cov"] @ lmat.T
+    n = [sum(1 for sub in g for v in sub if v is not None and math.isfinite(v)) for g in groups]
+    tests, name, _ = MC.lsmean_tests(est, cov, df, prs, n, s, q_level_quirk=False)
+
+    def ident(i):
+        return {"col": {"title": titles[i], "idx": i}}
+
+    return MC.nested_block(tests, name, None, s, [ident(i) for i in range(k)], [f"col{i}" for i in range(k)],
+                           [{"mean": base + float(est[i]), "n": n[i]} for i in range(k)])
+
+
+def _residual_sheets(params: dict, groups, y, x, f: dict) -> dict:
+    """The tables of the residuals' graphs: each value against its prediction by the mixed model, the
+    subcolumn's own effect included (Prism's sheets of this analysis were not available)."""
+    at = [(g, s, r) for g, subs in enumerate(groups) for s, vals in enumerate(subs)
+          for r, v in enumerate(vals) if v is not None and math.isfinite(v)]
+    rest, ratio = y - x @ f["beta"], float(f["g"][0])
+    pred = np.empty(len(y))
+    for sub in {q[:2] for q in at}:
+        ix = [i for i, q in enumerate(at) if q[:2] == sub]
+        shrink = 1.0 if math.isinf(ratio) else ratio * len(ix) / (1 + ratio * len(ix))
+        pred[ix] = y[ix] - rest[ix] + shrink * rest[ix].mean()
+    return residual_sheets(params, pred, y - pred, [f"{chr(65 + g % 26)}{s + 1}:{r + 1}" for g, s, r in at])
+
+
+def nested_one_way(params: dict, groups, titles: list[str] | None = None) -> dict:
     alpha = 0.05
-    _, _, f, n_sub, k, re_, nesting, summary = _common(groups, alpha)
+    y, x, f, n_sub, k, re_, nesting, summary = _common(groups, alpha)
     df = n_sub - k
     if f.get("kind") == "perfect":  # every value of each group equal (as the nested t test, E-audit6)
         model = {"status": "VALID", "fitStatus": "PERFECT_FIT", "fixedEffects": {"colFactor": {"fTest": {"status": "UNDEFINED"}}},
@@ -151,5 +195,12 @@ def nested_one_way(params: dict, groups) -> dict:
              "fixedEffects": {"colFactor": {"fTest": {"status": "VALID", "f": fstat, "dfNumerator": float(k - 1),
                                                       "dfDenominator": float(df),
                                                       "pValue": _p(stats.f.sf(fstat, k - 1, df), alpha)}}},
-             "randomEffects": re_, "nestingTest": nesting, "dataSummary": summary}
-    return {"status": {"error": "VALID", "warning": []}, "anovaModel": model}
+             "randomEffects": re_, "nestingTest": nesting}
+    if (params.get("report") or {}).get("goodnessOfFit"):
+        model["goodnessOfFit"] = reml_fit(f["nll"], len(y), x.shape[1], 2)
+    mc = _post_tests(params, groups, f, df, titles)
+    if mc is not None:
+        model["multipleComparisons"] = mc
+    model["dataSummary"] = summary
+    sheets = _residual_sheets(params, groups, y, x, f)
+    return {"status": {"error": "VALID", "warning": []}, "anovaModel": model, **({"_tables": sheets} if sheets else {})}

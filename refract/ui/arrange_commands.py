@@ -6,7 +6,6 @@ from __future__ import annotations
 import copy
 
 from PySide6.QtWidgets import (
-    QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -22,7 +21,7 @@ PERCENTS = (50, 67, 75, 90, 110, 125, 150, 200)
 EDGE = 36.0  # pt: half an inch from the page's edges
 
 
-class SizeDialog(QDialog):
+class SizeDialog(look.Dialog):
     """The size of a graph's plotting area in inches, their proportions kept or not."""
 
     def __init__(self, width: float, height: float, parent=None):

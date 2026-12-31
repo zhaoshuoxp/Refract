@@ -173,7 +173,7 @@ def test_every_blob_stays_well_formed(tmp_path):
 
 def test_separated_and_stacked_bars_look_as_prisms(tmp_path):
     _d, own, prism = written(tmp_path, "grouped", "grp_bars_points_sep", {})
-    assert own.gaps == [3] == prism.gaps and own.series[0].fill[3] == 128  # half black, as Prism's
+    assert own.places == prism.places == pytest.approx([0, 1, 2, 11 / 3, 14 / 3, 17 / 3]) and own.series[0].fill[3] == 128  # half black, as Prism's
     for style in ("grp_stacked", "grp_bars_sep", "grp_bars_points_sep"):
         _d, own, prism = written(tmp_path, "grouped", style, {})
         assert {s.border_width for s in own.series if s.kind == "bar"} == {1.44}, style

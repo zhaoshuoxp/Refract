@@ -306,11 +306,25 @@ def read_stale(arc: ZipArchive) -> set[str]:
     return out
 
 
-def write_stale(arc: ZipArchive, uids: set[str]) -> bool:
+def read_stale_axes(arc: ZipArchive) -> dict[str, list]:
+    """For those graphs, the axis ranges Prism drew them with (refract.render.qt.cached_ranges), by uid."""
+    out = {}
+    for uid, axes in (_entry(arc, STALE).get("axes") or {}).items():
+        try:
+            found = [None if a is None else tuple((float(lo), float(hi), float(tick)) for lo, hi, tick in a) for a in axes]
+        except (TypeError, ValueError):
+            continue
+        if len(found) == 3 and all(a is None or len(a) == 2 for a in found):
+            out[uid] = found
+    return out
+
+
+def write_stale(arc: ZipArchive, uids: set[str], axes: dict[str, list]) -> bool:
     from .native_graphs import VERSION, _write_entry
 
     body = {u: hashlib.sha256(arc.read(n)).hexdigest() for u in sorted(uids) if (n := _stale_data(arc, u))}
-    data = json.dumps({"version": VERSION, "sheets": body}, indent=1) + "\n"
+    kept = {u: axes[u] for u in body if any(axes.get(u) or ())}
+    data = json.dumps({"version": VERSION, "sheets": body, **({"axes": kept} if kept else {})}, indent=1) + "\n"
     return _write_entry(arc, STALE, data.encode("utf-8") if body else None)
 
 

@@ -84,6 +84,7 @@ class NoteBox(QFrame):
         row = QHBoxLayout(self.head)
         row.setContentsMargins(6, 1, 2, 1)
         self.first = QLabel()
+        self.first.setTextFormat(Qt.PlainText)
         row.addWidget(self.first, 1)
         self.fold = QToolButton()
         self.fold.setText("\u25b8" if note.collapsed else "\u25be")

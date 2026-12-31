@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from ._scipy import stats
-from .numeric import no_spread, no_spread_derived, reference, stored
+from .numeric import Summary, no_spread, no_spread_derived, reference, stored
 
 
 def _p(value: float, alpha: float) -> dict:
@@ -291,6 +291,8 @@ def friedman(groups, alpha: float = 0.05) -> dict:
     Refract reports at any number of rows. Prism reports it below its enumeration limit, (k!)^n <= 1e9,
     and leaves P "undefined" above it, a P that is known exactly (H28)."""
     x = complete_rows(groups)
+    if not len(x):
+        raise ValueError("the Friedman test needs rows with a value in every data set; the table has none")
     n, k = x.shape
     if all(no_spread(row) for row in x):
         und = _p(math.nan, alpha)
@@ -377,6 +379,58 @@ def repeated_measures(groups, alpha: float = 0.05, assume_sphericity: bool = Fal
                        "total": {"ss": ss_t, "df": float(n * k - 1)}},
         "matchingTest": matching,
         "dataSummary": {"levelCount": k, "matchedCount": n, "missingCount": int(max(len(g) for g in groups) - n)}}}
+
+
+# -------------------------------------------------------------- test for trend
+def linear_trend(model: dict, groups, fit: dict | None = None, alpha: float = 0.05) -> dict | None:
+    """Test for a linear trend of the means with the order of the columns, 1 unit apart (postTests.type
+    LINEAR_TREND_TEST; Prism 11.1, E-anova-posttests). Ordinary and repeated-measures ANOVA only: the
+    least-squares slope of the values on the column number, tested against the ANOVA's own residual (never
+    corrected for sphericity), and what the columns' sum of squares holds beyond it. fit: the mixed model of
+    repeated measures with missing values: the slope over the least-squares means, their covariance, and
+    Wald F tests. None when the ANOVA has no residual to test against."""
+    if fit is not None:
+        m, cov, df = np.asarray(fit["lsm"], float), np.asarray(fit["lscov"], float), float(fit["df"])
+        if df <= 0:
+            return None
+        k = len(m)
+        m = m - m[0]
+        c = np.arange(k) - (k - 1) / 2
+        slope, se = float(c @ m / (c @ c)), math.sqrt(float(c @ cov @ c)) / float(c @ c)
+        # the contrasts of the means that a straight line leaves at 0
+        basis = np.linalg.svd(np.vstack([np.ones(k), c]))[2][2:]
+        rest = basis @ m
+        parts = {"linear": {"fTest": f_test((slope / se) ** 2, 1.0, 1.0, df, alpha)},
+                 "nonlinear": {"fTest": f_test(float(rest @ np.linalg.solve(basis @ cov @ basis.T, rest)) / (k - 2), 1.0,
+                                               float(k - 2), df, alpha)}}
+    else:
+        table = model.get("anovaTable") or {}
+        resid, between = table.get("residual") or {}, table.get("colFactor") or {}
+        if not resid.get("ms", 0) > 0:
+            return None
+        ms, df, ss_b, ss_t = resid["ms"], float(resid["df"]), between["ss"], table["total"]["ss"]
+        if all(isinstance(g, Summary) for g in groups):
+            mo = _summary_moments(groups)
+            n, m = np.array([g.n for g in mo], float), np.array([g.offset for g in mo], float)
+        else:
+            g = list(complete_rows(groups).T) if "matchedFactor" in table else clean_groups(groups)
+            ref = reference(*g)
+            n, m = np.array([len(x) for x in g], float), np.array([(x - ref).mean() for x in g])
+        k = len(m)
+        c = np.arange(k) - (n * np.arange(k)).sum() / n.sum()
+        sxx = float((n * c * c).sum())
+        slope, se = float((n * c * m).sum() / sxx), math.sqrt(ms / sxx)
+        ss_l = slope ** 2 * sxx
+        ss_n = max(ss_b - ss_l, 0.0)
+
+        def part(ss, d):
+            return {"ss": ss, "df": float(d), "ms": ss / d, "r2Alerting": ss / ss_b if ss_b > 0 else 0.0,
+                    "r2effectSize": ss / ss_t, "fTest": f_test(ss / d, ms, float(d), df, alpha)}
+        parts = {"linear": part(ss_l, 1), "nonlinear": part(ss_n, k - 2)}
+    tc = float(stats.t.ppf(1 - alpha / 2, df))
+    return {"slope": slope, "slopeSE": se, "slopeCI": {"lower": slope - tc * se, "upper": slope + tc * se,
+                                                      "level": 100 * (1 - alpha)},
+            "pValue": _p(2 * stats.t.sf(abs(slope / se), df), alpha), **parts}
 
 
 # ------------------------------------------------------------- summary data (entered mean, SD and N)

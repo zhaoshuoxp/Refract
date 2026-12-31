@@ -80,6 +80,7 @@ def _row(menu: QMenu, title: str, colors: list[str], choose) -> None:
     h.setSpacing(3)
     lab = QLabel(title)
     lab.setMinimumWidth(150)
+    lab.setTextFormat(Qt.PlainText)
     h.addWidget(lab)
     for c in colors[:12]:
         b = QToolButton()
@@ -173,6 +174,7 @@ def pick(parent: QWidget, current: str | None, global_pos) -> str | None:
     m = QMenu(parent)
     build(m, current, out.append)
     m.exec(global_pos)
+    m.deleteLater()
     return out[-1] if out else None
 
 

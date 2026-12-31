@@ -8,8 +8,11 @@ computes it (E-stats8, Prism's own results on even and uneven X):
     their midpoints (twice), then smoothed when smoothing is enabled;
   * INTEGRAL: the trapezoidal running area from integralY0, then smoothed.
 
-Smoothing polynomials of order 0 and 2 are reproduced; Prism's order 4 and
-6 are not yet (they differ from the Savitzky-Golay ones)."""
+Smoothing polynomials of order 0 to 3 are the Savitzky-Golay ones. From order
+4 on Prism's weights are others: those that come out of its normal equations
+when the elimination leaves the upper triangle unreduced (`_weights`; found
+from Prism's own values for orders 4, 5, 6 and 8, to rounding). They still
+keep a constant as it is, but not a polynomial of their order."""
 
 from __future__ import annotations
 
@@ -19,15 +22,42 @@ import numpy as np
 
 from ._scipy import integrate, signal
 
-ORDERS = {0, 1, 2, 3}  # Savitzky-Golay orders that give Prism's values (odd ones equal the even below)
+
+def _weights(k: int, order: int) -> np.ndarray:
+    """Prism's smoothing weights of an order above 3 for the points -k..k: the normal equations of the
+    polynomial solved by Crout's method with scaled row pivoting, except that the elements above the
+    diagonal keep the values of the matrix instead of being reduced by the rows above them."""
+    at = np.arange(-k, k + 1, dtype=float)
+    a = np.array([[(at ** (i + j)).sum() for j in range(order + 1)] for i in range(order + 1)])
+    n, scale, b = order + 1, 1 / np.abs(a).max(axis=1), np.eye(order + 1)[0]
+    rows = np.arange(n)
+    for j in range(n):
+        for i in range(j, n):
+            a[i, j] -= a[i, :j] @ a[:j, j]
+        p = j + int(np.argmax(scale[j:] * np.abs(a[j:, j])))
+        if p != j:
+            a[[j, p]], rows[[j, p]] = a[[p, j]], rows[[p, j]]
+            scale[p] = scale[j]
+        a[j + 1:, j] /= a[j, j]
+    c = b[rows]
+    for i in range(n):
+        c[i] -= a[i, :i] @ c[:i]
+    for i in range(n - 1, -1, -1):
+        c[i] = (c[i] - a[i, i + 1:] @ c[i + 1:]) / a[i, i]
+    return np.vander(at, n, increasing=True) @ c
 
 
 def _smooth(y: np.ndarray, k: int, order: int) -> np.ndarray:
-    if order not in ORDERS:
-        raise NotImplementedError(f"smoothing with a polynomial of order {order}")
+    if order < 0:
+        raise ValueError("the order of the smoothing polynomial cannot be negative")
     if len(y) == 0:
         return y.copy()
     w = 2 * k + 1  # also wider than the data: the end values pad it (as Prism)
+    if order > 3:  # (odd orders equal the even one below)
+        order -= order % 2
+        if order > 2 * k:
+            raise ValueError(f"a smoothing polynomial of order {order} needs at least {order // 2} neighbours on each side")
+        return np.convolve(np.pad(y, k, mode="edge"), _weights(k, order), mode="valid")
     return signal.savgol_filter(y, w, min(order, w - 1), mode="nearest")
 
 
@@ -55,7 +85,7 @@ def smooth_curve(params: dict, x: list, columns: list, titles: list[str]) -> dic
                if a is not None and b is not None and math.isfinite(a) and math.isfinite(b)]
         xs = np.array([p[0] for p in pts])
         ys = np.array([p[1] for p in pts])
-        if smooth and len(xs) > 2 and not np.allclose(np.diff(xs), np.diff(xs)[0]) and "NON_EQUAL_SPACING" not in warn:
+        if smooth and len(xs) > 2 and not np.allclose(np.diff(xs), np.diff(xs)[0], atol=1e-8 * np.ptp(xs)) and "NON_EQUAL_SPACING" not in warn:
             warn.append("NON_EQUAL_SPACING")  # (the spacing as entered: Prism warns for X = 1, 2, 2, 3)
         xs, ys = _merge_equal_x(xs, ys)
         if kind == "CURVE":

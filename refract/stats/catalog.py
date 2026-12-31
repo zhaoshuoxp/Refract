@@ -13,11 +13,12 @@ import copy
 import json
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import equations as EQ
 from . import options as OPT
+from . import terms as TM
 from . import transforms as TR
 from .options import Field
 
@@ -68,6 +69,9 @@ TWO_WAY_DESIGNS = [
 COMPARE = [("NONE", "No multiple comparisons"), ("ALL_VS_ALL", "Compare every mean with every other"),
            ("CONTROL_VS_ALL", "Compare each mean with a control"),
            ("SELECTED_VS_SELECTED", "Compare selected pairs of columns")]
+TREND = ("LINEAR_TREND_TEST", "Test for a linear trend across the columns, in their order")
+THREE_WAY_COMPARE = [("NO_TESTS", "No multiple comparisons"), ("COMPARE_CELLS", "Cell means (a row of a data set each)"),
+                     ("COMPARE_ROWS", "Row means (three or more rows)")]
 TWO_WAY_COMPARE = [
     ("NO_TESTS", "No multiple comparisons"),
     ("COMPARE_COLUMNS", "Column means (main column effect)"),
@@ -81,40 +85,57 @@ TWO_WAY_COMPARE = [
 TEST_NAMES = {
     "TUKEY": "Tukey", "NEWMAN_KEULS": "Newman-Keuls", "BONFERRONI_SIDAK": "Šídák", "HOLM_SIDAK": "Holm-Šídák",
     "DUNNET": "Dunnett", "GAMES_HOWELL": "Games-Howell", "DUNNET_T3": "Dunnett T3", "TAMHANE_T2": "Tamhane T2",
-    "DUNN": "Dunn", "FISHER_LSD": "Fisher's LSD (no correction)", "FDR": "False discovery rate (two-stage step-up)",
+    "DUNN": "Dunn", "FISHER_LSD": "Fisher's LSD (no correction)", "FDR": "False discovery rate", "BONFERRONI_DUNN": "Bonferroni-Dunn",
 }
+
+
+ANY_PAIRS = ("BONFERRONI_SIDAK", "BONFERRONI_DUNN", "HOLM_SIDAK", "FISHER_LSD", "FDR")  # whatever the pairs are
 
 
 def post_tests(analysis_class: str, design: str, compare: str, against: str = "ALL_VS_ALL") -> list[str]:
     """The multiple-comparison methods the engine offers for that design."""
     if analysis_class == "ONE_WAY_ANOVA":
-        if compare == "NONE":
+        if compare in ("NONE", "LINEAR_TREND_TEST"):
             return []
         if design == "BROWN_FORSYTHE_ANOVA":
             return ["GAMES_HOWELL", "DUNNET_T3", "TAMHANE_T2"]
         if design in ("KRUSKAL_WALLIS_TEST", "FRIEDMAN_TEST"):
             return ["DUNN"]
         if compare == "CONTROL_VS_ALL":
-            return ["DUNNET", "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
+            return ["DUNNET", *ANY_PAIRS]
         if compare == "SELECTED_VS_SELECTED":
-            return ["BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
-        return ["TUKEY", "NEWMAN_KEULS", "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
-    if analysis_class == "TWO_WAY_ANOVA":
-        first = ["DUNNET"] if against == "CONTROL_VS_ALL" else ["TUKEY", "NEWMAN_KEULS"]
-        return [] if compare == "NO_TESTS" else [*first, "BONFERRONI_SIDAK", "HOLM_SIDAK", "FISHER_LSD", "FDR"]
+            return list(ANY_PAIRS)
+        return ["TUKEY", "NEWMAN_KEULS", *ANY_PAIRS]
+    if analysis_class in ("TWO_WAY_ANOVA", "THREE_WAY_ANOVA"):
+        first = {"CONTROL_VS_ALL": ["DUNNET"], "SELECTED_VS_SELECTED": []}.get(against, ["TUKEY", "NEWMAN_KEULS"])
+        return [] if compare == "NO_TESTS" else [*first, *ANY_PAIRS]
+    if analysis_class in ("ONE_WAY_NESTED_ANOVA", "MULTI_FACTOR_ANOVA"):
+        first = {"CONTROL_VS_ALL": ["DUNNET"], "ALL_VS_ALL": ["TUKEY", "NEWMAN_KEULS"]}.get(compare, [])
+        return [] if compare in ("NONE", "NO_TESTS") else [*first, *ANY_PAIRS]
     return []
 
 
+CUSTOM_BINS = ("CUSTOM_BINS", "BIN_WIDTH")  # Prism's name; the one Refract wrote before 0.9.1 (Prism drops it)
 ALPHA = Field("alpha", "Significance level (alpha)", "float", default=0.05)
 Y_FUNCS = [("", "None"), ("Y*K", "Y = Y * K"), ("Y+K", "Y = Y + K"), ("Y-K", "Y = Y - K"), ("Y/K", "Y = Y / K"),
            ("Y^2", "Y = Y squared"), ("Y^K", "Y = Y ^ K"), ("LOG10(Y)", "Y = log10(Y)"), ("LN(Y)", "Y = ln(Y)"),
            ("LOG2(Y)", "Y = log2(Y)"), ("10^Y", "Y = 10 ^ Y"), ("EXP(Y)", "Y = e ^ Y"), ("2^Y", "Y = 2 ^ Y"),
            ("1/Y", "Y = 1 / Y"), ("SQRT(Y)", "Y = square root of Y"), ("LOGIT(Y)", "Y = logit(Y)"),
            ("PROBIT(Y)", "Y = probit(Y)"), ("ABS(Y)", "Y = |Y|"), ("K-Y", "Y = K - Y"), ("K/Y", "Y = K / Y"),
-           ("Y*X", "Y = Y * X"), ("Y/X", "Y = Y / X"), ("Y-X", "Y = Y - X"), ("Y+X", "Y = Y + X")]
+           ("Y*X", "Y = Y * X"), ("Y/X", "Y = Y / X"), ("Y-X", "Y = Y - X"), ("Y+X", "Y = Y + X"),
+           ("X/Y", "Y = X / Y"), ("X-Y", "Y = X - Y"), ("-LOG10(Y)", "Y = -log10(Y)"), ("SIN(Y)", "Y = sin(Y)"),
+           ("COS(Y)", "Y = cos(Y)"), ("TAN(Y)", "Y = tan(Y)"), ("ARCSIN(Y)", "Y = arcsin(Y)"),
+           ("ROUND(Y)", "Y = Y rounded to K decimals"), ("RANK(Y)", "Y = rank of Y in its data set"),
+           ("ZSCORE(Y)", "Y = z score of Y in its data set")]
 X_FUNCS = [("", "None"), ("X*K", "X = X * K"), ("X^2", "X = X squared"), ("LOG10(X)", "X = log10(X)"),
            ("LN(X)", "X = ln(X)"), ("LOG2(X)", "X = log2(X)"), ("1/X", "X = 1 / X"), ("SQRT(X)", "X = square root of X"),
-           ("K-X", "X = K - X")]
+           ("K-X", "X = K - X"), ("X+K", "X = X + K"), ("X-K", "X = X - K"), ("X/K", "X = X / K"), ("K/X", "X = K / X"),
+           ("X^K", "X = X ^ K"), ("10^X", "X = 10 ^ X"), ("EXP(X)", "X = e ^ X"), ("2^X", "X = 2 ^ X"),
+           ("-LOG10(X)", "X = -log10(X)"), ("LOGIT(X)", "X = logit(X)"), ("PROBIT(X)", "X = probit(X)"),
+           ("ABS(X)", "X = |X|"), ("SIN(X)", "X = sin(X)"), ("COS(X)", "X = cos(X)"), ("TAN(X)", "X = tan(X)"),
+           ("ARCSIN(X)", "X = arcsin(X)"), ("ROUND(X)", "X = X rounded to K decimals"), ("RANK(X)", "X = rank of X"),
+           ("ZSCORE(X)", "X = z score of X"), ("X*Y", "X = X * Y"), ("X/Y", "X = X / Y"), ("Y/X", "X = Y / X"),
+           ("X-Y", "X = X - Y"), ("Y-X", "X = Y - X"), ("X+Y", "X = X + Y")]
 CORR_FIELDS = [Field("design", "Coefficient", "choice", [("PARAMETRIC", "Pearson"), ("NONPARAMETRIC", "Spearman")],
                      "PARAMETRIC"),
                Field("one_tailed", "One-tailed P values", "bool", default=False),
@@ -123,7 +144,7 @@ CORR_FIELDS = [Field("design", "Coefficient", "choice", [("PARAMETRIC", "Pearson
 P_METHODS = [("BENJAMINI_KRIEGER_YEKUTIELI", "False discovery rate: two-stage step-up (Benjamini, Krieger, Yekutieli)"),
              ("BENJAMINI_HOCHBERG", "False discovery rate: Benjamini and Hochberg"),
              ("BENJAMINI_YEKUTIELI", "False discovery rate: Benjamini and Yekutieli"),
-             ("HOLM_SIDAK", "Holm-Šídák"), ("BONFERRONI_SIDAK", "Šídák")]
+             *OPT.CORRECTIONS]
 
 CATALOG: list[tuple[str, list[Choice]]] = [
     ("Column analyses", [
@@ -134,7 +155,7 @@ CATALOG: list[tuple[str, list[Choice]]] = [
         Choice("one_way", "One-way ANOVA or nonparametric comparison of three or more columns", "ONE_WAY_ANOVA",
                {"column", "xy", "grouped"}, 3, None,
                [Field("design", "Design", "choice", ONE_WAY_DESIGNS, "ORDINARY_ANOVA"),
-                Field("compare", "Multiple comparisons", "choice", COMPARE, "ALL_VS_ALL"),
+                Field("compare", "Multiple comparisons", "choice", [*COMPARE, TREND], "ALL_VS_ALL"),
                 Field("test", "Method", "tests", default="TUKEY"),
                 Field("control", "Control column", "control", default=0),
                 Field("pairs", "Pairs to compare", "pairs", default=None), ALPHA], short="One-way ANOVA"),
@@ -190,12 +211,20 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                       "CI_PROPORTION_METHOD_WILSON_BROWN")], short="Observed vs expected"),
         Choice("p_values", "Analyze a stack of P values (one column)", "MULTIPLE_COMPARISONS", {"column"}, 1, 1,
                [Field("method", "Correction", "choice", P_METHODS, "BENJAMINI_KRIEGER_YEKUTIELI"),
-                Field("q", "False discovery rate Q (%)", "float", default=1.0), ALPHA], short="P values"),
+                Field("q", "False discovery rate Q (%)", "float", default=1.0,
+                      when=("method", tuple(k for k, _ in OPT.FDR_TESTS))),
+                replace(ALPHA, when=("method", tuple(k for k, _ in OPT.CORRECTIONS)))], short="P values"),
     ]),
     ("Grouped analyses", [
         Choice("three_way", "Three-way ANOVA (data sets A, B, C, D: two column factors; the rows: the third)",
                "THREE_WAY_ANOVA", {"grouped"}, 4, 4,
-               [Field("means", "Report the means", "bool", default=False)], short="Three-way ANOVA"),
+               [Field("design", "Design", "choice", OPT.THREE_WAY_DESIGNS, "ORDINARY_ANOVA"),
+                Field("means", "Report the means", "bool", default=False),
+                Field("compare", "Multiple comparisons", "choice", THREE_WAY_COMPARE, "NO_TESTS"),
+                Field("against", "Which pairs", "choice", OPT.AGAINST, "ALL_VS_ALL", tab=OPT.COMPARE_TAB,
+                      when=("compare", ("COMPARE_CELLS", "COMPARE_ROWS"))),
+                Field("test", "Method", "tests", default="TUKEY"),
+                Field("alpha", ALPHA.label, "float", default=0.05, tab=OPT.COMPARE_TAB)], short="Three-way ANOVA"),
         Choice("two_way", "Two-way ANOVA (or mixed model)", "TWO_WAY_ANOVA", {"grouped"}, 1, None,
                [Field("design", "Design", "choice", TWO_WAY_DESIGNS, "ORDINARY_ANOVA"),
                 Field("interaction", "Include the interaction term", "bool", default=True),
@@ -221,11 +250,11 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                                                               ("ALL_VS_ALL", "Every pair of Y data sets")],
                              "CONTROL_VS_ALL"), *CORR_FIELDS], short="Correlation"),
         Choice("nonlinear", "Nonlinear regression (curve fit)", "NONLINEAR_REGRESSION", {"xy"},
-               fields=[Field("equation", "Model", "choice", EQ.LABELS, "log_4p"),
+               fields=[Field("equation", "Model", "equation", EQ.LABELS, "log_4p"),
                        Field("level", "Confidence level (%)", "float", default=95.0)], short="Nonlinear fit"),
         Choice("interpolate", "Interpolate a standard curve (rows with a Y and no X are the unknowns)",
                "INTERPOLATION", {"xy"},
-               fields=[Field("equation", "Model", "choice", EQ.STANDARD_CURVES, "line")], short="Interpolated"),
+               fields=[Field("equation", "Model", "equation", EQ.STANDARD_CURVES, "line")], short="Interpolated"),
         Choice("spline", "Fit spline / LOWESS (a curve through or among the points)", "FIT_SPLINE_LOWESS", {"xy"},
                fields=[Field("type", "Curve", "choice", [("LOWESS", "LOWESS"), ("CUBIC_SPLINE", "Cubic spline"),
                                                          ("AKIMA_SPLINE", "Akima spline"),
@@ -248,10 +277,12 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                                                            ("FIRST_DERIVATIVE", "First derivative"),
                                                            ("SECOND_DERIVATIVE", "Second derivative"),
                                                            ("INTEGRAL", "Integral")], "CURVE"),
-                       Field("smooth", "Smooth (derivatives and integral)", "bool", default=True),
+                       Field("smooth", "Smooth (derivatives and integral)", "bool", default=True,
+                             when=("what", ("FIRST_DERIVATIVE", "SECOND_DERIVATIVE", "INTEGRAL"))),
                        Field("neighbors", "Neighbours on each side", "float", default=4.0),
                        Field("order", "Smoothing polynomial", "choice", [("0", "Zero order (moving average)"),
-                                                                         ("2", "Second order")], "2"),
+                                                                         ("2", "Second order"), ("4", "Fourth order"),
+                                                                         ("6", "Sixth order")], "2"),
                        Field("y0", "Integral: Y at the first X", "float", default=0.0)], short="Smoothed"),
         Choice("auc", "Area under curve", "AREA_UNDER_CURVE", {"xy"},
                fields=[Field("baseline", "Baseline (Y =)", "float", default=0.0),
@@ -262,6 +293,11 @@ CATALOG: list[tuple[str, list[Choice]]] = [
     ("Nested analyses", [
         Choice("nested_t", "Nested t test", "NESTED_T_TEST", {"nested"}, 2, 2, [ALPHA], short="Nested t test"),
         Choice("nested_one_way", "Nested one-way ANOVA", "ONE_WAY_NESTED_ANOVA", {"nested"}, 3, None,
+               [Field("compare", "Multiple comparisons", "choice", COMPARE, "NONE"),
+                Field("test", "Method", "tests", default="TUKEY"),
+                Field("control", "Control column", "control", default=0),
+                Field("pairs", "Pairs to compare", "pairs", default=None),
+                Field("alpha", ALPHA.label, "float", default=0.05, tab=OPT.COMPARE_TAB)],
                short="Nested one-way ANOVA"),
     ]),
     ("Multiple variables analyses", [
@@ -269,14 +305,24 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                fields=[Field("defs", "New variables (comma separated; A, B, C... are the variables; e.g. log(B))",
                              "text", default=""),
                        Field("first", "First row (0: all rows)", "float", default=0.0),
-                       Field("last", "Last row (0: all rows)", "float", default=0.0)], short="Selected"),
-        Choice("extract", "Extract and rearrange (a grouped or column table of one variable)", "EXTRACT_REARRANGE",
+                       Field("last", "Last row (0: all rows)", "float", default=0.0),
+                       Field("where", "Only the rows where (e.g. A > 5; B <= C)", "text", default="",
+                             note="Between semicolons: every condition must hold. =, <>, <, <=, > and >= compare numbers. "
+                                  "A row with a blank in a condition is left out.")], short="Selected"),
+        Choice("extract", "Extract and rearrange (a table of another kind)", "EXTRACT_REARRANGE",
                {"multivariable"}, fields=[
-                   Field("fmt", "New table", "choice", [("GROUPED", "Grouped table (row and column factors)"),
-                                                        ("COLUMN", "Column table (a column per group)")], "GROUPED"),
-                   Field("y", "Values (response variable)", "variable", default=0),
-                   Field("rows", "Row factor (grouped) or groups (column table)", "variable", default=1),
-                   Field("cols", "Column factor (grouped table)", "variable", default=2),
+                   Field("fmt", "New table", "choice", [
+                       ("GROUPED", "Grouped table (row and column factors)"), ("COLUMN", "Column table (a column per group)"),
+                       ("XY", "XY table (a data set per group)"),
+                       ("CONTINGENCY", "Contingency table (how many rows of each kind)")], "GROUPED"),
+                   Field("y", "Values (response variable; Y of an XY table)", "variable", default=0,
+                         when=("fmt", ("GROUPED", "COLUMN", "XY"))),
+                   Field("x", "X (XY table)", "variable", default=1, when=("fmt", ("XY",))),
+                   Field("rows", "Row factor (grouped, contingency) or groups (column table)", "variable", default=1,
+                         when=("fmt", ("GROUPED", "COLUMN", "CONTINGENCY"))),
+                   Field("by_group", "A data set for each group (XY table)", "bool", default=False, when=("fmt", ("XY",))),
+                   Field("cols", "Column factor (grouped, contingency) or groups (XY table)", "variable", default=2,
+                         when=("fmt", ("GROUPED", "CONTINGENCY", "XY"))),
                    Field("prefix", "Titles name the variable (Factor = \"level\")", "bool", default=False)],
                short="Extract and rearrange"),
         Choice("mv_corr", "Correlation matrix (the chosen numeric variables)", "CORRELATION", {"multivariable"}, 2,
@@ -311,7 +357,7 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                    Field("subject", "Subject (paired tests: rows of a subject are matched)", "variable", default=0)]),
         Choice("mv_nonlinear", "Nonlinear regression (a curve per level of a factor)", "NONLINEAR_REGRESSION",
                {"multivariable"}, fields=[
-                   Field("equation", "Model", "choice", EQ.LABELS, "log_4p"),
+                   Field("equation", "Model", "equation", EQ.LABELS, "log_4p"),
                    Field("level", "Confidence level (%)", "float", default=95.0),
                    Field("x", "X variable", "variable", default=0), Field("y", "Response variable", "variable", default=2),
                    Field("factor", "Factor (a curve per level)", "variable", default=1)], short="Nonlinear fit"),
@@ -319,7 +365,7 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                fields=[Field("x", "Time variable", "variable", default=1),
                        Field("y", "Event variable (1 event, 0 censored)", "variable", default=2),
                        Field("factor", "Group (a curve per level)", "variable", default=0),
-                       Field("post", "Compare the curves in pairs (log-rank, Holm-Šídák)", "choice", [
+                       Field("post", "Compare the curves in pairs (log-rank)", "choice", [
                            ("NO_TESTS", "No pairwise comparisons"), ("CONTROL_VS_ALL", "Each with the first group"),
                            ("ALL_VS_ALL", "Every pair")], "NO_TESTS")], short="Survival"),
         Choice("hclust", "Hierarchical clustering (the chosen numeric variables; a text variable names the rows)",
@@ -354,23 +400,28 @@ CATALOG: list[tuple[str, list[Choice]]] = [
         Choice("normalize", "Normalize (each data set to 0 % and 100 %)", "NORMALIZE", {"xy", "grouped", "column"},
                fields=[Field("zero", "0 % is", "choice", [("SMALLEST", "The smallest value"),
                                                          ("FIRST", "The first value"),
-                                                         ("CUSTOM", "The value below")], "SMALLEST"),
-                       Field("zero_value", "0 %: value", "float", default=0.0),
+                                                         ("CUSTOM", "The value below")], "SMALLEST",
+                             note="As in Prism, the first value (0 %) is the lower and the last value (100 %) the higher "
+                                  "of the two ends, so a falling data set is not turned upside down."),
+                       Field("zero_value", "0 %: value", "float", default=0.0, when=("zero", ("CUSTOM",))),
                        Field("hundred", "100 % is", "choice", [("LARGEST", "The largest value"),
                                                               ("LAST", "The last value"),
                                                               ("SUM_OF_VALUES", "The sum of the values"),
                                                               ("CUSTOM", "The value below")], "LARGEST"),
-                       Field("hundred_value", "100 %: value", "float", default=100.0),
+                       Field("hundred_value", "100 %: value", "float", default=100.0, when=("hundred", ("CUSTOM",))),
                        Field("fractions", "Report fractions (not percentages)", "bool", default=False)],
                short="Normalized"),
         Choice("baseline", "Remove baseline (a baseline column or row)", "REMOVE_BASELINE", {"xy", "grouped"},
                fields=[Field("where", "Baseline", "choice", [
                    ("EVERY_OTHER_COLUMN_2_4_6", "Columns B, D, F... are the baselines of A, C, E..."),
                    ("EVERY_OTHER_COLUMN_1_3_5", "Columns A, C, E... are the baselines of B, D, F..."),
-                   ("FIRST_ROW", "The first row"), ("LAST_ROW", "The last row")], "EVERY_OTHER_COLUMN_2_4_6"),
+                   ("FIRST_ROW", "The first row"), ("LAST_ROW", "The last row"),
+                   ("MEAN_OF_FIRST_AND_LAST_ROWS", "The mean of rows at the start and the end")], "EVERY_OTHER_COLUMN_2_4_6"),
                    Field("expr", "Compute", "choice", [("DIFFERENCE", "Difference"), ("RATIO", "Ratio"),
                                                        ("PERCENT", "Percent of baseline"),
-                                                       ("PERCENTAGE_DIFFERENCE", "Percent difference")], "DIFFERENCE")],
+                                                       ("PERCENTAGE_DIFFERENCE", "Percent difference"),
+                                                       ("FRACTIONAL_DIFFERENCE", "Fractional difference"),
+                                                       ("SUM", "Sum"), ("PRODUCT", "Product")], "DIFFERENCE")],
                short="Baseline removed"),
         Choice("row_stats", "Row statistics (each row across the data sets)", "ROW_STATISTICS",
                {"xy", "grouped", "column"},
@@ -379,10 +430,13 @@ CATALOG: list[tuple[str, list[Choice]]] = [
                    ("MEAN_WITH_CV", "Mean, %CV and N"), ("MEAN_WITH_CI", "Mean with confidence interval"),
                    ("SUM", "Sum"), ("MEDIAN", "Median"), ("MEDIAN_WITH_RANGE", "Median with range"),
                    ("MEDIAN_WITH_QUARTILES", "Median with quartiles"),
-                   ("MEDIAN_WITH_PERCENTILES", "Median with percentiles")], "MEAN_WITH_SD"),
+                   ("MEDIAN_WITH_PERCENTILES", "Median with percentiles"), ("MEAN", "Mean"),
+                   ("GEOMETRIC_MEAN", "Geometric mean"),
+                   ("GEOMETRIC_MEAN_WITH_CI", "Geometric mean with confidence interval")], "MEAN_WITH_SD"),
                    Field("per_set", "Each data set across its replicates (not the whole row)", "bool", default=False),
                    Field("level", "Confidence level (%)", "float", default=95.0)], short="Row statistics"),
-        Choice("transpose", "Transpose X and Y (rows become data sets)", "TRANSPOSE", {"xy"}, short="Transposed"),
+        Choice("transpose", "Transpose (rows become data sets)", "TRANSPOSE", {"xy", "grouped", "column"},
+               short="Transposed"),
         Choice("fraction", "Fraction of total", "FRACTION_OF_TOTAL", {"column", "grouped", "parts_of_whole", "xy"},
                fields=[Field("of", "Divide each value by", "choice", [("COLUMN", "Its column total"),
                                                                      ("ROW", "Its row total"),
@@ -411,7 +465,12 @@ CATALOG: list[tuple[str, list[Choice]]] = [
     ("Contingency analyses", [
         Choice("contingency", "Test of association", "CONTINGENCY_TABLE", {"contingency"}, 2, None,
                [Field("method", "Test", "choice", [("FISHER_EXACT_TEST", "Fisher's exact test"),
-                                                   ("CHI_SQUARE_TEST", "Chi-square test")], "FISHER_EXACT_TEST"),
+                                                   ("CHI_SQUARE_TEST", "Chi-square test"),
+                                                   ("YATES_CONTINUITY_CORRECTED_CHI_SQUARE_TEST",
+                                                    "Chi-square test with Yates' correction (2 x 2 tables)"),
+                                                   ("CHI_SQUARE_TEST_FOR_TREND",
+                                                    "Chi-square test for trend (two columns, three or more ordered rows)")],
+                      "FISHER_EXACT_TEST"),
                 ALPHA], short="Contingency"),
     ]),
 ]
@@ -429,8 +488,13 @@ def by_key(key: str) -> Choice:
     return next(c for _, cs in CATALOG for c in cs if c.key == key)
 
 
-def initial(choice: Choice) -> dict[str, Any]:
-    return {f.key: f.default for f in choice.fields}
+def initial(choice: Choice, table=None) -> dict[str, Any]:
+    v = {f.key: copy.copy(f.default) for f in choice.fields}
+    if choice.key == "interpolate" and getattr(table, "data_format", "") == "y_replicates" and getattr(table, "replicates", 1) > 1:
+        # Y replicates: Prism asks for the replicates test instead of the runs test (verified,
+        # Prism 11.1, E-audit6 probe interp_subcols: its saved diagnostics)
+        v.update(runsTest=False, replicatesTest=True)
+    return v
 
 
 def _mc(mc: dict, test: str, alpha: float) -> None:
@@ -449,17 +513,22 @@ def _mc(mc: dict, test: str, alpha: float) -> None:
 
 def _ref(t, i: int) -> dict:
     """A data set named by its index in the table (refract.formats.analysis_writer fills in its uid)."""
+    if t is not None and not -len(t.datasets) <= i < len(t.datasets):
+        raise ValueError("this analysis needs more data sets (variables) than the table has")
     return {"col": {"idx": int(i), "title": (t.datasets[i].title or "") if t is not None else ""}}
 
 
-def _info(t, i: int, columns) -> dict:
-    """A variable's entry in variableInfo: continuous, or categorical with its levels (first: reference)."""
+def _info(t, i: int, columns, reference=None) -> dict:
+    """A variable's entry in variableInfo: continuous, or categorical with its levels. reference: [type,
+    level] of the reference level chosen (none: the first one)."""
     vals = columns[i]
     if any(isinstance(x, str) for x in vals):
         levels = list(dict.fromkeys(str(x) for x in vals if x not in (None, "")))
-        return {"variable": _ref(t, i), "variableType": "CATEGORICAL", "referenceLevelType": "AUTO_FIRST_LEVEL",
-                "referenceLevelValue": levels[0] if levels else "", "levelCount": len(levels),
-                "levelOrderType": "VISUAL"}
+        kind, level = reference or ("AUTO_FIRST_LEVEL", "")
+        if kind != "MANUAL":
+            level = levels[-1 if kind == "AUTO_LAST_LEVEL" else 0] if levels else ""
+        return {"variable": _ref(t, i), "variableType": "CATEGORICAL", "referenceLevelType": kind,
+                "referenceLevelValue": level, "levelCount": len(levels), "levelOrderType": "VISUAL"}
     return {"variable": _ref(t, i), "variableType": "CONTINUOUS"}
 
 
@@ -478,12 +547,75 @@ def _level(x) -> str:
     return str(int(x)) if isinstance(x, float) and x.is_integer() else str(x)
 
 
-def _model(t, sets: list[int], y: int, columns, intercept: bool) -> tuple[list, list]:
-    """modelDef (the intercept, then each predictor as a main effect) and variableInfo."""
-    preds = [i for i in sets if i != y]
-    model_def = ([{"componentType": "INTERCEPT", "variables": []}] if intercept else []) + \
-        [{"componentType": "ADDITIVE", "variables": [_ref(t, i)]} for i in preds]
-    return model_def, [_info(t, i, columns) for i in [y, *preds]]
+def _model(t, sets: list[int], roles: list[int], columns, v: dict, intercept: bool, strict: bool) -> tuple[list, list, list]:
+    """A regression's modelDef (v["terms"]; None: the intercept and each chosen variable as it is), the
+    second model it is compared with (None: none chosen), and variableInfo. roles: the variables that
+    are not predictors (outcome, time)."""
+    preds = [i for i in sets if i not in roles]
+    known = range(len(t.datasets))
+
+    def defined(terms) -> list:
+        return [{"componentType": k, "variables": [_ref(t, i) for i in vs]} for k, vs in terms
+                if strict or all(i in known for i in vs)]
+
+    def checked(terms, which: str) -> list:
+        used = [i for _, vs in terms for i in vs]
+        if strict and not used:
+            raise ValueError(f"{which}: choose at least one term")
+        bad = next((i for i in used if i in roles), None)
+        if strict and bad is not None:
+            raise ValueError(f"{which}: {_ref(t, bad)['title'] or 'a variable'} is an outcome of the analysis, so it "
+                             "cannot be a term too")
+        return defined(terms)
+
+    own = checked([*([["INTERCEPT", []]] if intercept else []), *(["ADDITIVE", [i]] for i in preds)]
+                  if v.get("terms") is None else v["terms"], "Model")
+    second = None if v.get("terms2") is None else defined(v["terms2"])
+    if v.get("cmp") in ("STAT_TEST", "AIC_TEST"):
+        second = checked(v.get("terms2") or [], "Second model (Compare tab)")
+    refs = v.get("references") or {}  # every variable of the table, as Prism completes the list (E-reg)
+    return own, second, [_info(t, i, columns, refs.get(i)) for i in known]
+
+
+def _outcome_info(m: dict, i: int) -> None:
+    """The entry of a binary outcome in variableInfo: categorical, against its first value."""
+    m["variableInfo"][i] = {"variable": m["variableInfo"][i]["variable"], "variableType": "CATEGORICAL",
+                            "referenceLevelType": "AUTO_FIRST_LEVEL", "referenceLevelValue": m["outcome0"]["value"],
+                            "levelCount": 2, "levelOrderType": "VISUAL"}
+
+
+def _second_and_points(c: dict, second: list | None, v: dict, table) -> None:
+    """The second model of a comparison, and the points to predict, in a regression's parameters."""
+    if second is not None:
+        c.setdefault("modelComparison", {})["modelToCompare"] = second
+    if v.get("points") is not None:
+        c.setdefault("interpolation", {})["pointsList"] = [
+            {"title": title, "pointDef": [{"variable": _ref(table, i), "valueType": kind, "value": text}
+                                          for i, (kind, text) in values.items() if 0 <= i < len(table.datasets)]}
+            for title, values in v["points"]]
+
+
+def _terms(model_def) -> list:
+    """[[type, [variables]]...] of the terms stored whose variables are all in the table."""
+    return [[TM.kind(c), TM.variables(c)] for c in model_def or [] if None not in TM.variables(c)]
+
+
+def _regression_options(v: dict, content: dict) -> None:
+    m, mc = content.get("model") or {}, content.get("modelComparison") or {}
+    if "modelDef" in m:
+        v["terms"] = _terms(m["modelDef"])
+    if "modelToCompare" in mc:
+        v["terms2"] = _terms(mc["modelToCompare"])
+
+    def idx(q):
+        return ((q.get("variable") or {}).get("col") or {}).get("idx")
+
+    v["references"] = {idx(q): [q["referenceLevelType"], q.get("referenceLevelValue", "")] for q in m.get("variableInfo") or []
+                       if q.get("referenceLevelType", "AUTO_FIRST_LEVEL") != "AUTO_FIRST_LEVEL" and idx(q) is not None} or None
+    if "points" in v:
+        v["points"] = [[str(p.get("title") or ""), {idx(q): [q.get("valueType", "AUTO"), str(q.get("value", ""))]
+                                                    for q in p.get("pointDef") or [] if idx(q) is not None}]
+                       for p in (content.get("interpolation") or {}).get("pointsList") or []] or None
 
 
 MV_OF = {"mv_t": "t_test", "mv_nonlinear": "nonlinear", "mv_survival": "survival"}  # the same analysis of a table
@@ -502,7 +634,7 @@ def _design(choice: Choice, v: dict, table) -> dict:
 def _build_mv(choice: Choice, v: dict, table, strict: bool = True) -> dict[str, Any]:
     """A Multiple-variables table's t test, curve fit or survival analysis (Prism's variableDesign):
     the parameters of the same analysis of the table Prism builds from the variables."""
-    from .inputs import mv_design
+    from .inputs import level_text, mv_design
 
     inner = by_key(MV_OF[choice.key])
     vd = _design(choice, v, table)
@@ -522,11 +654,11 @@ def _build_mv(choice: Choice, v: dict, table, strict: bool = True) -> dict[str, 
         pt["type"] = "PAIRWISE_TESTS"
         pw = pt.setdefault("pairwiseTests", {})
         control = {"var": {"response": vd["responseList"][0]["col"], "factorList": [
-            {"var": vd["factorList"][0]["col"], "value": levels[0] if levels else ""}]}}
+            {"var": vd["factorList"][0]["col"], "value": level_text(levels[0]) if levels else ""}]}}
         pw["pairwiseDesign"] = {"type": v["post"], "controlID": control, "selectedPairIDList": []}
         mc = pw.setdefault("multipleComparisons", {})
         mc["type"] = "STATISTICAL"
-        mc["statistical"] = {**(mc.get("statistical") or {}), "test": "HOLM_SIDAK",
+        mc["statistical"] = {**(mc.get("statistical") or {}), "test": v["test"],
                              "report": {"adjustedPValues": False}}
     return {"variableDesign": vd, **c}
 
@@ -561,13 +693,21 @@ def _expected_values(text, count: int, strict: bool = True) -> list[float] | Non
     return nums
 
 
+def _numbers(text, what: str) -> list[float]:
+    """The numbers of a comma- or space-separated list."""
+    try:
+        return [float(q) for q in str(text or "").replace(";", " ").replace(",", " ").split()]
+    except ValueError:
+        raise ValueError(f"{what}: {text!r} is not a list of numbers") from None
+
+
 def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | None = None,
           strict: bool = True) -> dict[str, Any]:
     """Parameter content for a new analysis with these option values: `_build`, then the options that
     refract.stats.options stores."""
     c = _build(choice, values, table, sets, strict)
     if choice.key not in MV_OF:  # (those build the same analysis of a table, options included)
-        v = {**initial(choice), **values}
+        v = {**initial(choice, table), **values}
         OPT.write(choice.key, choice.fields, c, v, lambda i: _levels(table, i))
     return c
 
@@ -580,6 +720,24 @@ def _levels(table, i: int) -> list[str]:
         return []
     col = gather("MULTI_FACTOR_ANOVA", table).columns[int(i)]
     return list(dict.fromkeys(str(x) for x in col if x not in (None, "")))
+
+
+def _typed_pairs(v: dict, table, sets: list[int], strict: bool) -> list:
+    """The pairs typed for a two- or three-way ANOVA."""
+    if v["compare"] not in ("COMPARE_COLUMNS", "COMPARE_ROWS", "COMPARE_CELLS"):
+        raise ValueError("selected pairs can be compared among the column means, the row means or the cell means")
+    try:
+        return OPT.pairs_of(v["pair_text"], v["compare"], sets if table is not None else None,
+                            table.n_rows if table is not None else None)
+    except ValueError:
+        if strict:
+            raise
+        return []
+
+
+def _method(v: dict, tests: list[str], strict: bool) -> str:
+    """The comparisons' method chosen; not strict: a file's own too, which its design does not offer here."""
+    return v["test"] if v["test"] in tests or (v["test"] and not strict) else tests[0]
 
 
 def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | None = None,
@@ -607,12 +765,17 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
     elif k == "t_test":
         c["experimentalDesign"] = v["design"]
         c.setdefault("options", {})["significanceLevel"] = alpha
-    elif k == "one_way":
-        c["experimentalDesign"] = v["design"]
+    elif k in ("one_way", "nested_one_way"):
+        if k == "one_way":
+            c["experimentalDesign"] = v["design"]
         pt = c.setdefault("postTests", {})
         pw = pt.setdefault("pairwiseTests", {})
-        tests = post_tests("ONE_WAY_ANOVA", v["design"], v["compare"])
-        if not tests:
+        tests = post_tests(choice.analysis_class, v.get("design"), v["compare"])
+        if v["compare"] == TREND[0]:
+            if strict and v["design"] not in ("ORDINARY_ANOVA", "REPEATED_MEASURES_ANOVA"):
+                raise ValueError("the test for a linear trend goes with an ordinary or a repeated measures ANOVA only")
+            pt["type"] = TREND[0]
+        elif not tests:
             pt["type"] = "NO_TESTS"
         else:
             pt["type"] = "PAIRWISE_TESTS"
@@ -622,7 +785,7 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
             if v["compare"] == "SELECTED_VS_SELECTED":  # indices among the analysed data sets, lower first
                 chosen = [sorted((int(a), int(b))) for a, b in (v.get("pairs") or [])] or [[0, 1]]
                 pd_["selectedPairIDList"] = [[{"col": {"idx": a}}, {"col": {"idx": b}}] for a, b in chosen]
-            _mc(pw.setdefault("multipleComparisons", {}), v["test"] if v["test"] in tests else tests[0], alpha)
+            _mc(pw.setdefault("multipleComparisons", {}), _method(v, tests, strict), alpha)
     elif k == "one_sample":
         c["experimentalDesign"] = v["design"]
         c.setdefault("calc", {})["hypotheticalValue"] = float(v["mu"])
@@ -641,8 +804,11 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
         tests = post_tests("TWO_WAY_ANOVA", v["design"], v["compare"], v["against"])
         pt["type"] = "PAIRWISE_TESTS" if tests else "NO_TESTS"
         if tests:
-            pw.setdefault("pairwiseDesign", {})["type"] = "ALL_VS_ALL"
-            _mc(pw.setdefault("multipleComparisons", {}), v["test"] if v["test"] in tests else tests[0], alpha)
+            pd_ = pw.setdefault("pairwiseDesign", {})
+            pd_["type"] = "ALL_VS_ALL"
+            if v["against"] == "SELECTED_VS_SELECTED":
+                pd_["selectedPairIDList"] = _typed_pairs(v, table, sets, strict)
+            _mc(pw.setdefault("multipleComparisons", {}), _method(v, tests, strict), alpha)
     elif k == "multiple_t":
         c["test"] = v["design"]
         c.setdefault("multipleComparisons", {})["type"] = v["correction"]
@@ -662,7 +828,7 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
     elif k == "p_values":
         mc = c.setdefault("multipleComparisons", {})
         if v["method"].startswith("BENJAMINI"):
-            if not 0 < float(v["q"]) < 100:  # Prism computes any stored Q (150 %: every P a discovery, E-audit5)
+            if strict and not 0 < float(v["q"]) < 100:  # Prism computes any stored Q (150 %: every P a discovery, E-audit5)
                 raise ValueError(f"the false discovery rate Q must be between 0 and 100 %, not {float(v['q']):g} %")
             mc["type"] = "FDR"
             f = mc.setdefault("fdr", {})
@@ -677,18 +843,15 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
         c["model"] = EQ.model(v["equation"], sets or [0])
         if k == "nonlinear":
             c.setdefault("confidence", {})["confidenceLevel"] = float(v["level"])
-        elif table is not None and getattr(table, "data_format", "") == "y_replicates" and \
-                getattr(table, "replicates", 1) > 1:
-            # Y replicates: Prism asks for the replicates test instead of the runs test (verified,
-            # Prism 11.1, E-audit6 probe interp_subcols: its saved diagnostics)
-            c["diagnostics"] = {"runsTest": False, "replicatesTest": True}
     elif k == "transform":
         sf = c.setdefault("calc", {}).setdefault("standardFunction", {})
-        c["calc"]["transformType"] = "STANDARD"
+        ks = _numbers(v["k_list"], "K of each data set") if v["k_each"] else []
+        if v["k_each"] and sets and len(ks) != len(sets) and strict:
+            raise ValueError(f"K of each data set: {len(ks)} given for {len(sets)} data sets")
         sf["xTransform"] = {**sf.get("xTransform", {}), "enabled": bool(v["x"]), "function": v["x"] or "X*K",
-                            "k": float(v["k"])}
+                            "k": float(v["x_k"] if v["x_k_own"] else v["k"])}
         sf["yTransform"] = {**sf.get("yTransform", {}), "enabled": bool(v["y"]), "function": v["y"] or "Y*K",
-                            "kSameForAll": True, "k": float(v["k"]), "kList": []}
+                            "kSameForAll": not v["k_each"], "k": float(v["k"]), "kList": ks}
     elif k == "normalize":
         calc = c.setdefault("calc", {})
         calc["value_0"] = {**calc.get("value_0", {}), "defineAs": v["zero"],
@@ -698,7 +861,7 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
         c.setdefault("options", {})["reportResultsAs"] = "FRACTIONS" if v["fractions"] else "PERCENTAGES"
     elif k == "baseline":
         data = c.setdefault("data", {})
-        if v["where"] in ("FIRST_ROW", "LAST_ROW"):
+        if v["where"] in ("FIRST_ROW", "LAST_ROW", "MEAN_OF_FIRST_AND_LAST_ROWS"):
             data["baselineType"] = "BASELINE_ROW"
             data.setdefault("rowBaseline", {})["type"] = v["where"]
         else:
@@ -711,7 +874,15 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
         c.setdefault("options", {})["confidenceLevel"] = float(v["level"])
     elif k == "three_way":
         c.setdefault("report", {})["means"] = bool(v["means"])
-        c["experimentalDesign"] = "ORDINARY_ANOVA"
+        c["experimentalDesign"] = v["design"]
+        tests = post_tests("THREE_WAY_ANOVA", v["design"], v["compare"], v["against"])
+        if tests:
+            pw = c["postTests"]["pairwiseTests"]
+            c["postTests"]["type"], pw["meansDesignType"] = "PAIRWISE_TESTS", v["compare"]
+            pw["pairwiseDesign"]["type"] = v["against"]
+            if v["against"] == "SELECTED_VS_SELECTED":
+                pw["pairwiseDesign"]["selectedPairIDList"] = _typed_pairs(v, table, sets, strict)
+            _mc(pw["multipleComparisons"], _method(v, tests, strict), alpha)
     elif k == "mv_desc":
         c.setdefault("options", {})["confidenceLevel"] = float(v["level"])
         calc = c.setdefault("calc", {})
@@ -760,21 +931,24 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
     elif k == "select":
         n = len(table.datasets) if table is not None else 0
         letters = [TR.variable_letter(i) for i in range(n)]
-        defs = [q.strip() for q in str(v.get("defs") or "").split(",") if q.strip()] or letters
+        defs = [q.strip() for q in TR.split_definitions(v.get("defs")) if q.strip()] or letters
         c["transforms"] = [{"title": (_ref(table, letters.index(dd.upper()))["col"]["title"]
                                       if dd.upper() in letters else dd),
                             "definition": dd, "enabled": True, "variableIdx": i, "parameter": "undefined",
                             "variableViewIdx": i} for i, dd in enumerate(defs)]
         a, b = int(v.get("first") or 0), int(v.get("last") or 0)
         c["rowFilters"] = {"range": {"from": a, "to": b} if a > 0 and b > 0 else {"from": -1, "to": -1},
-                           "variableValue": [], "variableVariable": []}
+                           "variableValue": TR.row_conditions(v.get("where"), c["transforms"], letters),
+                           "variableVariable": []}
     elif k == "extract":
         c["resultTableFormat"] = v["fmt"]
         c["includeVarNamePrefix"] = bool(v["prefix"])
         ref = (lambda i: _ref(table, int(i))) if table is not None else (lambda i: {"col": {"idx": int(i)}})
-        c["dataArrangement"] = ({"responseVariable": ref(v["y"]), "rowFactorVariable": ref(v["rows"]),
-                                 "columnFactorVariable": ref(v["cols"])} if v["fmt"] == "GROUPED" else
-                                {"responseVariable": ref(v["y"]), "groupingVariable": ref(v["rows"])})
+        roles = {"GROUPED": {"responseVariable": "y", "rowFactorVariable": "rows", "columnFactorVariable": "cols"},
+                 "COLUMN": {"responseVariable": "y", "groupingVariable": "rows"},
+                 "XY": {"xVariable": "x", "yVariable": "y", **({"groupingVariable": "cols"} if v["by_group"] else {})},
+                 "CONTINGENCY": {"rowVariable": "rows", "columnVariable": "cols"}}[v["fmt"]]
+        c["dataArrangement"] = {name: ref(v[key]) for name, key in roles.items()}
     elif k == "deming":
         m = c.setdefault("model", {})
         m.update(sdType=v["sd"], xSD=float(v["xsd"]), ySD=float(v["ysd"]))
@@ -792,7 +966,8 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
         calc["distributionType"] = "CUMULATIVE_FREQUENCY" if v["cumulative"] else "FREQUENCY"
         calc["tabulate"] = v["tabulate"]
         bw = float(v.get("bin") or 0.0)
-        calc["binWidth"] = {**calc.get("binWidth", {}), "type": "BIN_WIDTH" if bw > 0 else "AUTO_BINS",
+        calc["binWidth"] = {**calc.get("binWidth", {}),
+                            "type": "NO_BINS" if v["no_bins"] else "CUSTOM_BINS" if bw > 0 else "AUTO_BINS",
                             **({"value": bw} if bw > 0 else {})}
     elif k == "outliers":
         calc = c.setdefault("calc", {})
@@ -818,31 +993,30 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
         y = int(v["y"])
         m = c.setdefault("model", {})
         m["dependentVariable"] = _ref(table, y)
-        m["modelDef"], m["variableInfo"] = _model(table, sets, y, columns, intercept=True)
+        m["modelDef"], second, m["variableInfo"] = _model(table, sets, [y], columns, v, True, strict)
+        _second_and_points(c, second, v, table)
         if k == "mv_logistic":
-            m["variableInfo"][0] = {**m["variableInfo"][0], "variableType": "CATEGORICAL",
-                                    "referenceLevelType": "AUTO_FIRST_LEVEL"}
             m["outcome0"], m["outcome1"] = _outcomes(columns, y)
-            m["variableInfo"][0].update(referenceLevelValue=m["outcome0"]["value"], levelCount=2,
-                                        levelOrderType="VISUAL")
+            _outcome_info(m, y)
     elif k == "cox" and table is not None:
         ti, ei = int(v["time"]), int(v["event"])
         m = c.setdefault("model", {})
         m["timeVariable"], m["dependentVariable"] = _ref(table, ti), _ref(table, ei)
         m["outcome0"], m["outcome1"] = _outcomes(columns, ei)
-        preds = [i for i in sets if i not in (ti, ei)]
-        m["modelDef"] = [{"componentType": "ADDITIVE", "variables": [_ref(table, i)]} for i in preds]
-        o0 = m["outcome0"]["value"]
-        m["variableInfo"] = [{"variable": _ref(table, ti), "variableType": "CONTINUOUS"},
-                             {"variable": _ref(table, ei), "variableType": "CATEGORICAL",
-                              "referenceLevelType": "AUTO_FIRST_LEVEL", "referenceLevelValue": o0, "levelCount": 2,
-                              "levelOrderType": "VISUAL"}, *[_info(table, i, columns) for i in preds]]
+        m["modelDef"], second, m["variableInfo"] = _model(table, sets, [ti, ei], columns, v, False, strict)
+        _outcome_info(m, ei)
+        _second_and_points(c, second, v, table)
     elif k == "pca":
         if table is not None:
-            nums = [i for i in sets if not any(isinstance(x, str) for x in columns[i])]
+            nums = [i for i in (sets if v.get("variables") is None else v["variables"])
+                    if i < len(columns) and not any(isinstance(x, str) for x in columns[i])]
+            if v.get("regress") and v.get("regress_y") in nums:  # the variable predicted is not one of them
+                nums.remove(v["regress_y"])
             c.setdefault("data", {})["variables"] = [_ref(table, i) for i in nums]
         calc = c.setdefault("calc", {})
         calc["method"], calc["componentCount"] = v["method"], int(v["components"])
+        if v.get("regress") and v.get("regress_y") is not None:
+            calc["regression"] = {"run": True, "dependentVariable": _ref(table, int(v["regress_y"]))}
     elif k in ("hclust", "kmeans"):
         if table is not None:
             nums = [i for i in sets if not any(isinstance(x, str) for x in columns[i])]
@@ -875,7 +1049,8 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
                         for cb in itertools.combinations(range(len(factors)), r)]
         m = c.setdefault("model", {})
         m["response"] = {"variable": {"id": _ref(table, y)}, "definition": ""}
-        m["predictor"] = {"variables": [{"id": _ref(table, i), "effectType": "FIXED"} for i in factors],
+        m["predictor"] = {"variables": [{"id": _ref(table, i), "effectType": "RANDOM" if i in (v["random"] or []) else "FIXED"}
+                                        for i in factors],
                           "definition": [[{"varIdx": j, "varID": _ref(table, factors[j])} for j in term]
                                          for term in terms]}
         if factors:  # the graph's primary factor: the first factor (as Prism writes it), never data set 0
@@ -884,11 +1059,12 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
     return c
 
 
-def options_of(choice: Choice, content: dict) -> dict[str, Any]:
+def options_of(choice: Choice, content: dict, sets: list[int] | None = None) -> dict[str, Any]:
     """The dialog's option values read back from parameter content (to edit
-    an existing analysis). A data set the parameters left unresolved (it was
-    deleted: {"col": {"idx": None}}) shows the dialog's default choice."""
-    v = _options_of(choice, content)
+    an existing analysis; sets: the data sets it analyses, None: all). A data
+    set the parameters left unresolved (it was deleted: {"col": {"idx":
+    None}}) shows the dialog's default choice."""
+    v = _options_of(choice, content, sets)
     init = initial(choice)
     for key, x in v.items():
         d = init.get(key)
@@ -897,7 +1073,7 @@ def options_of(choice: Choice, content: dict) -> dict[str, Any]:
     return v
 
 
-def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
+def _options_of(choice: Choice, content: dict, sets: list[int] | None = None) -> dict[str, Any]:
     v = initial(choice)
     k = choice.key
     if k in MV_OF:
@@ -916,12 +1092,15 @@ def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
             pt = content.get("postTests") or {}
             v["post"] = ((pt.get("pairwiseTests") or {}).get("pairwiseDesign") or {}).get("type", "NO_TESTS") \
                 if pt.get("type") == "PAIRWISE_TESTS" else "NO_TESTS"
+            if v["post"] != "NO_TESTS":
+                mc = (pt.get("pairwiseTests") or {}).get("multipleComparisons") or {}
+                v["test"] = (mc.get("statistical") or {}).get("test", v["test"])
         return {f.key: v[f.key] for f in choice.fields}
     g = content.get
     opt = g("options", {}) or {}
     if "alpha" in v:
         v["alpha"] = opt.get("significanceLevel", v["alpha"])
-    if k in ("t_test", "one_way", "one_sample", "two_way", "correlation", "corr_matrix", "mv_corr"):
+    if k in ("t_test", "one_way", "one_sample", "two_way", "three_way", "correlation", "corr_matrix", "mv_corr"):
         v["design"] = g("experimentalDesign", v["design"])
     if k in ("column_stats", "correlation", "corr_matrix", "mv_corr", "row_stats"):
         v["level"] = opt.get("confidenceLevel", v["level"])
@@ -937,24 +1116,29 @@ def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
         for name, on in ((g("calc", {}) or {}).get("tests", {}) or {}).items():
             if name in v:
                 v[name] = bool(on)
-    if k in ("one_way", "two_way"):
+    if k in ("one_way", "two_way", "three_way", "nested_one_way"):
         pt = g("postTests", {}) or {}
         pw = pt.get("pairwiseTests", {}) or {}
         mc = pw.get("multipleComparisons", {}) or {}
-        if k == "one_way":
-            v["compare"] = "NONE" if pt.get("type") != "PAIRWISE_TESTS" else \
+        if k in ("one_way", "nested_one_way"):
+            v["compare"] = TREND[0] if pt.get("type") == TREND[0] and k == "one_way" else "NONE" if pt.get("type") != "PAIRWISE_TESTS" else \
                 (pw.get("pairwiseDesign", {}) or {}).get("type", "ALL_VS_ALL")
             v["control"] = ((pw.get("pairwiseDesign", {}) or {}).get("controlID") or {}).get("col", {}).get("idx", 0)
-            if v["compare"] == "SELECTED_VS_SELECTED":  # indices among the analysed data sets
-                pairs = [[((x or {}).get("col") or {}).get("idx") for x in p_[:2]]
-                         for p_ in (pw.get("pairwiseDesign", {}) or {}).get("selectedPairIDList") or []
-                         if isinstance(p_, list) and len(p_) >= 2]
-                v["pairs"] = [sorted(p_) for p_ in pairs if all(isinstance(i, int) for i in p_)] or None
+            pairs = [[((x or {}).get("col") or {}).get("idx") for x in p_[:2]]  # indices among the analysed data sets
+                     for p_ in (pw.get("pairwiseDesign", {}) or {}).get("selectedPairIDList") or []
+                     if isinstance(p_, list) and len(p_) >= 2]
+            v["pairs"] = [sorted(p_) for p_ in pairs if all(isinstance(i, int) for i in p_)] or None
         else:
             v["compare"] = pw.get("meansDesignType", "NO_TESTS") if pt.get("type") == "PAIRWISE_TESTS" else "NO_TESTS"
-            v["interaction"] = opt.get("includeInteractionTerm", True)
+            if k == "two_way":
+                v["interaction"] = opt.get("includeInteractionTerm", True)
+            else:
+                kind = (pw.get("pairwiseDesign") or {}).get("type")
+                v["against"] = kind if kind in dict(OPT.AGAINST) or v["compare"] != "NO_TESTS" else v["against"]
         t = mc.get("type", "STATISTICAL")
         v["test"] = {"FDR": "FDR", "NO_CORRECTION": "FISHER_LSD"}.get(t) or mc.get("statistical", {}).get("test", "TUKEY")
+        if v["test"] == "NO_TEST":  # no comparisons stored: the dialog's own
+            v["test"] = "TUKEY"
         if t == "STATISTICAL":
             v["alpha"] = mc.get("statistical", {}).get("options", {}).get("significanceLevel", v["alpha"])
         elif t == "NO_CORRECTION":
@@ -969,7 +1153,11 @@ def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
         v["cumulative"] = calc.get("distributionType") == "CUMULATIVE_FREQUENCY"
         v["tabulate"] = calc.get("tabulate", v["tabulate"])
         bw = calc.get("binWidth", {}) or {}
-        v["bin"] = float(bw.get("value", 0.0)) if bw.get("type") == "BIN_WIDTH" else 0.0
+        v["bin"] = float(bw.get("value", 0.0)) if bw.get("type") in CUSTOM_BINS else 0.0
+        for name, at in (("first", "binCenterFirst"), ("last", "binCenterLast")):  # shown while automatic too
+            x = calc.get(at) or {}
+            if x != DEFAULTS["FREQUENCY_DISTRIBUTION"]["calc"][at]:  # (a new analysis: those of other data)
+                v[name] = _num(x.get("autoValue" if x.get("isAuto", True) else "value"), _num(x.get("value"), v[name]))
     if k == "outliers":
         v.update(method=calc.get("method", v["method"]), q=calc.get("q", v["q"]),
                  grubbs_alpha=calc.get("alpha", v["grubbs_alpha"]))
@@ -989,9 +1177,15 @@ def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
     if k == "cox":
         v["time"] = ((m.get("timeVariable") or {}).get("col") or {}).get("idx", v["time"])
         v["event"] = ((m.get("dependentVariable") or {}).get("col") or {}).get("idx", v["event"])
+    if k in ("mv_linear", "mv_logistic", "cox"):
+        _regression_options(v, content)
     if k == "pca":
         v["method"] = calc.get("method", v["method"])
         v["components"] = float(calc.get("componentCount", v["components"]))
+        i = (((calc.get("regression") or {}).get("dependentVariable") or {}).get("col") or {}).get("idx")
+        v["variables"] = [q["col"]["idx"] for q in (g("data", {}) or {}).get("variables") or []
+                          if ((q or {}).get("col") or {}).get("idx") is not None] or None
+        v["regress_y"] = i if isinstance(i, int) and i >= 0 else None
     if k == "hclust":
         v["linkage"] = calc.get("linkage", v["linkage"])
         v["transform"] = "ROW_CENTER" if calc.get("rowTransform") == "CENTER" else calc.get("columnTransform", "NONE")
@@ -1016,14 +1210,16 @@ def _options_of(choice: Choice, content: dict) -> dict[str, Any]:
 
         def idx(key, d):
             return ((arr.get(key) or {}).get("col") or {}).get("idx", d)
-        v.update(fmt=g("resultTableFormat", v["fmt"]), prefix=bool(g("includeVarNamePrefix", v["prefix"])),
-                 y=idx("responseVariable", v["y"]),
-                 rows=idx("rowFactorVariable" if g("resultTableFormat") != "COLUMN" else "groupingVariable", v["rows"]),
-                 cols=idx("columnFactorVariable", v["cols"]))
+        v["fmt"] = g("resultTableFormat", v["fmt"])
+        v.update(prefix=bool(g("includeVarNamePrefix", v["prefix"])),
+                 y=idx("yVariable" if v["fmt"] == "XY" else "responseVariable", v["y"]), x=idx("xVariable", v["x"]),
+                 rows=idx({"COLUMN": "groupingVariable", "CONTINGENCY": "rowVariable"}.get(v["fmt"], "rowFactorVariable"), v["rows"]),
+                 cols=idx({"XY": "groupingVariable", "CONTINGENCY": "columnVariable"}.get(v["fmt"], "columnFactorVariable"), v["cols"]),
+                 by_group=v["fmt"] == "XY" and idx("groupingVariable", None) is not None)
     if k == "nway":
         v["y"] = (((m.get("response") or {}).get("variable") or {}).get("id") or {}).get("col", {}).get("idx", v["y"])
     v.update(_options_more(k, content, v))
-    v.update(OPT.read(k, choice.fields, content))
+    v.update(OPT.read(k, choice.fields, content, sets))
     return v
 
 
@@ -1039,13 +1235,10 @@ def _options_more(k: str, content: dict, v: dict) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if k == "p_values":
         mc = g("multipleComparisons", {}) or {}
-        if mc.get("type") == "FDR":
-            f = mc.get("fdr") or {}
-            out.update(method=f.get("test", v["method"]), q=_num((f.get("options") or {}).get("discoveryLevel"), v["q"]))
-        elif mc.get("type") == "STATISTICAL":
-            st = mc.get("statistical") or {}
-            out.update(method=st.get("test", v["method"]),
-                       alpha=_num((st.get("options") or {}).get("significanceLevel"), v["alpha"]))
+        f, st = mc.get("fdr") or {}, mc.get("statistical") or {}
+        out.update(method=(st if mc.get("type") == "STATISTICAL" else f).get("test", v["method"]),
+                   q=_num((f.get("options") or {}).get("discoveryLevel"), v["q"]),
+                   alpha=_num((st.get("options") or {}).get("significanceLevel"), v["alpha"]))
     elif k in ("nonlinear", "interpolate", "mv_nonlinear"):
         eq = (g("model", {}) or {}).get("equation") or {}
         out["equation"] = EQ.known(eq) or (eq if eq.get("definition") else v["equation"])  # a file's own: as it is
@@ -1054,18 +1247,26 @@ def _options_more(k: str, content: dict, v: dict) -> dict[str, Any]:
     elif k == "transform":
         sf = calc.get("standardFunction", {}) or {}
         xt, yt = sf.get("xTransform", {}) or {}, sf.get("yTransform", {}) or {}
-        out.update(y=yt.get("function", "") if yt.get("enabled") else "",
-                   x=xt.get("function", "") if xt.get("enabled") else "",
+        listed = [name for name, _label in (*X_FUNCS, *Y_FUNCS)]
+
+        def fn(name, var):  # "K*Y" is "Y*K"
+            return next((n for n in (name, TR.standard_name(name, var)) if n in listed), name)
+        kx, ky = _num(xt.get("k"), None), _num(yt.get("k"), None)
+        if kx is not None and kx != ky:  # (equal: a copy of the one K)
+            out.update(x_k_own=bool(xt.get("enabled") and yt.get("enabled")), x_k=kx)
+        if yt.get("kList"):
+            out.update(k_each=not yt.get("kSameForAll", True),
+                       k_list=", ".join(format(q, ".15g") for q in yt["kList"] if isinstance(q, int | float)))
+        out.update(y=fn(yt.get("function", ""), "Y") if yt.get("enabled") else "",
+                   x=fn(xt.get("function", ""), "X") if xt.get("enabled") else "",
                    k=_num(xt.get("k"), _num(yt.get("k"), v["k"])) if xt.get("enabled") and not yt.get("enabled")
                    else _num(yt.get("k"), _num(xt.get("k"), v["k"])))
     elif k == "normalize":
         z, h = calc.get("value_0", {}) or {}, calc.get("value_100", {}) or {}
         out.update(zero=z.get("defineAs", v["zero"]), hundred=h.get("defineAs", v["hundred"]),
+                   zero_value=_num(z.get("customValue"), v["zero_value"]),
+                   hundred_value=_num(h.get("customValue"), v["hundred_value"]),
                    fractions=opt.get("reportResultsAs") == "FRACTIONS")
-        if out["zero"] == "CUSTOM":
-            out["zero_value"] = _num(z.get("customValue"), v["zero_value"])
-        if out["hundred"] == "CUSTOM":
-            out["hundred_value"] = _num(h.get("customValue"), v["hundred_value"])
     elif k == "baseline":
         data = g("data", {}) or {}
         where = (data.get("rowBaseline") if data.get("baselineType") == "BASELINE_ROW"
@@ -1098,9 +1299,11 @@ def _options_more(k: str, content: dict, v: dict) -> dict[str, Any]:
                    order=str(sm.get("polynomialOrder", v["order"])))
     elif k == "select":
         tr = [x for x in g("transforms") or [] if isinstance(x, dict)]
-        if tr:
-            out["defs"] = ", ".join(str(x.get("definition", "")) for x in tr)
-        rng = (g("rowFilters", {}) or {}).get("range", {}) or {}
+        if tr:  # an entry that is not enabled gives no variable: a row filter may test it
+            out["defs"] = ", ".join(str(x.get("definition", "")) for x in tr if x.get("enabled", True))
+        filt = g("rowFilters", {}) or {}
+        out["where"] = TR.conditions_text(tr, [f for f in filt.get("variableValue") or [] if isinstance(f, dict)])
+        rng = filt.get("range", {}) or {}
         a, b = rng.get("from", -1), rng.get("to", -1)
         if isinstance(a, int | float) and isinstance(b, int | float) and a > 0 and b > 0:
             out.update(first=float(a), last=float(b))
@@ -1127,10 +1330,16 @@ def for_class(analysis_class: str, content: dict | None = None, kind: str | None
     return cs[0] if cs else None
 
 
+MADE = {"PLOT_FUNCTION": "Curve generated from an equation", "SIMULATE_COLUMN_DATA": "Simulated column data",
+        "SIMULATE_CONTINGENCY_TABLE": "Simulated contingency table"}
+
+
 def describe(analysis_class: str, content: dict) -> str:
     """The analysis in words, e.g. "Welch's t test" (its design when the
     catalog knows it)."""
     c = for_class(analysis_class)
+    if analysis_class in MADE:
+        return MADE[analysis_class]
     if c is None:
         return analysis_class.replace("_", " ").capitalize()
     v = options_of(c, content)

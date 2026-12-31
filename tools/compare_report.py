@@ -25,15 +25,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 FAMILIES = ["column", "xy", "grouped", "contingency", "survival", "parts_of_whole", "nested", "multivariable"]
 # why a type is not written for Prism as that type (E-types, E-mv)
 WHY = {
-    "grp_heat": "written as a heat map in Prism's default viridis colours (Prism's colour-map field is not known yet)",
     "grp3": "no reference graph of Prism's three-way graphs yet",
     "cont_percent": "Prism has no such graph (its Create New Graph window)",
     "surv_plain": "Prism has no such graph (staircases always show their censor ticks)",
     "surv_inverted_plain": "Prism has no such graph (staircases always show their censor ticks)",
     "waffle": "Prism has no such graph",
     "col_before_after_bars": "the reference came out as Prism's plain before-after graph",
-    "grp_floating_sep": "no reference graph",
-    "nest_bars": "no reference graph",
     "mv_": "Prism's Multiple-variables graphs other than bubble and scatter need a licence the trial lacks",
 }
 

@@ -28,7 +28,8 @@ from refract.stats import inputs as I
 
 SAMPLES = "/Applications/Prism 11.app/Contents/SharedSupport/SampleData/MultipleVariables"
 CLASSES = {"HIERARCHICAL_CLUSTERING", "T_TESTS_AND_NONPARAMETRIC", "NONLINEAR_REGRESSION", "SURVIVAL",
-           "EXTRACT_REARRANGE", "SELECT_TRANSFORM", "PCA"}
+           "EXTRACT_REARRANGE", "SELECT_TRANSFORM", "PCA", "MULTI_FACTOR_ANOVA"}
+# (the confidence limits of Dunnett's comparisons differ in their 5th digit: Prism's critical value, E-anova-posttests)
 # K-means: Prism starts from one random partition, so its clusters are not reproduced (clustering.k_means)
 
 
@@ -54,7 +55,7 @@ def cells(pt: dict, ot: dict) -> tuple[int, int]:
             if isinstance(c, float) and isinstance(o, (int, float)):
                 bad += not close(c, float(o))
             else:
-                bad += (cell or "") != ("" if o is None else (f"{o:g}" if isinstance(o, float) else str(o)))
+                bad += (cell or "").strip() != ("" if o is None else (f"{o:g}" if isinstance(o, float) else str(o)))
     return n, bad
 
 

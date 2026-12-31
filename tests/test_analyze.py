@@ -135,7 +135,7 @@ def test_analyze_dialog_checks_the_data_sets():
     assert d.tree.topLevelItem(0).child(0).flags() & Qt.ItemIsEnabled
 
     p = ParametersDialog(catalog.by_key("one_way"), t, [0, 1, 2])
-    assert p.widgets["test"].count() == 6 and not p.widgets["control"].isEnabled()
+    assert p.widgets["test"].count() == 7 and not p.widgets["control"].isEnabled()
     p.set_value("design", "KRUSKAL_WALLIS_TEST")
     assert [p.widgets["test"].itemData(k) for k in range(p.widgets["test"].count())] == ["DUNN"]
     p.set_value("design", "ORDINARY_ANOVA")
@@ -166,7 +166,9 @@ def test_window_analyze_and_results_sheet():
 
     w.nav.setCurrentItem(stored())
     v = w.current_view()
-    assert v.tab_names() == ["Summary", "Hazard ratios", "Data summary", "Compare (37/37)", "All values", "Parameters"]
+    names = v.tab_names()  # the file's result tables stand before the comparison
+    assert names[:4] == ["Summary", "Hazard ratios", "Data summary", "Survival proportions"]
+    assert names[-3:] == ["Compare (37/37)", "All values", "Parameters"] and "# at risk" in names
     assert v.source.isVisibleTo(v) and v.source.currentData() == "stored" and "37 of 37" in v.info.text()
     v.source.setCurrentIndex(1)  # Refract's results instead of Prism's stored ones
     assert v.tab_names()[0] == "Summary" and v.source.currentData() == "refract"

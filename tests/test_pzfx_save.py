@@ -306,3 +306,32 @@ def test_window_offers_prism_for_what_a_pzfx_cannot_hold(app, tmp_path, monkeypa
     assert w.confirm_convert() is False and "not changed" in asked[0] and "binary part" in asked[0]
     w.doc.undo.setClean()
     w.close()
+
+
+def test_only_a_pzfx_is_saved_as_a_pzfx(app, tmp_path, monkeypatch):
+    """A .prism document saved under a .pzfx name would be a file no program can open."""
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from refract.model import templates as T
+    from refract.ui.document import Document
+    from refract.ui.main_window import MainWindow
+
+    doc = Document.new()
+    doc.add_table(T.make("column", "Extra", sample=True))
+    target = tmp_path / "wrong.pzfx"
+    with pytest.raises(PzfxUnsupported, match="Save As .prism"):
+        doc.save(target)  # a Path as well as a string
+    assert not target.exists() and doc.path is None and doc.modified
+
+    path = tmp_path / "mine.prism"
+    doc.save(str(path))
+    w = MainWindow()
+    w.open_recent(str(path))
+    names = iter([str(target), str(tmp_path / "copy.prism")])
+    filters, asked = [], []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: filters.append(a[3]) or (next(names), a[3]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.Save)
+    assert w.save_as_dialog() is True  # the .pzfx name is refused, a .prism copy offered and written
+    assert "Save a .prism copy instead?" in asked[0] and all("pzfx" not in f for f in filters)
+    assert not target.exists() and open_document(str(tmp_path / "copy.prism")).tables[0].title == "Extra"
+    w.close()

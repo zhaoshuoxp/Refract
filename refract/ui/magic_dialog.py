@@ -12,7 +12,6 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
@@ -66,7 +65,7 @@ def thumbnail(g) -> QIcon:
     return QIcon(pm)
 
 
-class MagicDialog(QDialog):
+class MagicDialog(look.Dialog):
     """examples: [(label, graph, style dict)] from the project; the target
     graph is previewed with each saved template applied."""
 

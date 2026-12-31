@@ -201,86 +201,141 @@ def fisher_rxc(table) -> float:
     """Two-sided Fisher-Freeman-Halton exact P of an R x C table: the total
     probability of tables with the same margins that are no more probable
     than the observed one (relative tolerance 1e-7, as R's fisher.test).
-    Network-style enumeration column by column; prefixes with the same
-    remaining row totals and probability are merged, and a node is closed
-    when bounds show that all, or none, of its completions count."""
-    gammaln = special.gammaln
-
+    Network-style enumeration column by column, a whole column's nodes at a
+    time; prefixes with the same remaining row totals and probability are
+    merged, a node is closed when bounds show that all, or none, of its
+    completions count, and the last two columns are summed together."""
     t = np.asarray(table, dtype=np.int64)
     if t.shape[0] > t.shape[1]:
         t = t.T
     t = t[:, np.argsort(-t.sum(axis=0), kind="stable")]
-    rows = tuple(int(v) for v in t.sum(axis=1))
-    cols = [int(v) for v in t.sum(axis=0)]
-    big_n = sum(cols)
-    lf = gammaln(np.arange(big_n + 2) + 1.0)
-    const = lf[list(rows)].sum() + lf[cols].sum() - lf[big_n]
+    rows, cols = t.sum(axis=1), t.sum(axis=0)
+    big_n = int(cols.sum())
+    lf = special.gammaln(np.arange(big_n + 2) + 1.0)
+    const = lf[rows].sum() + lf[cols].sum() - lf[big_n]
     thr = const - lf[t.ravel()].sum() + math.log1p(1e-7)
-
-    def vectors(caps, total):
-        if len(caps) == 1:
-            if total <= caps[0]:
-                yield (total,)
-            return
-        rest = sum(caps[1:])
-        for v in range(max(0, total - rest), min(caps[0], total) + 1):
-            for tail in vectors(caps[1:], total - v):
-                yield (v, *tail)
-
-    def even(caps, total):  # max of -sum log x! with sum = total, x <= caps
-        x = [0] * len(caps)
-        order = sorted(range(len(caps)), key=lambda i: caps[i])
-        left = total
-        for k, i in enumerate(order):
-            share = min(caps[i], left // (len(caps) - k) + (1 if left % (len(caps) - k) else 0))
-            share = min(share, left)
-            x[i] = share
-            left -= share
-        return -lf[x].sum()
-
-    def lumped(caps, total):  # min of -sum log x!: fill the largest caps first
-        x, left = [], total
-        for cap in sorted(caps, reverse=True):
-            v = min(cap, left)
-            x.append(v)
-            left -= v
-        return -lf[x].sum()
-
+    if len(cols) < 2:
+        return 1.0
     p = 0.0
-    # remaining row totals -> {rounded sum of -log x!: [exact sum, number of prefixes]}
-    stage = {rows: {0.0: [0.0, 1.0]}}
-    for j in range(len(cols)):
-        nxt: dict = {}
+    radix = np.concatenate([[1], np.cumprod(rows[:-1] + 1)])  # remaining row totals as one number
+    nodes = rows[None, :]  # one line per node: its remaining row totals
+    # the prefixes: their node, their sum of -log x!, and how many share them
+    node, acc, mult = np.zeros(1, dtype=np.int64), np.zeros(1), np.ones(1)
+    for j in range(len(cols) - 1):
         later = cols[j:]
-        for rem, accs in stage.items():
-            n_left = sum(rem)
-            mass = lf[n_left] - lf[list(rem)].sum() - lf[later].sum()  # log sum over completions
-            ub = sum(even(rem, c) for c in later)
-            lb = sum(lumped(rem, c) for c in later)
-            open_accs = []
-            for acc, mult in accs.values():
-                if const + acc + ub <= thr:
-                    p += mult * math.exp(const + acc + mass)
-                elif const + acc + lb <= thr:
-                    open_accs.append((acc, mult))
-            if not open_accs:
+        mass = lf[int(later.sum())] - lf[nodes].sum(axis=1) - lf[later].sum()  # log sum over completions
+        ub = sum(_even(nodes, int(c), lf) for c in later)
+        lb = sum(_lumped(nodes, int(c), lf) for c in later)
+        every = const + acc + ub[node] <= thr
+        p += float((mult[every] * np.exp(const + acc[every] + mass[node[every]])).sum())
+        still = ~every & (const + acc + lb[node] <= thr)
+        node, acc, mult = node[still], acc[still], mult[still]
+        if not len(node):
+            break
+        used, node = np.unique(node, return_inverse=True)
+        nodes = nodes[used]
+        first = np.searchsorted(node, np.arange(len(nodes) + 1))  # (node is sorted)
+        count = np.diff(first)
+        last = j == len(cols) - 2
+        merged = None
+        if not last and math.prod(int(r) + 1 for r in rows) >= 2 ** 62:
+            raise ValueError("Fisher's exact test: this table has too many rows and columns; choose the chi-square test")
+        for a, b in _batches(_vector_bound(nodes, int(cols[j])) * (1 if last else count)):
+            of, x = _vectors(nodes[a:b], int(cols[j]))
+            left = nodes[a:b][of] - x
+            w = -lf[x].sum(axis=1)
+            if last:  # what is left is the last column
+                p += _last_two(w - lf[left].sum(axis=1), np.searchsorted(of, np.arange(b - a + 1)),
+                               first[a:b + 1], const + acc, mult, thr)
                 continue
-            for x in vectors(rem, cols[j]):
-                w = -lf[list(x)].sum()
-                key = tuple(r - v for r, v in zip(rem, x, strict=True))
-                bucket = nxt.setdefault(key, {})
-                for acc, mult in open_accs:
-                    k2 = round(acc + w, 9)
-                    if k2 in bucket:
-                        bucket[k2][1] += mult
-                    else:
-                        bucket[k2] = [acc + w, mult]
-        stage = nxt
-    for accs in stage.values():  # complete tables reached by enumeration
-        for acc, mult in accs.values():
-            if const + acc <= thr:
-                p += mult * math.exp(const + acc)
+            r, k = _repeats(count[a:b][of])
+            q = first[a:b][of][r] + k
+            merged = _merge(merged, left[r] @ radix, acc[q] + w[r], mult[q])
+        if last:
+            break
+        code, acc, mult = merged
+        codes, node = np.unique(code, return_inverse=True)
+        nodes = codes[:, None] // radix % (rows + 1)
     return min(1.0, p)
+
+
+def _last_two(w, ends, first, start, mult, thr) -> float:
+    """The probability of the counted tables of some nodes, whose completions (w: their sums of -log x!)
+    lie in w[ends[i]:ends[i + 1]] and whose prefixes in start[first[i]:first[i + 1]]."""
+    p = 0.0
+    for i in range(len(ends) - 1):
+        s = np.sort(w[ends[i]:ends[i + 1]])
+        total = np.concatenate([[0.0], np.cumsum(np.exp(s - s[-1]))])  # smallest first: exact in the tail too
+        f = slice(first[i], first[i + 1])
+        k = np.searchsorted(s, thr - start[f], side="right")
+        p += float((mult[f] * np.exp(start[f] + s[-1]) * total[k]).sum())
+    return p
+
+
+def _merge(have, code, acc, mult):
+    """Prefixes with the same node and (to 1e-9) the same sum become one."""
+    if have is not None:
+        code, acc, mult = (np.concatenate(q) for q in zip(have, (code, acc, mult), strict=True))
+    key = np.round(acc, 9)
+    o = np.lexsort((key, code))
+    code, key, acc, mult = code[o], key[o], acc[o], mult[o]
+    new = np.flatnonzero(np.concatenate([[True], (code[1:] != code[:-1]) | (key[1:] != key[:-1])]))
+    return code[new], acc[new], np.add.reduceat(mult, new)
+
+
+def _batches(size, most: float = 2e6):
+    """Slices of items of these sizes, each of at most `most` (or one item)."""
+    a, held = 0, 0.0
+    for i, s in enumerate(size):
+        if i > a and held + s > most:
+            yield a, i
+            a, held = i, 0.0
+        held += s
+    yield a, len(size)
+
+
+def _repeats(n):
+    """(which, k): each item i n[i] times, with k counting from 0 within it."""
+    which = np.repeat(np.arange(len(n)), n)
+    return which, np.arange(len(which)) - np.repeat(np.cumsum(n) - n, n)
+
+
+def _vector_bound(caps, total: int):
+    """At least how many _vectors has for each line."""
+    return np.prod(np.sort(np.minimum(caps, total), axis=1)[:, :-1] + 1.0, axis=1)
+
+
+def _vectors(caps, total: int):
+    """(line, x): every column x of counts with this total and x <= the line's caps, line by line."""
+    line, left = np.arange(len(caps)), np.full(len(caps), total)
+    x = np.empty((len(caps), 0), dtype=np.int64)
+    rest = caps[:, ::-1].cumsum(axis=1)[:, ::-1]
+    for i in range(caps.shape[1] - 1):
+        low = np.maximum(0, left - rest[line, i + 1])
+        r, k = _repeats(np.minimum(caps[line, i], left) - low + 1)
+        v = low[r] + k
+        line, left, x = line[r], left[r] - v, np.column_stack([x[r], v])
+    return line, np.column_stack([x, left])
+
+
+def _even(caps, total: int, lf):
+    """Each line's largest -sum log x! with sum = total, x <= caps."""
+    caps, left, out, n = np.sort(caps, axis=1), np.full(len(caps), total), np.zeros(len(caps)), caps.shape[1]
+    for k in range(n):
+        x = np.minimum(caps[:, k], -(-left // (n - k)))
+        out -= lf[x]
+        left = left - x
+    return out
+
+
+def _lumped(caps, total: int, lf):
+    """Each line's smallest: the largest caps filled first."""
+    left, out = np.full(len(caps), total), np.zeros(len(caps))
+    for cap in np.sort(caps, axis=1)[:, ::-1].T:
+        x = np.minimum(cap, left)
+        out -= lf[x]
+        left = left - x
+    return out
 
 
 # --------------------------------------------------------------------- main
@@ -306,11 +361,39 @@ def _div(x: float, y: float) -> float:
 
 def chi_square_warning(m: np.ndarray) -> bool:
     """Prism flags R x C chi-square (CHI_WARNING) when at least 20 % of the
-    expected counts are below 5 or any is below 1 (verified; 2 x 2: never)."""
+    expected counts are 5 or less or any is below 1 (verified, 5 itself counted; 2 x 2: never)."""
     if m.shape == (2, 2):
         return False
     e = stats.contingency.expected_freq(m)
-    return bool((e < 5).mean() >= 0.2 or (e < 1).any())
+    return bool((e <= 5 * (1 + 1e-12)).mean() >= 0.2 or (e < 1).any())
+
+
+YATES, TREND = "YATES_CONTINUITY_CORRECTED_CHI_SQUARE_TEST", "CHI_SQUARE_TEST_FOR_TREND"
+
+
+def chi_square_yates(m: np.ndarray) -> tuple[float, bool]:
+    """Chi-square of a 2 x 2 table with Yates' continuity correction, N (|ad - bc| - N/2)^2 / (the product
+    of the margins), and whether |ad - bc| < N/2: the correction then overshoots and Prism computes the
+    formula as it stands with the status YATES_CLOSE_VALUES (verified, E-anova-posttests)."""
+    n, d = float(m.sum()), abs(float(m[0, 0] * m[1, 1] - m[0, 1] * m[1, 0]))
+    return n * (d - n / 2) ** 2 / float(np.prod(m.sum(axis=0)) * np.prod(m.sum(axis=1))), d < n / 2
+
+
+def chi_square_trend(m: np.ndarray) -> float:
+    """Cochran-Armitage chi-square for a linear trend of the proportions over the rows, scored 1, 2, 3...
+    (rows x 2 outcomes; verified against Prism 11.1)."""
+    rows, n = m.sum(axis=1), float(m.sum())
+    p = float(m[:, 0].sum()) / n
+    x = np.arange(len(m)) - float((rows * np.arange(len(m))).sum()) / n
+    return float((x * m[:, 0]).sum() ** 2 / (p * (1 - p) * (rows * x * x).sum()))
+
+
+def test_method(method: str, rows: int, cols: int) -> str:
+    """The test Prism computes for a table of this size: Yates' correction is for 2 x 2 tables and the
+    test for trend for more than two rows of two outcomes; other tables get the plain chi-square test."""
+    if (method == YATES and (rows, cols) != (2, 2)) or (method == TREND and (rows < 3 or cols != 2)):
+        return "CHI_SQUARE_TEST"
+    return method
 
 
 def contingency(params: dict, table: list[list[float]]) -> dict:
@@ -332,12 +415,12 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
         # Fisher) nor any derived measure (risk, odds, proportions), whatever the options (E-audit6, H25)
         return {"status": {"error": "INVALID_INPUT_DATA_VALUE", "warning": []},
                 "dataSummary": {"rowCount": float(nr), "colCount": float(nc)}}
-    method = calc.get("method", "FISHER_EXACT_TEST")
+    method = test_method(calc.get("method", "FISHER_EXACT_TEST"), nr, nc)
     # Prism's warnings (every Prism-saved contingency analysis, E-audit4): a chi-square test of a 2 x 2
     # table (whatever the counts) -> FISHER_TEST_IS_BETTER_THAN_CHI2_TEST; an R x C chi-square with small
     # expected counts (status CHI_WARNING) -> CHI2_TEST_EXPECTED_FREQUENCIES_TOO_SMALL; a one-tailed P
-    # (2 x 2 only: R x C is two-sided anyway) -> ONE_SIDED_P_VALUE
-    warnings = ["FISHER_TEST_IS_BETTER_THAN_CHI2_TEST"] if method != "FISHER_EXACT_TEST" and m.shape == (2, 2) else []
+    # (2 x 2 only: R x C is two-sided anyway, the test for trend too) -> ONE_SIDED_P_VALUE
+    warnings = ["FISHER_TEST_IS_BETTER_THAN_CHI2_TEST"] if method == "CHI_SQUARE_TEST" and m.shape == (2, 2) else []
     out: dict = {"status": {"error": "VALID", "warning": warnings}}
     if method == "FISHER_EXACT_TEST":
         if m.shape == (2, 2):
@@ -350,10 +433,23 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
     else:
         if not m.sum(axis=1).all() or not m.sum(axis=0).all():  # no test: Prism's error status (verified)
             which = "ROW" if not m.sum(axis=1).all() else "COLUMN"
+            if one_tailed and m.shape == (2, 2):
+                warnings.append("ONE_SIDED_P_VALUE")
             return {"status": {"error": f"INVALID_INPUT_DATA_ZERO_{which}_IN_CHISQUARE_TEST", "warning": warnings},
                     "dataSummary": {"rowCount": float(nr), "colCount": float(nc)}}
-        chi, p, df, _ = stats.chi2_contingency(m, correction=False)
-        t = {"status": "CHI_WARNING" if chi_square_warning(m) else "VALID", "chiSquared": float(chi), "df": float(df)}
+        if method == YATES:
+            chi, close = chi_square_yates(m)
+            p, df = float(stats.chi2.sf(chi, 1)), 1
+            t = {"status": "YATES_CLOSE_VALUES" if close else "VALID", "chiSquared": chi, "df": 1.0}
+            if close:
+                warnings.append("CHI2_TEST_WITH_YATES_CORRECTION_CLOSE_VALUES")
+        elif method == TREND:
+            chi = chi_square_trend(m)
+            p, df = float(stats.chi2.sf(chi, 1)), 1
+            t = {"status": "VALID", "chiSquared": chi, "df": 1.0}
+        else:
+            chi, p, df, _ = stats.chi2_contingency(m, correction=False)
+            t = {"status": "CHI_WARNING" if chi_square_warning(m) else "VALID", "chiSquared": float(chi), "df": float(df)}
         if t["status"] == "CHI_WARNING":
             warnings.append("CHI2_TEST_EXPECTED_FREQUENCIES_TOO_SMALL")
         if m.shape == (2, 2):
@@ -361,7 +457,7 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
             if one_tailed:
                 p = p / 2
         t["pValue"] = _p(p, alpha)
-        out["chiSquareTest"] = t
+        out[{YATES: "chiSquareTestYatesCorrection", TREND: "chiSquareTestForTrend"}.get(method, "chiSquareTest")] = t
     if one_tailed and m.shape == (2, 2):
         warnings.append("ONE_SIDED_P_VALUE")
     a, b, c, d = (int(v) for v in (m[0, 0], m[0, 1], m[1, 0], m[1, 1]))  # whole numbers (checked above)

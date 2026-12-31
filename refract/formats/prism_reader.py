@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import zlib
 from itertools import islice, zip_longest
 from typing import Any
 
@@ -134,6 +135,18 @@ def _columns(data: bytes, width: int | None, height: int | None):
     return columns, count
 
 
+def _cv_of_sd(subs: list[list[str]]) -> list[list[str]]:
+    """A result sheet of means and %CV: Prism stores the SD there and shows the %CV (E-row-cv).
+    In a data table the typed %CV itself is stored."""
+    def cv(mean: str, sd: str) -> str:
+        try:
+            return repr(100 * float(sd) / abs(float(mean)))
+        except (ValueError, ZeroDivisionError):
+            return ""
+
+    return [subs[0], [cv(m, s) for m, s in zip(subs[0], subs[1], strict=True)], *subs[2:]]
+
+
 def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTable:
     sheet = json.loads(arc.read(f"data/sheets/{sheet_uid}/sheet.json"))
     t = sheet["table"]
@@ -184,6 +197,8 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
         subs = take(k)
         if t["dataFormat"] == LIMITS:
             subs = limits_of(subs)
+        elif t["dataFormat"].startswith("y_cv") and t.get("format") == "view":
+            subs = _cv_of_sd(subs)
         ds = DataSet(_title(j), subs, "Y", j.get("format"), uid, j.get("fenID"), raw=j, **_cell_meta(j))
         vs = j.get("valuesStorageData")
         if isinstance(vs, dict):
@@ -207,7 +222,24 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
 
 def read_prism(path_or_bytes: str | bytes, include_results: bool = False) -> Project:
     arc = ZipArchive.from_bytes(path_or_bytes) if isinstance(path_or_bytes, bytes) else ZipArchive.open(path_or_bytes)
+    check_parts(arc)
     return read_archive(arc, include_results)
+
+
+def check_parts(arc: ZipArchive) -> None:
+    """Refuse a bundle with a damaged JSON part: some are read only when a sheet is shown. (Refract's own
+    parts are left to their readers, which do without them.)"""
+    if not arc.has("document.json"):
+        raise ValueError("it has no document.json: the file is damaged, or not a Prism document")
+    for n in arc.names():
+        if not n.endswith(".json") or n.startswith("x-refract/"):
+            continue
+        try:
+            good = isinstance(json.loads(arc.read(n)), dict)
+        except (ValueError, zlib.error):
+            good = False
+        if not good:
+            raise ValueError(f"the file is damaged: its part {n} is not readable")
 
 
 def read_archive(arc: ZipArchive, include_results: bool = False) -> Project:

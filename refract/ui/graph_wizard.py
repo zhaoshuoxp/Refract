@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QFormLayout,
     QGridLayout,
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QRadioButton,
+    QSizePolicy,
     QTabBar,
     QVBoxLayout,
     QWidget,
@@ -93,7 +93,7 @@ def thumbnail(gt: GT.GraphType) -> QIcon:
     return _THUMBS[gt.key]
 
 
-class GraphTypeDialog(QDialog):
+class GraphTypeDialog(look.Dialog):
     def __init__(self, doc, ng, parent=None, first: bool = False):
         super().__init__(parent)
         self.setWindowTitle("Choose a Graph Type" if first else "Change Graph Type")
@@ -184,12 +184,13 @@ class GraphTypeDialog(QDialog):
                 nums = [n for n, numeric in GT.variables(t) if numeric] or names
                 cb.setCurrentIndex(cb.findData(nums[min(len(nums) - 1, 0 if key == "x" else 1)]))
             cb.currentIndexChanged.connect(self._changed)
-            mf.addRow(label, cb)
+            mf.addRow(label, look.cut_titles(cb))
             self.mv_boxes[key] = cb
         self.default = QCheckBox()
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumHeight(380)
+        self.preview.setMinimumHeight(200)
+        self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)  # its picture is drawn to fit: it does not hold the size
         self.preview.setObjectName("graphPreview")
         self.preview.setStyleSheet("QLabel#graphPreview { background: white; border-radius: 6px; }")
         top = QHBoxLayout()
@@ -325,7 +326,7 @@ class GraphTypeDialog(QDialog):
             self.preview.setText(f"Cannot draw this yet: {e}")
             return
         lay = qt.layout(g)
-        w, h = max(self.preview.width(), 400) - 20, max(self.preview.height(), 380) - 20
+        w, h = max(self.preview.width(), 400) - 20, max(self.preview.height(), 200) - 20
         k = min(w / lay.width, h / lay.height, 1.7)
         dpr = self.devicePixelRatioF()
         img: QImage = qt.to_image(g, k * dpr, lay=lay)
@@ -349,4 +350,21 @@ def run_wizard(window, view, first: bool = False) -> bool:
         defaults = user_defaults()
         defaults[view.ng.table.kind] = {"style": key, "error": plot, "options": options}
         look.set_setting(DEFAULT_KEY, json.dumps(defaults))
-    return window.doc.set_native_options(view.ng, style=key, error=plot or "", options=options)
+    more = {} if key == view.ng.style else _scheme_kept(view.ng, key)
+    return window.doc.set_native_options(view.ng, style=key, error=plot or "", options=options, **more)
+
+
+def _scheme_kept(ng, key: str) -> dict:
+    """The format of a graph that has its colour scheme's colours alone, for the new type: what a scheme colours
+    (fills, or symbols and lines) depends on the type."""
+    from ..render import schemes
+    from . import schemes_dialog as SD
+
+    fmt, colors = ng.format or {}, SD.all_schemes().get((ng.format or {}).get("scheme"))
+    if not colors:
+        return {}
+    was, now = (schemes.for_new(ng.table.kind, k, len(ng.table.datasets), colors) for k in (ng.style, key))
+    parts = ("sets", "slices")
+    if any(fmt.get(k) != was.get(k) for k in parts):
+        return {}
+    return {"format": {**{k: v for k, v in fmt.items() if k not in parts}, **now}}

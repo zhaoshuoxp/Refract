@@ -117,12 +117,15 @@ def _fits(project: Project) -> Iterator[tuple]:
         names = eq.get("parameters")
         if not names or not eq.get("definition"):
             continue
-        try:
-            model = Model(eq["definition"], names)
+        first = next(iter((((a.parameters["content"]["model"]).get("initialValues")) or {}).values()), None) or []
+        at = {((e.get("dataSet") or {}).get("col") or {}).get("idx") for e in first} if "<" in eq["definition"] else {0}
+        try:  # (a definition with <A> prefixes is another curve for each data set)
+            models = [Model(eq["definition"], names, d) for d in sorted(i for i in at if isinstance(i, int))]
         except (ValueError, SyntaxError):
             continue
         for found in _parameters(a.results, set(names)):
-            yield model, [found[n] for n in names]
+            for model in models:
+                yield model, [found[n] for n in names]
 
 
 def _parameters(o, names: set[str]) -> Iterator[dict[str, float]]:

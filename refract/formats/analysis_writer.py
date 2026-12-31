@@ -8,6 +8,10 @@ views itself when it saves.
 
 from __future__ import annotations
 
+import csv
+import io
+import json
+
 from . import bundle as B
 from .bundle_builder import new_token, new_uid
 from .zipio import ZipArchive
@@ -57,7 +61,13 @@ SCHEMA = {
     "K_MEANS_CLUSTERING": "analyses/k_means/parameters.schema.json",
     "EXTRACT_REARRANGE": "analyses/extract_rearrange/parameters.schema.json",
     "THREE_WAY_ANOVA": "analyses/three_way_anova/parameters.schema.json",
+    "PLOT_FUNCTION": "analyses/generate_curve/parameters.schema.json",
+    "SIMULATE_COLUMN_DATA": "analyses/simulate_column_data/parameters.schema.json",
+    "SIMULATE_CONTINGENCY_TABLE": "analyses/simulate_contingency_table/parameters.schema.json",
 }
+
+# analyses that read no table: they make one (Prism writes them without input sheets and data sets)
+NO_INPUT = {"PLOT_FUNCTION", "SIMULATE_COLUMN_DATA", "SIMULATE_CONTINGENCY_TABLE"}
 
 
 # parameters.json "version" Prism 11.1 writes per class (local corpus). Older
@@ -84,16 +94,36 @@ VERSION = {
 MIN_VERSION = {"HIERARCHICAL_CLUSTERING": (10, 3, 0, 0), "K_MEANS_CLUSTERING": (10, 3, 0, 0)}
 
 
-def _fill_control(content: dict, inputs: list[dict]) -> None:
-    """Point postTests...controlID at the input data set with that idx
-    (uid and title must name a real data set, or Prism resets the post tests)."""
+def _fill_compared(content: dict, inputs: list[dict], row_titles: list[str]) -> None:
+    """Point the control and the chosen pairs of postTests at the input data sets with their idx
+    (uid and title must name a real data set, or Prism resets the post tests), and give a row
+    named there its title. The indices count among the analysed data sets, not the table's."""
     try:
-        col = content["postTests"]["pairwiseTests"]["pairwiseDesign"]["controlID"]["col"]
+        design = content["postTests"]["pairwiseTests"]["pairwiseDesign"]
     except (KeyError, TypeError):
         return
-    i = col.get("idx", 0)
-    if isinstance(i, int) and 0 <= i < len(inputs):  # None: a deleted control, left unresolved
-        col.update(idx=i, title=inputs[i]["title"], uid=inputs[i]["uid"])
+    if not isinstance(design, dict):
+        return
+    pairs = [q for p in design.get("selectedPairIDList") or [] if isinstance(p, list) for q in p]
+    for ref in [design.get("controlID"), *pairs]:
+        col, row = (ref.get("col"), ref.get("row")) if isinstance(ref, dict) else (None, None)
+        if isinstance(col, dict):
+            i = col.get("idx", 0)
+            if isinstance(i, int) and 0 <= i < len(inputs):  # None: a deleted control, left unresolved
+                col.update(idx=i, title=inputs[i]["title"], uid=inputs[i]["uid"])
+        if isinstance(row, dict) and isinstance(row.get("idx"), int) and 0 <= row["idx"] < len(row_titles):
+            if row_titles[row["idx"]]:
+                row["title"] = row_titles[row["idx"]]
+            else:
+                row.pop("title", None)
+
+
+def _row_titles(arc: ZipArchive, table: dict) -> list[str]:
+    """The row titles of a data sheet's table ("" where there is none)."""
+    if not table.get("rowTitlesDataSet") or not arc.has(f"data/tables/{table.get('uid')}/data.csv"):
+        return []
+    text = arc.read(f"data/tables/{table['uid']}/data.csv").decode("utf-8", "replace")
+    return [r[0] if r else "" for r in csv.reader(io.StringIO(text, newline=""))]
 
 
 def _fill_x_control(content: dict, table: dict, set_title) -> None:
@@ -115,13 +145,21 @@ def _fill_x_control(content: dict, table: dict, set_title) -> None:
 def _fill_col_refs(content, uids: list[str], set_title) -> None:
     """Complete every data-set reference {"col": {"idx": i, ...}} (i >= 0) in
     the parameters with that data set's title and uid (Prism resets
-    references that do not name a real data set)."""
+    references that do not name a real data set), and the variables of a group
+    named by its level ({"var": {"response": ..., "factorList": [{"var": ...}]}})."""
     if isinstance(content, dict):
+        group = content.get("var")
+        if isinstance(group, dict) and isinstance(group.get("factorList"), list):
+            for v in [group.get("response"), *((e or {}).get("var") for e in group["factorList"])]:
+                if isinstance(v, dict) and isinstance(v.get("idx"), int) and 0 <= v["idx"] < len(uids):
+                    v.update(title=set_title(uids[v["idx"]]), uid=uids[v["idx"]])
         col = content.get("col")
         if isinstance(col, dict) and isinstance(col.get("idx"), int) and 0 <= col["idx"] < len(uids) \
-                and "uid" not in col:  # the post-test control is already resolved (_fill_control)
+                and "uid" not in col:  # (what is compared is already resolved: _fill_compared)
             u = uids[col["idx"]]
             col.update(title=set_title(u), uid=u)
+        elif isinstance(col, dict) and col.get("uid") in uids and "title" in col:  # renamed since
+            col["title"] = set_title(col["uid"])
         for v in content.values():
             _fill_col_refs(v, uids, set_title)
     elif isinstance(content, list):
@@ -163,6 +201,16 @@ def all_data_inputs(arc: ZipArchive, uid: str) -> list[str] | None:
     sets = list(B.get_json(arc, f"data/sheets/{ins[0]['uid']}/sheet.json")["table"].get("dataSets", []))
     want = _inputs(arc, sets, sets)
     return None if s.get("inputDataSets") == want else sets
+
+
+def inputs_changed(arc: ZipArchive, uid: str, sets: list[str]) -> bool:
+    """Whether an analysis's sheet lists other data sets than `sets`, or lists them by former titles or letters."""
+    s = B.get_json(arc, f"analyses/{uid}/sheet.json")
+    ins = s.get("inputSheets") or []
+    name = f"data/sheets/{ins[0]['uid']}/sheet.json" if ins else ""
+    if not arc.has(name):
+        return False
+    return s.get("inputDataSets") != _inputs(arc, list(B.get_json(arc, name)["table"].get("dataSets", [])), sets)
 
 
 def set_inputs(arc: ZipArchive, uid: str, sets: list[str], *, fixed: bool = False) -> None:
@@ -246,21 +294,24 @@ def empty_stale(arc: ZipArchive, seeds: list[str], keep=()) -> tuple[set[str], l
     return seen, touched
 
 
-def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet_uid: str,
+def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet_uid: str | None,
                  dataset_uids: list[str] | None = None, title: str | None = None,
                  schema_id: str | None = None) -> str:
     doc = B.get_json(arc, "document.json")
-    sheet = B.get_json(arc, f"data/sheets/{data_sheet_uid}/sheet.json")
-    t = sheet["table"]
-    sets = dataset_uids if dataset_uids is not None else list(t["dataSets"])
+    inputs, sheets_in = [], []
+    if analysis_class not in NO_INPUT:
+        sheet = B.get_json(arc, f"data/sheets/{data_sheet_uid}/sheet.json")
+        t = sheet["table"]
+        sets = dataset_uids if dataset_uids is not None else list(t["dataSets"])
 
-    def set_title(u):
-        return _set_title(arc, u)
+        def set_title(u):
+            return _set_title(arc, u)
 
-    inputs = _inputs(arc, list(t["dataSets"]), sets)
-    _fill_control(content, inputs)
-    _fill_x_control(content, t, set_title)
-    _fill_col_refs(content, list(t["dataSets"]), set_title)
+        inputs = _inputs(arc, list(t["dataSets"]), sets)
+        _fill_compared(content, inputs, _row_titles(arc, t))
+        _fill_x_control(content, t, set_title)
+        _fill_col_refs(content, list(t["dataSets"]), set_title)
+        sheets_in = [{"uid": data_sheet_uid, "title": sheet.get("title", "")}]
     fens = [B.get_json(arc, f"analyses/{a}/sheet.json")["fenID"] for a in doc["sheets"].get("analyses", [])
             if arc.has(f"analyses/{a}/sheet.json")]
     uid = new_uid()
@@ -268,10 +319,11 @@ def add_analysis(arc: ZipArchive, analysis_class: str, content: dict, data_sheet
     base = f"analyses/{uid}"
     B.put_json(arc, f"{base}/sheet.json", {
         "@class": "AnalysisSheet", "uid": uid, "fenID": (max(fens) + 1) if fens else 0, "title": title,
-        "$id": "analyses/sheet.schema.json", "analysisClass": analysis_class, "isAllDataAnalyzed": dataset_uids is None,
+        "$id": "analyses/sheet.schema.json", "analysisClass": analysis_class,
+        "isAllDataAnalyzed": dataset_uids is None and analysis_class not in NO_INPUT,
         "minRequiredVersion": dict(zip(("major", "minor", "subminor", "build"), MIN_VERSION.get(analysis_class, (0, 0, 0, 0)))),
         "resultSheets": [], "inputDataSets": inputs,
-        "inputSheets": [{"uid": data_sheet_uid, "title": sheet.get("title", "")}],
+        "inputSheets": sheets_in,
     })
     B.put_json(arc, f"{base}/parameters.json", {
         "@class": "AnalysisParameters", "$id": schema_id or SCHEMA[analysis_class], "version": VERSION.get(analysis_class, "0.0.0"), "content": content})
@@ -296,17 +348,59 @@ def set_parameters(arc: ZipArchive, uid: str, content: dict) -> None:
     base = f"analyses/{uid}"
     sheet = B.get_json(arc, f"{base}/sheet.json")
     inputs = [i for i in sheet.get("inputDataSets") or [] if isinstance(i, dict) and "uid" in i]
-    if inputs:
-        _fill_control(content, inputs)
     src = next((f"data/sheets/{i['uid']}/sheet.json" for i in sheet.get("inputSheets") or []
                 if isinstance(i, dict) and i.get("uid")), None)
     if src and arc.has(src):
         table = B.get_json(arc, src).get("table") or {}
+        if inputs:
+            _fill_compared(content, inputs, _row_titles(arc, table))
         _fill_x_control(content, table, lambda u: _set_title(arc, u))
         _fill_col_refs(content, list(table.get("dataSets") or []), lambda u: _set_title(arc, u))
     B.edit_json(arc, f"{base}/parameters.json", lambda p: p.__setitem__("content", content))
     arc.put(f"{base}/parameters.dt", new_token().encode())
     empty_results(arc, uid)
+
+
+def refresh_titles(arc: ZipArchive, uid: str) -> bool:
+    """Name the data sets and rows in an analysis's stored parameters by their present titles; whether any changed."""
+    name = f"analyses/{uid}/parameters.json"
+    if not arc.has(name):
+        return False
+    sheet = B.get_json(arc, f"analyses/{uid}/sheet.json")
+    src = next((f"data/sheets/{i['uid']}/sheet.json" for i in sheet.get("inputSheets") or []
+                if isinstance(i, dict) and i.get("uid")), None)
+    if not src or not arc.has(src):
+        return False
+    table = B.get_json(arc, src).get("table") or {}
+    titles = {u: _set_title(arc, u) for u in [*table.get("dataSets", []), table.get("xDataSet")] if u}
+    params = B.get_json(arc, name)
+    changed = False
+
+    def walk(o, rows):
+        nonlocal changed
+        if isinstance(o, dict):
+            row = o.get("row")
+            title = titles.get(o.get("uid")) if isinstance(o.get("uid"), str) else None
+            if title is not None and "idx" in o and o.get("title", title) != title:
+                o["title"], changed = title, True
+            if rows and isinstance(row, dict) and isinstance(row.get("idx"), int) and 0 <= row["idx"] < len(rows) \
+                    and rows[row["idx"]] and row.get("title", "") != rows[row["idx"]]:
+                row["title"], changed = rows[row["idx"]], True
+            for v in o.values():
+                walk(v, rows)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, rows)
+
+    content = params.get("content")
+    if isinstance(content, dict):
+        walk({k: v for k, v in content.items() if k != "postTests"}, [])
+        if content.get("postTests"):
+            walk(content["postTests"], _row_titles(arc, table) if '"row"' in json.dumps(content["postTests"]) else [])
+    if changed:
+        B.put_json(arc, name, params)
+        arc.put(f"analyses/{uid}/parameters.dt", new_token().encode())
+    return changed
 
 
 def remove_analysis(arc: ZipArchive, uid: str) -> None:

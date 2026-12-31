@@ -226,11 +226,38 @@ def _inverse(yv, ym, slope, tc, syx, sxx, m, c0, level):
     q = -(qb + math.copysign(sq, qb)) / 2
     roots = [q / qa, qc / q] if q != 0 else [0.0, 0.0]
     r1, r2 = sorted(m + r for r in roots)
-    if qa > 0:
-        return xv, {"lower": r1, "upper": r2, "level": level}
+    return xv, _beside(xv, r1, r2, qa > 0, level)
+
+
+def _beside(xv, r1, r2, bounded: bool, level) -> dict:
+    """The part of a Fieller set that holds the estimate: between the roots, or a half-line beyond one."""
+    if bounded:
+        return {"lower": r1, "upper": r2, "level": level}
     if xv >= r2:
-        return xv, {"lower": r2, "upper": "+inf", "level": level}
-    return xv, {"lower": "-inf", "upper": r1, "level": level}
+        return {"lower": r2, "upper": "+inf", "level": level}
+    return {"lower": "-inf", "upper": r1, "level": level}
+
+
+# Whether the intervals of X of a line forced through a point are Prism's. Its rule is known (22 intervals,
+# E-reg), but it subtracts distances from the point from positions on the X axis, so the interval depends on
+# where X has its zero (a line forced through the origin gets an X intercept of 0 "between -2.6 and 2.1").
+# Refract reports the interval that follows from the slope's, and says in a note what Prism reports.
+PRISM_FORCED_X = False
+
+
+def _forced_inverse(xv, slope, tc, syx, xa, x0, level) -> dict:
+    """Prism's interval of X where a line forced through X = x0 has some Y; xv: the estimate."""
+    n, u = len(xa), float(np.mean(xa)) - x0
+    k = (tc * syx / slope) ** 2
+    g = k / float(((xa - x0) ** 2).sum())
+    inside = (xv - u) ** 2 / float(((xa - np.mean(xa)) ** 2).sum()) + (1 - g) / n
+    if inside < 0 or g == 1:
+        return {"lower": "-inf", "upper": "+inf", "level": level}
+    half = math.sqrt(k * inside)
+    r1, r2 = sorted(((xv - g * u - half) / (1 - g), (xv - g * u + half) / (1 - g)))
+    if g > 1 and r1 < xv < r2:
+        return {"lower": r1, "upper": r2, "level": level}
+    return _beside(xv, r1, r2, g < 1, level)
 
 
 def runs_count_cdf(runs: int, n1: int, n2: int) -> float:
@@ -329,7 +356,7 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
     x0 = float(model_p.get("fixedPoint", {}).get("x", 0.0))
     y0f = float(model_p.get("fixedPoint", {}).get("y", 0.0))
     avg = params.get("data", {}).get("handleReplicatesAs", "AVERAGE") == "AVERAGE"
-    models, pts = {}, []
+    models, pts, notes = {}, [], []
     for i, subs in enumerate(y_sets):
         xa, ya, skipped = _points(x, subs, avg)
         pts.append((xa, ya))
@@ -379,17 +406,30 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
         f = (slope / se_s) ** 2
 
         xi, xci = _inverse(0.0, ym, slope, tc, syx, sxx, m, c0, level)
+        def of_x(name, xv, ci, i=i, slope=slope, tc=tc, syx=syx, xa=xa):
+            """The interval of an X found from the line, in Prism's way or with a note of it."""
+            if not fixed or slope == 0 or no_spread(xa):
+                return ci
+            theirs = _forced_inverse(xv, slope, tc, syx, xa, x0, level)
+            if PRISM_FORCED_X:
+                return theirs
+            low, high = (v if isinstance(v, str) else f"{v:.4g}" for v in (theirs["lower"], theirs["upper"]))
+            notes.append(f"{titles[i]}: the interval of the {name} follows from that of the slope. Prism reports {low} to {high}, "
+                         "from a formula that depends on where X has its zero.")
+            return ci
+
         parameters = {
             "Slope": {"estimate": slope, "se": se_s, "ci": {"lower": slope - tc * se_s, "upper": slope + tc * se_s, "level": level},
                       "significanceTest": {"status": "VALID", "f": f, "dfNumerator": 1.0, "dfDenominator": float(df),
                                            "pValue": _p(stats.f.sf(f, 1, df))}},
             "Y-intercept": {"estimate": icpt, "se": se_i, "ci": {"lower": icpt - tc * se_i, "upper": icpt + tc * se_i, "level": level}},
-            "X-intercept": {"estimate": xi, "se": "undefined", "ci": xci},
+            "X-intercept": {"estimate": xi, "se": "undefined", "ci": of_x("X intercept", xi, xci)},
         }
         y0 = calc.get("xCI", {}).get("y", 0.0)
         if calc.get("xCI", {}).get("enabled", True) and y0 != 0:
             xv, xvci = _inverse(y0, ym, slope, tc, syx, sxx, m, c0, level)
-            parameters["X value when Y"] = {"name": f"X when Y={y0:g}", "estimate": xv, "se": "undefined", "ci": xvci}
+            parameters["X value when Y"] = {"name": f"X when Y={y0:g}", "estimate": xv, "se": "undefined",
+                                             "ci": of_x(f"X where Y = {y0:g}", xv, xvci)}
         xq = calc.get("yCI", {}).get("x", 0.0)
         if calc.get("yCI", {}).get("enabled", True) and xq != 0:
             yv = icpt + slope * xq
@@ -414,7 +454,32 @@ def linear_regression(params: dict, x, y_sets: list, titles: list[str], level: f
     out = {"status": {"error": "VALID", "warning": []}, "models": models}
     if calc.get("modelComparisonTest") and len(pts) > 1 and not fixed:
         out["modelComparisonTests"] = compare_lines(pts)
+    if notes:
+        out["_notes"] = notes
+    if calc.get("interpolation"):
+        t = _read_x(models, x, y_sets, titles, avg)
+        if t is not None:
+            out["_tables"] = {"Interpolated X values": t}
     return out
+
+
+def _read_x(models: dict, x, y_sets: list, titles: list[str], avg: bool) -> dict | None:
+    """The X where each data set's line reaches every Y that has no X of its own, one below the other, each
+    Y in its data set's column; empty cells leave no row (verified). Prism gives no interval here."""
+    rows = []
+    for i, subs in enumerate(y_sets):
+        pars = models[f"col{i}"]["value"]["model"].get("parameters") or {}
+        slope, icpt = ((pars.get(k) or {}).get("estimate") for k in ("Slope", "Y-intercept"))
+        for r in range(max((len(s) for s in subs), default=0)):
+            if x is not None and r < len(x) and x[r] is not None and math.isfinite(x[r]):
+                continue
+            ys = [float(s[r]) for s in subs if r < len(s) and s[r] is not None and math.isfinite(s[r])]
+            for y in [float(np.mean(ys))] if avg and ys else ys:
+                there = isinstance(slope, float) and isinstance(icpt, float) and slope != 0
+                row: list = [(y - icpt) / slope if there else None, *([None] * len(titles))]
+                row[1 + i] = y
+                rows.append(row)
+    return {"columns": ["X", *(f"{t}(Entered)" for t in titles)], "rows": rows, "row_titles": None} if rows else None
 
 
 def _perfect_line(slope, icpt, df, fixed, n, skipped, avg, n_subs, level) -> dict:

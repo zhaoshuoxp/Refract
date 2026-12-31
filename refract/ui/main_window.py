@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from ..formats.pzfx_writer import PzfxUnsupported
 from ..stats import catalog
+from ..stats import inputs as INP
 from . import look
 from .analyze import AnalyzeDialog, ParametersDialog, parameters_dialog
 from .arrange_commands import ArrangeCommands
@@ -53,6 +54,9 @@ QUICK_FITS = [("linear", "fit_line"), ("spline", "fit_curve"), ("nonlinear", "fi
               ("interpolate", "interpolate")]  # the analyses with a button of their own (XY tables)
 GREEK = "αβγδεζηθικλμνξοπρστυφχψω"
 SYMBOLS = ["ΔΣΩΦΨΘΛΠΓ", "±×÷≤≥≠≈∞√∫", "°′″µÅ‰†‡§•", "←→↑↓↔"]
+
+# what building an analysis's parameters raises when the dialog's values do not go with the table
+REFUSED = (ValueError, LookupError, TypeError, ArithmeticError, NotImplementedError)
 
 
 class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommands, QMainWindow):
@@ -143,6 +147,8 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.a_new = self._action("New Project…", self.new_project_dialog, QKeySequence.New, "new_project")
         self.a_new_table = self._action("New Data Table…", self.new_table_dialog, "Ctrl+T", "new_table")
         self.a_new_table.setIconText("New Table")
+        self.a_curve = self._action("Generate a Curve…", self.generate_curve)
+        self.a_simulate = self._action("Simulate Data…", self.simulate_data)
         self.a_open = self._action("Open…", self.open_dialog, QKeySequence.Open, "open")
         self.a_save = self._action("Save", self.save, QKeySequence.Save, "save")
         self.a_save_as = self._action("Save As…", self.save_as_dialog, QKeySequence.SaveAs, "save_as")
@@ -290,6 +296,9 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         m = self.menuBar().addMenu("&Analysis")
         m.addAction(self.a_analyze)
         m.addAction(self.a_params)
+        m.addSeparator()
+        m.addAction(self.a_curve)
+        m.addAction(self.a_simulate)
         m = self.menuBar().addMenu("&Graph")
         m.addAction(self.a_new_graph)
         m.addAction(self.a_graph_type)
@@ -591,6 +600,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
 
     def _popup(self, menu, pos) -> None:
         menu.exec(pos)
+        menu.deleteLater()
 
     def _fold(self, keep) -> None:
         for i in range(self.nav.topLevelItemCount()):
@@ -635,9 +645,9 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         if self._exec(d):
             try:
                 self.analyze(table, key, d.values(), sets)
-            except ValueError as e:
+            except REFUSED as e:
                 self._select_after = None
-                QMessageBox.warning(self, APP_NAME, f"The analysis was not created: {e}")
+                self._say_refused("The analysis was not created", e)
 
     def delete_sheet(self) -> bool:
         """Delete the shown graph, layout or analysis made in Refract (Undo brings it back)."""
@@ -973,9 +983,9 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         if p.exec():
             try:
                 self.analyze(table, choice.key, p.values(), sets)
-            except ValueError as e:  # parameters that cannot be used (e.g. expected values that are not numbers)
+            except REFUSED as e:  # parameters that cannot be used (e.g. expected values that are not numbers)
                 self._select_after = None
-                QMessageBox.warning(self, APP_NAME, f"The analysis was not created: {e}")
+                self._say_refused("The analysis was not created", e)
 
     def rename_table_dialog(self) -> None:
         from PySide6.QtWidgets import QInputDialog
@@ -993,12 +1003,24 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
     def change_parameters(self, analysis=None) -> None:
         v = self.current_view()
         a = analysis or (v.analysis if isinstance(v, ResultView) else None)
+        if a is not None and a.analysis_class in INP.NO_INPUT:
+            from . import generate
+
+            d = generate.change_dialog(a.analysis_class, a.parameters.get("content") or {}, self)
+            if d.exec():
+                self.doc.set_content(a, generate.changed_content(d))
+            return
         p = parameters_dialog(self.doc, a, self)
         if p is not None and p.exec():
             try:
                 self.doc.set_parameters(a, p.choice, p.values(), p.shown)
-            except ValueError as e:
-                QMessageBox.warning(self, APP_NAME, f"The parameters were not changed: {e}")
+            except REFUSED as e:
+                self._say_refused("The parameters were not changed", e)
+
+    def _say_refused(self, what: str, e: Exception) -> None:
+        from ..stats.errors import message
+
+        QMessageBox.warning(self, APP_NAME, f"{what}: {message(e)}")
 
     def _where_now(self, ref):
         """The shown sheet's place after sheets were added or taken away before it."""
@@ -1225,7 +1247,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         from . import schemes_dialog as SD
 
         m = self.colors_menu
-        m.clear()
+        look.empty_menu(m)
         v = self._graph_view()
         recent = SD.recent()
         if recent:
@@ -1283,16 +1305,14 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
 
     def _default_graph_format(self, ng) -> dict | None:
         """A new Refract graph's colours from the default colour scheme."""
+        from ..render import schemes
         from . import schemes_dialog as SD
 
         name = SD.default_scheme()
         if name is None:
             return None
-        colors = SD.all_schemes()[name]
-        bars = ng.table.kind == "grouped" or ng.style == "bars"
-        return {"scheme": name, "sets": {str(i): ({"fill": c} if bars else {"fill": c, "color": c})
-                                         for i, c in ((i, colors[i % len(colors)])
-                                                      for i in range(len(ng.table.datasets)))}}
+        return {"scheme": name, **schemes.for_new(ng.table.kind, ng.style, len(ng.table.datasets),
+                                                  SD.all_schemes()[name])}
 
     def apply_scheme(self, name: str) -> bool:
         from ..render import schemes
@@ -1432,7 +1452,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         from PySide6.QtWidgets import QInputDialog
 
         from ..render import magic
-        from .magic_dialog import save_template
+        from .magic_dialog import save_template, templates
 
         v = self._graph_view()
         if v is None or v.graph is None:
@@ -1440,6 +1460,8 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         name, ok = QInputDialog.getText(self, "Save Style Template", "Name of the template:",
                                         text=v.graph.title or "My style")
         if not ok or not name.strip():
+            return False
+        if name.strip() in templates() and not look.may_replace(self, "another style template", name.strip()):
             return False
         save_template(name.strip(), magic.style_of(v.graph, v.canvas.lay))
         self.statusBar().showMessage(f"Saved the style template \u201c{name.strip()}\u201d (Graph \u25b8 Magic)", 8000)
@@ -1679,6 +1701,32 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.doc.add_table(table, graph_style=self.new_graph_style)  # "": its graph sheet asks how to graph it
         self.statusBar().showMessage(f"Added {table.title}")
 
+    def generate_curve(self) -> None:
+        """New XY tables of a curve computed from an equation, each with its graph (a line)."""
+        from .generate import CurveDialog
+
+        d = CurveDialog(parent=self)
+        if d.exec():
+            self._add_made(d.tables(), "xy_line")
+
+    def simulate_data(self) -> None:
+        from .generate import SimulateDialog
+
+        d = SimulateDialog(parent=self)
+        if d.exec():
+            self._add_made(d.tables(), None)
+
+    def _add_made(self, tables, graph_style: str | None) -> None:
+        if self.doc is None:
+            self.set_document(Document.new())
+        n = max((i for i, t in enumerate(self.doc.project.tables) if not t.is_result), default=-1) + 1
+        self.doc.undo.beginMacro(f"New table: {tables[0].title}")
+        for t in tables:
+            self._select_after = ("tables", n)
+            self.doc.add_table(t, graph_style=graph_style)
+        self.doc.undo.endMacro()
+        self.statusBar().showMessage(f"Added {', '.join(t.title for t in tables)}")
+
     def new_table_dialog(self) -> None:
         title = self.doc.next_table_title() if self.doc is not None else "Data 1"
         d = NewTableDialog(title, self, new_project=self.doc is None)
@@ -1758,6 +1806,8 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         if self.doc is None or not self.doc.can_save():
             return False if self.doc is None else self.save()
         self.settle()
+        if self.doc.is_pzfx and not prism_only and self.doc.pzfx_blockers():  # a .pzfx copy could not hold them either
+            prism_only = True
         base = os.path.splitext(self.doc.path)[0] if self.doc.path else ""
         if self.doc.is_pzfx and not prism_only:
             filters = f"{PZFX_FILTER};;{PRISM_FILTER}"
@@ -1793,11 +1843,22 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             return
         name = v.nl.title if isinstance(v, NativeLayoutView) else (
             self.doc.project.layouts[v.index].title if isinstance(v, PrismLayoutView) else v.graph.title)
-        path, _ = QFileDialog.getSaveFileName(self, "Export", f"{name or 'graph'}.pdf",
-                                              "PDF (*.pdf);;SVG (*.svg);;PNG, 300 dpi (*.png)")
-        if path:
+        path, kind = QFileDialog.getSaveFileName(self, "Export", f"{name or 'graph'}.pdf",
+                                                 "PDF (*.pdf);;SVG (*.svg);;PNG, 300 dpi (*.png)")
+        if not path:
+            return
+        if not path.lower().endswith((".pdf", ".svg", ".png", ".tif", ".tiff", ".jpg", ".jpeg", ".bmp")):
+            path += next((e for e in (".svg", ".png") if e in kind), ".pdf")  # the format chosen in the dialog
+            if os.path.exists(path) and QMessageBox.question(
+                    self, "Export", f"{os.path.basename(path)} already exists. Replace it?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+        try:
             v.export(path)
-            self.statusBar().showMessage(f"Exported {os.path.basename(path)}")
+        except OSError as e:
+            QMessageBox.warning(self, "Export", f"The file was not written:\n{e}")
+            return
+        self.statusBar().showMessage(f"Exported {os.path.basename(path)}")
 
     def export_scripts_dialog(self, out_dir: str | None = None) -> None:
         """The shown data table as CSV with scripts that reproduce its analyses

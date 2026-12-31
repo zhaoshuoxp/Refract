@@ -238,7 +238,7 @@ def _cox():
 
 def test_cox_baseline_without_an_effect_is_kaplan_meier(monkeypatch):
     time, dead, x = _cox()
-    monkeypatch.setattr(cox, "_subjects", lambda *_: (time, dead, x[:, None], list(range(30)), ["x"], 30, None))
+    monkeypatch.setattr(cox, "_subjects", lambda *_: (time, dead, x[:, None], list(range(30)), ["x"], 30, []))
     out = cox.residuals({"model": {}}, [], ["x"], {"parameters": {"x": {"estimate": 0.0}}})
     km, want = 1.0, [1.0]
     for u in sorted(time[dead == 1]):
@@ -256,7 +256,7 @@ def test_cox_baseline_without_an_effect_is_kaplan_meier(monkeypatch):
 
 def test_cox_residuals_need_the_fit_of_these_data(monkeypatch):
     time, dead, x = _cox()
-    monkeypatch.setattr(cox, "_subjects", lambda *_: (time, dead, x[:, None], list(range(30)), ["x"], 30, None))
+    monkeypatch.setattr(cox, "_subjects", lambda *_: (time, dead, x[:, None], list(range(30)), ["x"], 30, []))
     with pytest.raises(ValueError, match="no fit"):
         cox.residuals({"model": {}}, [], ["x"], {"parameters": {}})
 

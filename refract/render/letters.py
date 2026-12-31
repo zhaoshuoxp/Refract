@@ -120,7 +120,7 @@ def add(g: Graph, t, sets: list[int] | None, found: tuple, options: dict | None)
                 continue
             x = s.xs[r]
         else:
-            x = s.xs[0] if uids and s.xs else float(c)
+            x = s.xs[0] if uids and s.xs and not g.dividers else build.group_centre(g, s, c)
         top = build._top_near(g, x, x)
         if top is None or ext is None or (log and top <= 0):
             continue

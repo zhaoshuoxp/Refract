@@ -511,7 +511,8 @@ def lsmeans_centred(cells, items, interaction: bool):
 def compare(cells, design: str, means_design: str, method: str, pair_design: str = "ALL_VS_ALL",
             mc_type: str = "STATISTICAL", alpha: float = 0.05, control: int = 0, row_titles=None, col_titles=None,
             ms_error: float | None = None, df_error: float | None = None, discovery_level: float = 0.05,
-            subjects=None, interaction: bool = True, rm_pooled: bool = False, mixed_fit: dict | None = None) -> dict:
+            subjects=None, interaction: bool = True, rm_pooled: bool = False, mixed_fit: dict | None = None,
+            selected: list[tuple[int, int]] | None = None, fdr_test: str = "BENJAMINI_KRIEGER_YEKUTIELI") -> dict:
     """Two-way post tests. Ordinary designs: least-squares (predicted) means
     with the pooled residual MS; Var(LS mean) = MS * mean_over_levels(1/n)/levels.
     Repeated factor of an RM design: paired differences over all subjects
@@ -568,7 +569,13 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
         est_v, cov = lsmeans(cells, items, interaction)
         est = [float(v) for v in est_v]
     fams = _families(means_design, nr, nc, k)
-    fam_pairs = [[(f[a], f[b]) for a, b in MC.pairs(len(f), pair_design, control)] for f in fams]
+    if pair_design == "SELECTED_VS_SELECTED":  # the pairs chosen, by their place among the items
+        chosen = [(a, b) for a, b in selected or [] if a != b and 0 <= a < k and 0 <= b < k]  # in the order given
+        fam_pairs = [fp for f in fams if (fp := [pr for pr in chosen if pr[0] in f and pr[1] in f])]
+        if not fam_pairs:
+            raise ValueError("two-way ANOVA: none of the selected pairs can be compared")
+    else:
+        fam_pairs = [[(f[a], f[b]) for a, b in MC.pairs(len(f), pair_design, control)] for f in fams]
     prs = [pr for fp in fam_pairs for pr in fp]
     raw = []
     pair_stats: dict = {}
@@ -579,6 +586,12 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
     def constant(d, a, b) -> str | None:
         """'zero' / 'flat' when the paired differences d do not vary (all 0 / a nonzero constant)."""
         return differences_kind(b, a)  # per pair, as the paired t test (numeric, H10)
+
+    def few(pr, a, b) -> None:
+        """A pair without the values for a test: its means and their difference, None where there is no value."""
+        ma, mb = (float(v.mean()) if len(v) else None for v in (a, b))
+        too_few[pr] = None if ma is None or mb is None else ma - mb
+        pair_stats[pr] = ((None if ma is None else ma + ref, len(a)), (None if mb is None else mb + ref, len(b)))
 
     for i, j in prs:
         diff = est[i] - est[j]
@@ -596,8 +609,7 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
                 ok = ~np.isnan(a) & ~np.isnan(b)
                 d = a[ok] - b[ok]
                 if len(d) < 2:
-                    too_few[(i, j)] = float(d.sum())
-                    pair_stats[(i, j)] = ((float(a[ok].sum()) + ref, int(ok.sum())), (float(b[ok].sum()) + ref, int(ok.sum())))
+                    few((i, j), a[ok], b[ok])
                     continue
                 se, df = float(d.std(ddof=1) / math.sqrt(len(d))), float(len(d) - 1)
                 kind = constant(d, a[ok], b[ok])
@@ -617,6 +629,9 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
                 df = float(wc_df)
             else:  # different subjects: Welch (on the available values)
                 a, b = a[~np.isnan(a)], b[~np.isnan(b)]
+                if min(len(a), len(b)) < 2:
+                    few((i, j), a, b)
+                    continue
                 va, vb = a.var(ddof=1) / len(a), b.var(ddof=1) / len(b)
                 se = math.sqrt(va + vb)
                 df = (va + vb) ** 2 / (va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1))
@@ -624,6 +639,9 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
             se = math.sqrt(cov[i, i] + cov[j, j] - 2 * cov[i, j])
             df = ls_df
             diff = float((lmat[i] - lmat[j]) @ mixed_fit["beta"])
+            if df <= 0:  # the missing values leave no df for the error
+                too_few[(i, j)] = diff
+                continue
         elif subjects is not None and rm_pooled:  # sphericity assumed: pooled residual MS, each mean's
             # variance from its cells' sizes (2 / subjects for equal groups; verified for unequal ones)
             se, df = math.sqrt(ms_error * (var[i] + var[j])), float(df_error)
@@ -633,9 +651,7 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
             ok = ~np.isnan(subjects[i]) & ~np.isnan(subjects[j])
             d = subjects[i][ok] - subjects[j][ok]
             if len(d) < 2:  # one subject with both values: TOO_FEW_POINTS (verified)
-                too_few[(i, j)] = float(d.sum())
-                pair_stats[(i, j)] = ((float(subjects[i][ok].sum()) + ref, int(ok.sum())),
-                                      (float(subjects[j][ok].sum()) + ref, int(ok.sum())))
+                few((i, j), subjects[i][ok], subjects[j][ok])
                 continue
             se, df = float(d.std(ddof=1) / math.sqrt(len(d))), float(len(d) - 1)
             kind = constant(d, subjects[i][ok], subjects[j][ok])
@@ -668,7 +684,7 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
     for fp_all in groups:
         fp = [pr for pr in fp_all if pr in by_pair]
         fraw = [by_pair[pr] for pr in fp]
-        fzero = [pr for pr in fp_all if pr in zero]
+        ffew = [pr for pr in fp_all if pr in too_few]  # those without a test (E-untestable-cells)
         kk = len(fams[0]) if means_design in SIMPLE else k
         lam = None
         if method == "DUNNET" and mc_type == "STATISTICAL":
@@ -676,23 +692,24 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
             lam = [math.sqrt(cnt[j] / (cnt[j] + cnt[i])) for i, j in fp]
         if single:
             t_, name, _ = MC.adjust_family(fraw, method, mc_type, alpha, kk, np.array(est), fp, lam, discovery_level,
-                                            q_level_quirk=False, individual=True, m_family=len(fp) + len(fzero))
+                                            q_level_quirk=False, individual=True, m_family=len(fp) + len(ffew), fdr_test=fdr_test)
         else:  # one family: local indices (Newman-Keuls orders the family's own means)
             fam = sorted({x for pr in fp for x in pr})
             loc = {g_: a for a, g_ in enumerate(fam)}
             lraw = [(loc[r[0]], loc[r[1]], *r[2:]) for r in fraw]
             lt, name, _ = MC.adjust_family(lraw, method, mc_type, alpha, kk, np.array([est[g_] for g_ in fam]),
                                            [(loc[i], loc[j]) for i, j in fp], lam, discovery_level,
-                                           q_level_quirk=False, individual=True, m_family=len(fp) + len(fzero))
+                                           q_level_quirk=False, individual=True, m_family=len(fp) + len(ffew),
+                                           fdr_test=fdr_test)
             t_ = {(fam[a], fam[b]): v for (a, b), v in lt.items()}
         for pr in flat & set(t_):  # Tukey and Dunnett floor P at 1e-15, and Tukey's q is +inf (as one-way)
             t_[pr] = {**t_[pr], "status": "SD_ZERO",
                       "statistic": "+inf" if method == "TUKEY" and mc_type == "STATISTICAL" else MC.UNDEFINED_P}
             if mc_type == "STATISTICAL" and method in ("TUKEY", "DUNNET"):
                 t_[pr]["pValueAdjusted"] = {**t_[pr]["pValueAdjusted"], "value": 1e-15, "state": "P_VALUE_LESS"}
-        if fzero:
-            fam_status = MC._untestable(t_, {pr: 0.0 for pr in fzero}, [pr for pr in fp_all if pr in t_ or pr in zero],
-                                        fraw, alpha, method, mc_type, set(fzero))
+        if ffew:
+            fam_status = MC._untestable(t_, {pr: too_few[pr] for pr in ffew}, [pr for pr in fp_all if pr in t_ or pr in too_few],
+                                        fraw, alpha, method, mc_type, zero)
             warn = {"INVALID_INDIVIDUAL_TTEST": "POSTESTS_INVALID_INDIVIDUAL_TTEST",
                     "CORRECTION_NOT_APPLICABLE": "POSTESTS_NOT_APPLICABLE"}.get(fam_status)
             if warn and warn not in warnings:
@@ -700,15 +717,13 @@ def compare(cells, design: str, means_design: str, method: str, pair_design: str
         tests.update(t_)
     if method == "DUNNET" and mc_type == "STATISTICAL":  # Prism reports the adjusted P as individual too
         for t in tests.values():
-            t["pValueIndividual"] = dict(t["pValueAdjusted"])
-    for pr, dv in too_few.items():
-        if pr not in zero:
-            tests[pr] = {"status": "TOO_FEW_POINTS", "meansDifference": dv}
+            if "pValueAdjusted" in t:
+                t["pValueIndividual"] = dict(t["pValueAdjusted"])
     tests = {pr: tests[pr] for pr in prs if pr in tests}  # Prism's pair order
     for (i, j), t in tests.items():
         (m1, n1), (m2, n2) = pair_stats.get((i, j), ((est[i] + ref, cnt[i]), (est[j] + ref, cnt[j])))
-        t["sample1"] = {"id": items[i][0], "value": {"mean": m1, "n": n1}}
-        t["sample2"] = {"id": items[j][0], "value": {"mean": m2, "n": n2}}
+        t["sample1"] = {"id": items[i][0], "value": MC.sample_value(m1, n1)}
+        t["sample2"] = {"id": items[j][0], "value": MC.sample_value(m2, n2)}
     out = {"status": "VALID", "method": name, "familyCount": len(groups),
            "comparisonPerFamilyCount": len(groups[0]), "_warnings": warnings}
     # (two-way results carry no discoveryCount)

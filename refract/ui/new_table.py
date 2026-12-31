@@ -12,7 +12,6 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
-    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -195,7 +194,7 @@ def _mini_graph(p: QPainter, kind: str, r: QRectF, ink: QColor) -> None:
                                   2.8, 2.8)
 
 
-class NewTableDialog(QDialog):
+class NewTableDialog(look.Dialog):
     """Choose the table kind and how its values are entered. With
     new_project the dialog is the start window (and offers to open a file)."""
 

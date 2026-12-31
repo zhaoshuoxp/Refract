@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from refract.model import templates as T
 from refract.render import build, qt
 from refract.render import formatting as F
+from refract.render import graph_types as GT
 from refract.render.model import Axis, Graph, Series
 
 
@@ -216,3 +217,25 @@ def test_prism_graph_formatted_and_patched_in_place(tmp_path):
     w.doc.save()
     assert ZipArchive.open(str(out)).read(f"graphs/{uid}/data.bin") == ZipArchive.open(path).read(
         f"graphs/{uid}/data.bin")  # back to the original bytes
+
+
+PICKABLE = [k.key for k in GT.TYPES if k.family in ("xy", "column", "grouped", "contingency", "nested", "survival")
+            and "heat" not in k.key]
+
+
+@pytest.mark.parametrize("style", PICKABLE)
+def test_every_data_set_can_be_chosen_with_the_mouse(style):
+    """Sideways graphs too; in a stack the part under the pointer, and points drawn beside their column's middle."""
+    gt = GT.BY_KEY[style]
+    g = GT.make(T.make(gt.family, "T", sample=True), gt, gt.plots[0][0] if gt.plots else None, "T")
+    lay = qt.layout(g)
+    for i, s in enumerate(g.series):
+        if qt.object_box(g, lay, f"set.{i}") is None:  # a line only
+            assert s.kind == "line" or not any(v is not None for v in s.ys), s.kind
+            continue
+        if s.part_of is not None:  # a further replicate's line: chosen with its data set
+            continue
+        x0, y0, x1, y1 = qt.object_box(g, lay, f"set.{i}")
+        assert lay.plot[0] - 30 <= x0 < x1 <= lay.plot[2] + 30 and lay.plot[1] - 8 <= y0 < y1 <= lay.plot[3] + 8
+        found = {qt.object_at(g, lay, x0 + (x1 - x0) * a / 60, y0 + (y1 - y0) * b / 60) for a in range(61) for b in range(61)}
+        assert f"set.{i}" in found

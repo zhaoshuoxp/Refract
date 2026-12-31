@@ -23,13 +23,14 @@ import json
 import math
 
 from . import rich
+from .color import to_srgb
 from .model import Axis, Graph, Series, TextStyle
 
 GRADIENTS = {"Viridis": "viridis", "Magma": "magma", "Inferno": "inferno", "Plasma": "plasma", "Grays": "grays",
              "Blues": "blues", "Rainbow": "rainbow"}
 LEGEND_SYMBOL = 10.0  # pt: the symbols of a legend whose graph does not say (a biplot as Prism makes it)
-CATEGORY_FILLS = [(0, 0, 0, 255), (160, 160, 164, 255), (93, 126, 169, 255), (233, 164, 154, 255),
-                  (164, 197, 182, 255), (240, 198, 170, 255)]
+CATEGORY_FILLS = [to_srgb(c) for c in ((0, 0, 0, 255), (160, 160, 164, 255), (93, 126, 169, 255),
+                                       (233, 164, 154, 255), (164, 197, 182, 255), (240, 198, 170, 255))]
 
 
 def sheet_graph(archive, uid: str | None) -> dict | None:
@@ -150,7 +151,7 @@ def read(project, mv: dict, title: str, archive=None, results=None, cached: bool
 def _rgba(h: str, alpha: int = 255) -> tuple[int, int, int, int]:
     v = h.lstrip("#")
     r, g, b = (int(v[k:k + 2], 16) for k in (0, 2, 4))
-    return r, g, b, int(v[6:8], 16) if len(v) >= 8 else alpha
+    return to_srgb((r, g, b, int(v[6:8], 16) if len(v) >= 8 else alpha))
 
 
 def _axis(ax: Axis, spec: dict, values: list, g: Graph, name: str) -> None:
@@ -361,7 +362,8 @@ def read_table(t, mv: dict, title: str, result: bool = False) -> Graph:
             for r in rows[1:]:
                 px += [xs[r], xs[r]]
                 py += [py[-1], ys[r]]
-            g.series.append(Series("", "steps", px, py, color=s.line_color, step_width=width, in_legend=False))
+            g.series.append(Series("", "steps", px, py, color=s.line_color, step_width=width, in_legend=False,
+                                   colored_as=len(g.series) + 1))
         if spokes:
             s.spokes = "arrow" if own_line.get("endShapeType") == "arrow" else "line"
         if texts is not None:

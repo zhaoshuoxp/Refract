@@ -98,24 +98,18 @@ def to_pdf(page: Page, path: str) -> None:
     w.setPageSize(QPageSize(QSizeF(page.width, page.height), QPageSize.Point))
     w.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Point)
     w.setCreator("Refract")
-    p = QPainter(w)
+    p = qt.painter(w, path)
     p.setRenderHint(QPainter.Antialiasing)
     draw(p, page)
     p.end()
 
 
 def to_svg(page: Page, path: str) -> None:
-    from PySide6.QtCore import QRectF, QSize
     from PySide6.QtGui import QPainter
-    from PySide6.QtSvg import QSvgGenerator
 
     qt.ensure_app()
-    gen = QSvgGenerator()
-    gen.setFileName(path)
-    gen.setResolution(72)
-    gen.setSize(QSize(math.ceil(page.width), math.ceil(page.height)))
-    gen.setViewBox(QRectF(0, 0, page.width, page.height))
-    p = QPainter(gen)
+    gen = qt.svg_generator(path, page.width, page.height)
+    p = qt.painter(gen, path)
     p.setRenderHint(QPainter.Antialiasing)
     draw(p, page)
     p.end()

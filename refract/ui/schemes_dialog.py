@@ -12,7 +12,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QColorDialog,
-    QDialog,
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
@@ -123,6 +122,7 @@ def scheme_row(menu, name: str, colors: list[str], on_pick, label: str | None = 
     sw = QLabel()
     sw.setPixmap(swatch_pixmap(colors))
     name_l = QLabel(label or name)
+    name_l.setTextFormat(Qt.PlainText)
     h.addWidget(sw)
     h.addSpacing(8)
     h.addWidget(name_l, 1)
@@ -144,7 +144,7 @@ def scheme_row(menu, name: str, colors: list[str], on_pick, label: str | None = 
     return act
 
 
-class DefineSchemeDialog(QDialog):
+class DefineSchemeDialog(look.Dialog):
     """A new scheme, or an edited one (`editing`: the name of the user's
     scheme being changed). Its colours can start from any scheme, be pasted
     as text or read from a file of hex codes, and be added, changed, removed
@@ -157,7 +157,8 @@ class DefineSchemeDialog(QDialog):
         self.editing = editing
         self.setWindowTitle("Edit Color Scheme" if editing else "New Color Scheme")
         self.resize(460, 420)
-        self.name = QLineEdit(name or editing or "My colors")
+        self.name = QLineEdit(name or editing or look.free_name("My colors", custom()))
+        self._first = self.name.text()  # until another one is typed, the scheme started from or the file names it
         self.start = QComboBox()
         self.start.addItem("(keep these colours)")
         for n in all_schemes():
@@ -190,6 +191,13 @@ class DefineSchemeDialog(QDialog):
         v.addLayout(row, 1)
         v.addWidget(ok)
 
+    def accept(self) -> None:
+        name, colors = self.scheme()
+        if name != self.editing and custom().get(name, colors) != colors and \
+                not look.may_replace(self, "another color scheme", name):
+            return
+        super().accept()
+
     def colors(self) -> list[str]:
         return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
 
@@ -202,8 +210,9 @@ class DefineSchemeDialog(QDialog):
         if i > 0:
             name = self.start.itemText(i)
             self.set_colors(all_schemes()[name])
-            if not self.editing and self.name.text() in ("", "My colors"):
-                self.name.setText(f"{name} (mine)")
+            if not self.editing and self.name.text() in ("", self._first):
+                self._first = look.free_name(f"{name} (mine)", custom())
+                self.name.setText(self._first)
 
     def _paste(self) -> None:
         from PySide6.QtWidgets import QInputDialog
@@ -236,7 +245,7 @@ class DefineSchemeDialog(QDialog):
             QMessageBox.information(self, "Import Colors", "No hex colour codes (#RRGGBB) in that file.")
             return False
         self.set_colors(cols)
-        if self.name.text() in ("", "My colors"):
+        if self.name.text() in ("", self._first):
             self.name.setText(os.path.splitext(os.path.basename(path))[0])
         return True
 

@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QGuiApplication,
     QIcon,
     QPainter,
@@ -26,12 +27,18 @@ from PySide6.QtGui import (
     QPolygonF,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractItemDelegate,
+    QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
+    QComboBox,
+    QDialog,
     QFrame,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -111,6 +118,70 @@ def spin_box[Box: QAbstractSpinBox](box: Box) -> Box:
     return box
 
 
+def settle(widget: QWidget) -> None:
+    """Take in what is being typed in a cell of a table inside `widget`."""
+    typed = widget.window().focusWidget()
+    view = typed.parentWidget().parentWidget() if typed is not None and typed.parentWidget() is not None else None
+    if isinstance(view, QAbstractItemView) and widget.isAncestorOf(view) and typed.parentWidget() is view.viewport() \
+            and view.state() == QAbstractItemView.EditingState:
+        view.commitData(typed)
+        view.closeEditor(typed, QAbstractItemDelegate.NoHint)
+
+
+TITLE_BAR = 40  # px: room for a dialog's own title bar on the screen
+
+
+class Dialog(QDialog):
+    """A dialog no larger than the screen, whose buttons take in what is being typed in one of its tables first. (On
+    macOS a click on a button leaves the keyboard in the cell, so nothing else would end the typing there.)"""
+
+    def showEvent(self, e) -> None:
+        for kind in (QAbstractButton, QComboBox):
+            for w in self.findChildren(kind):
+                if w.focusPolicy() == Qt.TabFocus:
+                    w.setFocusPolicy(Qt.StrongFocus)
+        room = self.screen().availableSize()
+        self.resize(min(self.width(), room.width()), min(self.height(), room.height() - TITLE_BAR))
+        super().showEvent(e)
+
+    def accept(self) -> None:
+        settle(self)
+        super().accept()
+
+
+LONG = 60  # characters: a longer title is cut in a list to choose from, which would widen its dialog past the screen
+
+
+def short(title: str, width: int = 360) -> str:
+    """The title cut to that many pixels."""
+    return QFontMetrics(QApplication.font()).elidedText(title, Qt.ElideRight, width)
+
+
+def cut_titles(box: QComboBox) -> QComboBox:
+    """Long titles in a list to choose from: cut, and in full in their tips."""
+    if any(len(box.itemText(i)) > LONG for i in range(box.count())):
+        for i in range(box.count()):
+            box.setItemData(i, box.itemText(i), Qt.ToolTipRole)
+        box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        box.setMinimumContentsLength(LONG // 2)
+    return box
+
+
+def free_name(name: str, taken) -> str:
+    """name, or name 2, name 3...: the first that is not taken."""
+    n, out = 1, name
+    while out in taken:
+        n += 1
+        out = f"{name} {n}"
+    return out
+
+
+def may_replace(parent: QWidget, what: str, name: str) -> bool:
+    """Whether the user agrees that saving `name` replaces another of their own of that name."""
+    return QMessageBox.question(parent, "Replace?", f"You already have {what} named \u201c{name}\u201d. Replace it with "
+                                "this one?\n\nNo: go back and give this one another name.") == QMessageBox.Yes
+
+
 def later(owner: QObject, call) -> None:
     """Call `call` once the events at hand are done, unless `owner` is deleted first. (QTimer.singleShot calls
     a deleted widget's method all the same with PySide 6.8.0, the Qt of the Linux arm64 packages, and crashes.)"""
@@ -133,6 +204,17 @@ def submenu(action):
     if isinstance(p, QMenu) and p.menuAction() == action:
         return p
     return action.menu()  # a menu set with setMenu() keeps its own wrapper
+
+
+def empty_menu(menu) -> None:
+    """Empty a menu that is filled each time it opens. QMenu.clear() leaves the submenus behind, and those of the
+    colour schemes hold hundreds of swatches."""
+    from PySide6.QtWidgets import QMenu
+
+    subs = menu.findChildren(QMenu, options=Qt.FindDirectChildrenOnly)
+    menu.clear()
+    for sub in subs:
+        sub.deleteLater()
 
 
 def is_dark() -> bool:

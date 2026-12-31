@@ -383,7 +383,8 @@ def test_transforms_of_a_mean_sd_n_table_use_the_means_only():
     sets = [DataSet("A", [["10", "20"], ["2", "3"], ["8", "8"]], uid="u0")]
     t = DataTable("S", "grouped", "y_sd_n", sets, 2, sheet_uid="s0")
     d = INP.table_dict(t)
-    assert repr(d).count("2.0") == 0 and repr(d).count("8.0") == 0  # no SD, no N among the values
+    assert d["sets"][0]["subs"] == [[10.0, 20.0]]  # no SD, no N among the values
+    assert d["sets"][0]["errors"] == [[2.0, 3.0], [8.0, 8.0]] and d["entry"] == "y_sd_n"  # apart, for Transform
     raw = _grouped([[[1.0, 2.0], [3.0, 4.0]]], ["R1", "R2"], ["A"])
     assert "3.0" in repr(INP.table_dict(raw))  # replicates stay
 
@@ -458,17 +459,21 @@ def test_contingency_tables_with_impossible_counts_are_refused_with_a_message():
 
 # --- fitting options that are not computed ---------------------------------------------------------
 
-def test_weighted_and_poisson_fits_are_refused_not_fitted_unweighted():
+def test_weights_are_used_and_poisson_regression_needs_counts():
     x = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
     y = [[[2.1, 3.9, 6.2, 7.8, 10.1, 12.2]]]
-    params = catalog.build(catalog.by_key("nonlinear"), {})
-    assert engine.compute("NONLINEAR_REGRESSION", params, y, ["Y"], None, x)["status"]["error"] == "VALID"
-    weighted = {**params, "method": {**params["method"], "weighting": {"type": "WEIGHT_1_Y2", "k": 0.0}}}
-    with pytest.raises(NotImplementedError, match="weighting"):
-        engine.compute("NONLINEAR_REGRESSION", weighted, y, ["Y"], None, x)
-    poisson = {**params, "method": {**params["method"], "fittingMethod": "POISSON"}}
-    with pytest.raises(NotImplementedError, match="POISSON"):
-        engine.compute("NONLINEAR_REGRESSION", poisson, y, ["Y"], None, x)
+    params = catalog.build(catalog.by_key("nonlinear"), {"equation": "line"})
+
+    def fit(**method):
+        return engine.compute("NONLINEAR_REGRESSION", {**params, "method": {**params["method"], **method}}, y, ["Y"], None, x)
+
+    plain, weighted = fit(), fit(weighting={"type": "1/Y^2", "k": 0.0})
+    slope = [r["models"]["col0"]["value"]["parameters"]["Slope"]["estimate"] for r in (plain, weighted)]
+    assert slope[0] != pytest.approx(slope[1], rel=1e-4)
+    assert "ssWeighted" in weighted["models"]["col0"]["value"]["goodnessOfFit"]
+    assert fit(fittingMethod="POISSON")["status"]["error"] == "INVALID_DATA_POISSON"
+    with pytest.raises(NotImplementedError, match="weighting"):  # a name Prism does not have
+        fit(weighting={"type": "WEIGHT_1_Y2", "k": 0.0})
 
 
 # --- one-way FDR: what is shown --------------------------------------------------------------------

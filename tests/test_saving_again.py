@@ -125,9 +125,16 @@ def test_an_edited_graph_looks_the_same_after_reopening(tmp_path):
     d.set_cells(t, [(ds, s, r, repr(to_number(ds.subcolumns[s][r]) * 6 + 5))])
     edited = qt.resolve_axes(d.prism_graph(0))
     d.undo.undo()
-    assert qt.resolve_axes(d.prism_graph(0)) == first != edited
+    assert qt.resolve_axes(d.prism_graph(0)) == first
     d.undo.redo()
-    assert qt.resolve_axes(again(d, tmp_path).prism_graph(0)) == edited
+    d = again(d, tmp_path)
+    assert qt.resolve_axes(d.prism_graph(0)) == edited == first  # still fits: Prism's axis stays
+    t = FP.source_tables(d.project, 0, d.archive)[0]
+    d.set_cells(t, [(t.datasets[0], s, r, "123456")])
+    edited = qt.resolve_axes(d.prism_graph(0))
+    assert edited != first
+    d = again(again(d, tmp_path), tmp_path)
+    assert qt.resolve_axes(d.prism_graph(0)) == edited
 
 
 @pytest.mark.parametrize("name", ["Gene_Expression", "Cox_Sample_Data"])

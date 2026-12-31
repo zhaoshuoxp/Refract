@@ -9,6 +9,8 @@ with_object), one undo step, made through the graph view."""
 
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..render import formatting as F
+from ..render import qt
 from . import look
 from .format_graph import ColorButton
 
@@ -52,6 +55,7 @@ class ObjectPanel(QWidget):
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(10, 8, 10, 8)
         self.heading = QLabel()
+        self.heading.setTextFormat(Qt.PlainText)
         self.heading.setObjectName("panelHeading")
         f = self.heading.font()
         f.setBold(True)
@@ -181,7 +185,9 @@ class ObjectPanel(QWidget):
             self._text_rows(g, self.key)
 
     def _set_rows(self, s, i: int) -> None:
-        self.heading.setText(f"{NAMES['set']} {i + 1}: {s.title}" if s.title else f"{NAMES['set']} {i + 1}")
+        name = f"{NAMES['set']} {i + 1}: {s.title}" if s.title else f"{NAMES['set']} {i + 1}"
+        self.heading.setText(look.short(name, self.maximumWidth() - 60))
+        self.heading.setToolTip(html.escape(name) if self.heading.text() != name else "")
         chosen = self.view.chosen_sets() if hasattr(self.view, "chosen_sets") else []
         if len(chosen) > 1:  # several chosen with Shift / Cmd-click: every change goes to each of them
             names = ", ".join(str(int(k.split(".")[1]) + 1) for k in chosen)
@@ -197,7 +203,7 @@ class ObjectPanel(QWidget):
             self._color("Pattern colour", F.hex_color(s.pattern_color or (0, 0, 0, 255)), "pattern_color")
             if bars:
                 self._color("Border", F.hex_color(s.color), "border")
-                self._width("Border width", s.border_width if s.border_width is not None else 2.16, "border_width")
+                self._width("Border width", round(qt.border_width(s), 2), "border_width")
         if (s.kind == "bar" and any(s.points)) or (s.kind in ("points", "scatter") and s.symbol != "none"):
             if not bars:
                 self._color("Symbol colour", F.hex_color(s.point_color or s.color), "color")
@@ -206,12 +212,13 @@ class ObjectPanel(QWidget):
             if not bars:
                 self._color("Symbol border", F.hex_color(s.symbol_border or (0, 0, 0, 255)), "border")
                 self._width("Border width", s.symbol_border_width if s.symbol_border else 0.0, "border_width")
-        if s.err_lo or s.err_hi or bars:
+        if qt.has_error_bars(s):
             self._color("Error bars", F.hex_color(s.error_color or s.color), "error_color")
-            self._width("Error bar width", s.error_width or 1.0, "error_width", 0.25)
+            self._width("Error bar width", round(qt.error_width(s), 2), "error_width", 0.25)
         if s.connect or s.kind in ("steps", "line"):
-            self._color("Line colour", F.hex_color(s.line_color or s.color), "line_color")
-            self._width("Line width", s.line_width, "line_width", 0.25)
+            color, width = qt.line_look(s)
+            self._color("Line colour", F.hex_color(color), "line_color")
+            self._width("Line width", round(width, 2), "line_width", 0.25)
         reset = QPushButton("Reset to default")
         reset.clicked.connect(lambda: self.view.reset_object(self.key))
         self.form.addRow(reset)

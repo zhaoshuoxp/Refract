@@ -135,7 +135,12 @@ def test_stars_stay_on_their_row(style):
     t = d.add_table(_grouped_with_an_empty_row(), with_graph=False)
     d.add_analysis(t, catalog.by_key("two_way"), {"compare": "COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SINGLE_FAMILY"})
     g = native.graph(d.project, d.add_native_graph(t, style=style), d.results, d.source_of)
-    labels = sorted((g.categories[round(b["x1"])], g.categories[round(b["x2"])]) for b in g.significance)
+    places = g.places or range(len(g.categories))
+
+    def at(x: float) -> str:
+        return min(zip(places, g.categories, strict=True), key=lambda p: abs(p[0] - x))[1]
+
+    labels = sorted((at(b["x1"]), at(b["x2"])) for b in g.significance)
     assert labels == [("after", "after"), ("effect", "effect")]  # the last row's comparison is drawn too
 
 

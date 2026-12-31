@@ -32,7 +32,7 @@ from ..formats.pcff import fields as F
 from ..formats.pcff import propstore as PS
 from ..formats.pcff import walker
 from ..model import dates
-from ..model.document import DataTable, Project
+from ..model.document import DataSet, DataTable, Project
 from ..stats import inputs as INP
 from . import axis_marks as AM
 from . import build, curves, rich
@@ -75,10 +75,64 @@ def _curves_table(t: DataTable, sheet: dict, uids: list[str], archive) -> DataTa
     return replace(t, datasets=sets) if view is not None and len(sets) == len(view.datasets) else t
 
 
-def _more_tables(project: Project, uids: list[str], archive, t: DataTable, fresh=None) -> list[DataTable]:
+HEAT_LABELS = 27  # 0x8025 +27 of a heat map's first Y segment: 1 numbers, else the row titles
+HEAT_LETTERS = 0x01  # 0x80F4 +168 of a heat map: letters below the columns, else the data sets' titles
+HIDDEN_AXES_WIDTH = 1.0  # pt: the frame of a heat map whose axes have no line of their own (E-heat-real)
+
+
+def _heat_settings(g: Graph, t: DataTable, ch, rect, objs: dict, use_cached: bool) -> None:
+    """A heat map's names, size, line width and colour bar as Prism has them (E-heat-real): the bar is the 0x80FA of
+    type 16 (+10 its box), its labels those of type 2 (their texts by id in 0x00F9 +60: 1, id, 1/600 inch from the
+    bar's top; +56 their number)."""
+    h = g.heatmap
+    segs = [c.payload for c in F.axis_settings(ch) if c.payload and len(c.payload) > HEAT_LABELS]
+    own = next((c.payload for c in ch if c.tag == 0x80F4 and c.payload and len(c.payload) >= 184), None)
+    if own is not None:
+        if not own[168] & HEAT_LETTERS:
+            h["cols"] = [ds.title or "" for ds in t.datasets][:len(h["cols"])]
+        decimals, = struct.unpack_from("<i", own, 128)  # the cells' values written in them; -1: not
+        size, = struct.unpack_from("<f", own, 180)
+        if 0 <= decimals <= 15 and 1 <= size <= 200:
+            h["values_shown"] = (decimals, round(size, 2))
+    if len(segs) > 3 and segs[3][HEAT_LABELS] != 1:
+        titles = t.row_titles.subcolumns[0] if t.row_titles is not None and t.row_titles.subcolumns else []
+        h["rows"] = [titles[r] if r < len(titles) else "" for r in _heat_rows(t, len(h["rows"]))]
+    if rect is not None:
+        h["size"] = ((rect[2] - rect[0]) * U, (rect[3] - rect[1]) * U)
+    pen = AM.axis_pen(ch)
+    g.axis_width = pen[0] if pen is not None else HIDDEN_AXES_WIDTH
+    parts = [(k, c.payload) for k, c in enumerate(ch) if c.tag == 0x80FA and c.payload and len(c.payload) >= 26]
+    bar = next((struct.unpack_from("<4h", p, 10) for _k, p in parts if p[0] == 16), None)
+    if rect is None or bar is None or bar[2] <= bar[0] or bar[3] <= bar[1]:
+        return
+    h["bar"] = ((bar[0] - rect[2]) * U, (bar[1] - rect[1]) * U, (bar[2] - bar[0]) * U, (bar[3] - bar[1]) * U)
+    at = next((c.payload for c in ch if c.tag == 0x00F9 and c.payload and len(c.payload) >= 60), b"")
+    n = min(struct.unpack_from("<I", at, 56)[0], (len(at) - 60) // 12) if at else 0
+    labels = [struct.unpack_from("<3I", at, 60 + 12 * k)[1:] for k in range(n)]
+    labels = [(*objs[tid], y * U) for tid, y in labels if tid in objs]
+    if labels:
+        h["bar_style"] = labels[0][1]
+        first = next((struct.unpack_from("<h", p, 18)[0] for _k, p in parts if p[0] == 2), None)
+        if first is not None:
+            h["bar_gap"] = (first - bar[2]) * U
+        if use_cached:
+            h["bar_labels"] = [(txt, y) for txt, _style, y in labels]
+
+
+def _heat_rows(t: DataTable, n: int) -> list[int]:
+    """The table's rows a heat map shows."""
+    from .graph_types import kept_cells
+
+    rows = kept_cells(t)[3]
+    return rows if rows is not None and len(rows) == n else list(range(n))
+
+
+def _more_tables(project: Project, uids: list[str], archive, t: DataTable, fresh=None, results=None) -> list[DataTable]:
     """The other tables an XY graph plots data sets of: more data tables and
-    analysis results, e.g. the curve a fit wrote (one that cannot be computed
-    from the edited data is left out)."""
+    analysis results, e.g. the curve a fit wrote (computed here when Prism has
+    not; one that cannot be computed from the edited data is left out)."""
+    from .result_tables import Fresh
+
     left = [u for u in uids if u not in {ds.uid for ds in t.datasets}]
     out = []
     while left:
@@ -89,6 +143,8 @@ def _more_tables(project: Project, uids: list[str], archive, t: DataTable, fresh
             sheet = _result_sheet(left, archive)
             try:
                 x = _result_table(sheet, left, archive, fresh) if sheet is not None else None
+                if x is None and sheet is not None and fresh is None:  # results not computed yet
+                    x = _result_table(sheet, left, archive, Fresh(project, archive, results))
             except NotImplementedError:
                 x = None
         done = {left[0]} if x is None else {ds.uid for ds in x.datasets}
@@ -112,6 +168,13 @@ def _result_table(s: dict, uids: list[str], archive, fresh=None) -> DataTable | 
 
 
 RESULT = "result"
+
+
+def _identity(t: DataTable) -> DataTable:
+    """The diagonal of a ROC curve, from 0 to 1 or 100 %."""
+    top = "1" if all(v is None or v <= 1 for v in t.x_values()) else "100"
+    ends = [["0", top]]
+    return DataTable("", "xy", "y_single", [DataSet("", ends, fen=IDENTITY)], 2, x=DataSet("", ends, role="X"))
 
 
 def _result_sheet(uids: list[str], archive) -> dict | None:
@@ -142,6 +205,80 @@ def _input_table(project: Project, sheet: dict, archive=None) -> DataTable | Non
 ESTIMATION_VIEW = ":Estimation Plot"
 
 
+SPACED = ("bar", "scatter", "box", "violin", "floating")
+EDGE = 0.5  # the axis's ends -> the first and last bar, in bar widths, unless the stored width says otherwise
+
+
+def _spacing(g: Graph, plots: list[dict], head: bytes | None, length: int, kind: int) -> bool:
+    """Where the bars (columns, boxes, points) of a graph with categories are (E-bar-spacing), in bar widths:
+    0x0013 +18 the gap between bars in percent, each data set's 0x8028 +102 in percent of that gap, +36 what is
+    added between groups, +47 bit 0x40: a group has no room for its missing values. +16 is a bar's width when Prism
+    drew it, which gives the room at the ends. False: spaced by the graph's own type."""
+    extra = g.series[len(plots):]
+    if plots and extra and g.family == "grouped" and not any(v is not None for s in extra for v in s.ys):
+        g.series = g.series[:len(plots)]  # an empty data set that is not on the graph takes no room
+    if head is None or len(head) < 48 or not length or g.x_columns_length or g.places or g.heatmap is not None or \
+            kind == XY_KIND or not g.series or len(plots) != len(g.series) or any(s.kind not in (*SPACED, "points") for s in g.series):
+        return False
+    width, gap, apart = (struct.unpack_from("<H", head, k)[0] for k in (16, 18, 36))
+    gap, apart, rows = gap / 100, apart / 100, len(g.series[0].xs)
+    if gap > 5 or apart > 10 or any(len(s.xs) != rows for s in g.series):
+        return False
+    slots: list[list[int]] = []  # the data sets at each place of a group
+    for j, ps in enumerate(plots):
+        slots[-1].append(j) if slots and ps["arrange"] == OVERLAID else slots.append([j])
+    after = [gap * plots[x[-1]]["gap_after"] for x in slots]
+    one_row = len(g.categories) == len(g.series) and [s.xs[0] for s in g.series] == [float(j) for j in range(len(plots))]
+    apart_sets = g.family == "grouped" and rows > 1 and len(plots) > 1 and all(ps["arrange"] == 0 for ps in plots)
+    if apart_sets:  # separated: each data set a block of every row
+        slots = [[j] for j in range(len(plots))]
+        groups = [[j] for j in range(len(plots)) for _ in range(rows)]
+        between = [gap + (apart if k % rows == 0 else 0.0) for k in range(1, len(groups))]
+    elif g.family == "column" or (rows == 1 and one_row):
+        if rows != 1 or len(slots) != len(g.series):
+            return False
+        groups = [[k] for k in range(len(slots))]
+        between = [after[k - 1] + (apart if plots[k]["arrange"] == 0 and g.family == "grouped" else 0.0) for k in range(1, len(slots))]
+    else:
+        def shown(r: int, k: int) -> bool:
+            return any(g.series[j].ys[r] is not None or r < len(g.series[j].points) and g.series[j].points[r] for j in slots[k])
+
+        full = list(range(len(slots)))
+        groups = [([k for k in full if shown(r, k)] or full) if head[47] & 0x40 else full for r in range(rows)]
+        between = [after[-1] + (apart if len(slots) > 1 else 0.0)] * (rows - 1)
+    at: dict[tuple[int, int], float] = {}
+    middles, x = [], 0.0
+    for r, group in enumerate(groups):
+        x += 1 + between[r - 1] if r else 0.0
+        first = x
+        for n, k in enumerate(group):
+            x += 1 + after[group[n - 1]] if n else 0.0
+            at[r, k] = x
+        middles.append((first + x) / 2)
+    end = (length / width - x - 1) / 2 if width else -1.0
+    loose = length / width ** 2 / 2 + 0.02 if width else 0.0  # the width is a whole number
+    if not 0 <= end <= 1.5 or abs(end - EDGE) <= loose:
+        end = EDGE
+    unit = (middles[-1] - middles[0]) / (len(middles) - 1) if len(middles) > 1 else 1 + gap + apart
+    places = [(m - middles[0]) / unit for m in middles]
+    if any(abs(p - i) > 1e-6 for i, p in enumerate(places)):
+        g.places = places
+    g.x_slots = (x + 1 + 2 * end) / unit, (middles[0] + 0.5 + end) / unit
+    if apart_sets:
+        g.categories = g.categories * len(plots)
+        at = {(r % rows, k): x for (r, k), x in at.items()}
+    for k, sets in enumerate(slots):
+        for j in sets:
+            s = g.series[j]
+            if len(groups) == len(plots) and rows == 1:
+                s.xs = [(at[j, k] - middles[0]) / unit]
+            else:
+                s.xs = [(at.get((r, k), middles[r]) - middles[0]) / unit for r in range(rows)]
+            if s.kind in SPACED:
+                s.width = 1 / unit
+    return True
+
+
 def _bar_gap(g: Graph, head: bytes | None) -> None:
     """The gap between columns, 0x0013 +18 in percent of a bar's width (50: Prism's default)."""
     gap = struct.unpack_from("<H", head, 18)[0] / 100 if head is not None else 0.5
@@ -149,7 +286,7 @@ def _bar_gap(g: Graph, head: bytes | None) -> None:
         return
     g.bar_gap = gap
     for s in g.series:
-        if s.kind == "bar":
+        if s.kind in ("bar", "scatter", "box", "violin", "floating"):
             s.width = 1 / (1 + gap)
 
 
@@ -282,6 +419,24 @@ def plot_area_fill(store: PS.Dict | None) -> tuple[int, int, int, int] | None:
         else None
 
 
+def page_fill(store: PS.Dict | None) -> tuple[int, int, int, int] | None:
+    """The page's colour; None: white, or none."""
+    c = _rgba(store.get("PCFF_Graph::bkgndcolor")) if store is not None else None
+    return c if c is not None and c[3] and c[:3] != (255, 255, 255) else None
+
+
+def label_colors(store: PS.Dict | None) -> list[tuple[int, int, int, int] | None]:
+    """The labels' colour of the X, Y and right Y axes: their first segments' (0x8025 +44 is a copy, not always
+    kept up)."""
+    axes = store.get("IPGAxis_Array") if store is not None else None
+    out = []
+    for segs in axes.items if isinstance(axes, PS.Array) else []:
+        first = segs.items[0] if isinstance(segs, PS.Array) and segs.items else None
+        c = _rgba(first.get("IPGAxSeg::textcolor")) if isinstance(first, PS.Dict) else None
+        out.append(c if c is not None and c[3] else None)
+    return out
+
+
 def slice_fills(store: PS.Dict | None) -> list[tuple[int, int, int, int]]:
     """Pie slices' fills (PCFF_PieSlice_Array of the pie plot), sRGB."""
     arr = store.get("SEDObject_Array") if store is not None else None
@@ -304,8 +459,8 @@ def _pie_border(store: PS.Dict | None, name: str = "clOuterBorderColor") -> tupl
 
 def legend_entries(chunks) -> list[dict]:
     """Legend entries (0x8020 type 12) in order: their text object id (the
-    0x802B among the children), the data set / pie slice they stand for
-    (0x00db +4) and whether the swatch is hidden (0x0084 byte 1 bit 0x02:
+    0x802B among the children), the plot (0x002F: 0x8028 +0) or pie slice
+    (0x00db +4) they stand for and whether the swatch is hidden (0x0084 byte 1 bit 0x02:
     PROVISIONAL, one pie whose legend labels the slices)."""
     import struct
 
@@ -313,12 +468,14 @@ def legend_entries(chunks) -> list[dict]:
     for k, c in enumerate(chunks):
         if c.tag != 0x8020 or not c.payload or len(c.payload) < 10 or struct.unpack_from("<H", c.payload, 0)[0] != 12:
             continue
-        e = {"text": None, "index": len(out), "swatch": True}
+        e = {"text": None, "index": len(out), "swatch": True, "plot": None}
         for x in chunks[k + 1:k + 14]:
             if x.tag == 0x8020:
                 break
             if x.tag == 0x802B and x.payload and e["text"] is None:
                 e["text"] = struct.unpack_from("<H", x.payload, 0)[0]
+            elif x.tag == 0x002F and x.payload and len(x.payload) >= 2:
+                e["plot"] = struct.unpack_from("<H", x.payload, 0)[0]
             elif x.tag == 0x00DB and x.payload and len(x.payload) >= 8:
                 e["index"] = struct.unpack_from("<I", x.payload, 4)[0]
             elif x.tag == 0x0084 and x.payload and len(x.payload) >= 2:
@@ -396,6 +553,27 @@ def hidden_texts(chunks) -> set[int]:
     return out
 
 
+def _never_shown(ch: list) -> bool:
+    """A graph Prism has not drawn yet: its Y axis still has the range every graph starts with, 0 to 100 by 10,
+    and is automatic. Prism's own choice for such data has a tick of 20 (a survival graph's X axis can have 10)."""
+    modes, sets = F.axis_modes(ch), F.axis_settings(ch)
+    if len(modes) < 2 or len(sets) < 4:
+        return False
+    m, s = F.AxisMode.read(modes[1]), F.AxisSettings.read(sets[3])
+    return not m.flags & (F.AxisMode.MANUAL_RANGE | F.AxisMode.MANUAL_TICK) and not s.log10 and \
+        (s.min, s.max, s.major_tick) == (0.0, 100.0, 10.0)
+
+
+def _derived(chunks, tid: int) -> bool:
+    """A text Prism words itself (refract.formats.pcff.texts)."""
+    import struct
+
+    from ..formats.pcff import texts as TX
+
+    i = TX.index(chunks, tid)
+    return i is not None and bool(struct.unpack_from("<H", chunks[i].payload, 8)[0] & TX.AUTO)
+
+
 def text_objects(chunks) -> dict[int, tuple[str, TextStyle]]:
     """Text objects by id (0x802B +0): (text, style of its first run); hidden
     ones have an empty text."""
@@ -415,9 +593,31 @@ def text_objects(chunks) -> dict[int, tuple[str, TextStyle]]:
     return out
 
 
+def object_angles(chunks, kind: int = 2) -> list[tuple[int | None, float]]:
+    """(text id, degrees counterclockwise) of the text (2) or legend (12) objects: 0x0031, in tenths of a degree
+    (E-text-angle)."""
+    import struct
+
+    out: list[tuple[int | None, float]] = []
+    for k, c in enumerate(chunks):
+        if c.tag != 0x8020 or not c.payload or struct.unpack_from("<H", c.payload, 0)[0] != kind:
+            continue
+        tid, angle = None, 0.0
+        for x in chunks[k + 1:k + 14]:
+            if x.tag == 0x8020:
+                break
+            if x.tag == 0x0031 and x.payload and len(x.payload) >= 4:
+                angle = struct.unpack_from("<i", x.payload, 0)[0] / 10 % 360
+            elif x.tag == 0x802B and x.payload:
+                tid = struct.unpack_from("<H", x.payload, 0)[0]
+        out.append((tid, angle))
+    return out
+
+
 def text_angles(chunks) -> dict[int, float]:
-    """Text objects by id that are turned: degrees counterclockwise (attribute 6 of the first run, in tenths)."""
-    out = {}
+    """Text objects by id that are turned: degrees counterclockwise (attribute 6 of the first run, in tenths; the
+    object's own angle where the run has none)."""
+    out = {t: a for t, a in object_angles(chunks) if t is not None and 0.5 < a < 359.5}
     for c, _text, fmt in zip(chunks, chunks[1:], chunks[2:], strict=False):
         if c.tag == 0x802B and c.payload and fmt.tag == 0x002D and fmt.payload:
             runs = text_runs(fmt.payload)
@@ -555,9 +755,14 @@ def plot_settings(chunks) -> list[dict]:
         style = rec[133]
         if style == BOX_STYLE and (rec[67] == VIOLIN or (head and len(head) > 126 and head[126] == VIOLIN)):
             style = VIOLIN  # a violin as Prism saves it: the box code in its drawing copies (E-compare)
-        out.append({"style": style, "points": rec[66] == 0, "bar": bool(rec[15] & 0x10),
+        out.append({"id": struct.unpack_from("<H", head, 0)[0] if head and len(head) > 58 else None,
+                    "in_legend": bool(head) and len(head) > 58 and bool(head[58] & 0x02),
+                    # its text in the legend was edited; else it follows the data set's title (E-legend-text)
+                    "own_text": bool(head) and len(head) > 58 and not head[58] & 0x08,
+                    "style": style, "points": rec[66] == 0, "bar": bool(rec[15] & 0x10),
                     # the fields of the types read from Prism's own graphs (E-types)
                     "floating": rec[125:129] == b"\xff\xff\xff\xff", "arrange": rec[32],
+                    "gap_after": struct.unpack_from("<H", head, 102)[0] / 100 if len(head or b"") > 103 else 1.0,
                     "each_line": rec[12] == 1, "each": bool(head) and len(head) > 60 and bool(head[58] & EACH),
                     "right": bool(head) and len(head) > 7 and head[6] == RIGHT_AXIS,
                     "bar_symbol": bool(head) and len(head) > 60 and head[60] == BAR_SYMBOL,
@@ -580,7 +785,7 @@ def plot_settings(chunks) -> list[dict]:
                     "pie": head[99] if head and len(head) > 99 else 0,
                     "lined": len(rec) > 268 and not rec[268] & SPREAD_OUT,
                     "nudge": struct.unpack_from("<2d", head, 128) if head and len(head) >= 144 else (0.0, 0.0),
-                    "fen": int.from_bytes(rec[313:317], "little", signed=True) if len(rec) >= 317 else None, "line_width": (rec[145] - 7) * 0.72 if rec[145] >= 8 else None})
+                    "fen": int.from_bytes(rec[313:317], "little", signed=True) if len(rec) >= 317 else None, "line_width": 0.36 if rec[145] == 7 else (rec[145] - 7) * 0.72 if rec[145] >= 8 else None})
     return out
 
 
@@ -676,6 +881,7 @@ def text_boxes(chunks) -> dict[int, tuple[int, int, int, int]]:
 
 
 U = 72 / 600  # points per file unit (1/600 inch)
+TURNED = (-6.9, 2.6)  # a turned legend entry's box, bottom left -> its symbol's centre (pt; one real graph)
 # symbol shape, 0x009c +34 (from 1600 symbols matched by colour in the corpus
 # PDFs): 1-5 filled, 6-10 the same filled with a border; 0 none
 SHAPES = {0: "none", 1: "square", 2: "triangle", 3: "triangle_down", 4: "diamond", 5: "circle",
@@ -689,6 +895,8 @@ DONUT_HOLE = 0.5
 PIE_PIE, PIE_DONUT, PIE_STACKED_BAR = 1, 2, 4  # 4: Prism's parts-of-whole stacked bar (E-types)
 PIE_STACKED_BAR_H = 3  # the same on its side (E-types round 2)
 DELETED = -3  # 0x009c +313 of a plot whose data set was deleted
+IDENTITY = -1  # and of the diagonal of a logistic regression's ROC curve, which is no data set
+UNKNOWN = "4294967295"  # an axis title Prism has not worked out yet (its results are not computed): the data set's
 EMPTY_WIDTH = 144.0  # pt: the X axis of a graph without data
 TEXT_PAD = 62.5  # text objects: box = line box padded by ~7.5 pt
 # 0x0017 +46 and 0x00A5 +64: a probability axis, and its whole. 3 is "Probability (0..100%)" (Prism's own graph:
@@ -783,7 +991,11 @@ def annotations(chunks, rect, used: set) -> list[dict]:
             if len(ends) >= 3:  # a bracket: its legs' ends (and its label's anchor); the bar BRACKET_INSET
                 bar = struct.unpack_from("<h", c.payload, 12)[0] if len(c.payload) >= 18 else 0  # its own box's top
                 bar = bar if box[1] < bar < box[3] else box[1] + BRACKET_INSET
-                pts = [(ends[0][0], ends[0][1]), (ends[0][0], bar), (ends[1][0], bar), (ends[1][0], ends[1][1])]
+                (ax, ay), (bx, by), (lx, ly) = ends[:3]
+                if not min(ax, bx) <= lx <= max(ax, bx) and min(ay, by) < ly < max(ay, by):  # upright, beside its ends
+                    pts = [(ax, ay), (lx, ay), (lx, by), (bx, by)]
+                else:
+                    pts = [(ax, ay), (ax, bar), (bx, bar), (bx, by)]
             elif len(ends) == 2:  # a straight line: drawn, or Prism 11's pairwise comparison (E-elements)
                 pts = [ends[0], ends[1]]
             else:
@@ -822,6 +1034,9 @@ def annotations(chunks, rect, used: set) -> list[dict]:
                      "text": rich.join("\n", [x.strip(" \t") for x in rich.lines(txt)]), "style": style}
                 if turns.get(tid):
                     a["angle"], a["cy"] = turns[tid], ((box[1] + box[3]) / 2 - y0) * U
+                    if turns[tid] % 90:  # the box is the level text's: the turned one starts at the same top
+                        w, h, r = (box[2] - box[0]) * U, (box[3] - box[1]) * U, math.radians(turns[tid])
+                        a["cy"] = (box[1] - y0) * U + (w * abs(math.sin(r)) + h * abs(math.cos(r))) / 2
                 elif "\n" in a["text"] and tid in left:
                     a["left"] = (box[0] + TEXT_PAD - x0) * U
                 border = next((x.payload for x in kids if x.tag == 0x0022 and x.payload and len(x.payload) >= 8), None)
@@ -842,6 +1057,34 @@ def _data_uids(project: Project, gs, plots: list[dict]) -> list[str]:
         want = {ps["fen"] for ps in plots}
         uids = [ds.uid for ds in order if ds.fen is not None and ds.fen in want]
     return uids
+
+
+LABEL_ANGLES = {0x00: 0.0, 0x40: 90.0, 0x80: 45.0}  # 0x8025 +26, its top two bits (E-label-angle)
+
+
+def _label_angle(ch: list, use_cached: bool) -> tuple[float | None, float | None]:
+    """The X labels' angle: (as set, None), or, where Prism chooses it (0x00AD +29 bit 0x04), (None, what it chose
+    when it drew the graph)."""
+    k = next(i for i, c in enumerate(ch) if c.tag == F.TAG_AXIS_SETTINGS and c.payload)
+    angle = LABEL_ANGLES.get(ch[k].payload[26] & 0xC0)
+    more = next((c.payload for c in ch[k + 1:] if c.tag == 0x00AD and c.payload), b"")
+    if len(more) > 29 and not more[29] & 0x04:
+        return angle, None
+    return None, angle if use_cached else None
+
+
+def _legend_by_plot(g: Graph, plots: list[dict], entries: list[dict]) -> bool:
+    """Pair the legend's entries with the series by the plot each names. False: not every plot shown in the legend has
+    one (a graph Refract added data sets to)."""
+    at = {e["plot"]: pos for e, pos in zip(entries, g.legend_pos, strict=False) if e["plot"] is not None}
+    mine = plots[:len(g.series)]
+    if len(at) != len(g.legend_pos) or len(mine) < len(g.series) or \
+            any(ps["id"] not in at and ps["in_legend"] for ps in mine):
+        return False
+    for s, ps in zip(g.series, mine, strict=True):
+        s.in_legend = ps["id"] in at
+    g.legend_pos = [at.get(ps["id"], (0.0, 0.0)) for ps in mine]
+    return True
 
 
 def _legend_by_name(g: Graph, names: list[str]) -> None:
@@ -1023,7 +1266,9 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
     if t.kind == "xy" and est is None:
         if t.x is not None and t.x.generated is None and not any(v.strip() for sub in t.x.subcolumns for v in sub):
             t = replace(t, x=replace(t.x, generated={"start": 1, "interval": 1}))  # no X values: the row numbers
-        more = _more_tables(project, uids, archive, t, fresh)
+        more = _more_tables(project, uids, archive, t, fresh, results)
+        if any(ps["fen"] == IDENTITY for ps in plots):
+            more.append(_identity(t))
         if t.datasets and not any(v is not None for x in (t, *more) for v in x.x_values()):
             raise NotImplementedError("X values that are not numbers, dates or times")
     # XY and survival graphs store their plots last data set first (19 of 19
@@ -1072,6 +1317,8 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
     if title_ref in objs:
         g.title, g.title_style = objs[title_ref]
         g.title = rich.join("\n", [x.strip(" ") for x in rich.lines(g.title.strip("\r\n"))])
+        if g.title == "Title" and _derived(ch, title_ref):  # never shown: Prism puts the graph's name there
+            g.title = gs.title or ""
     horizontal = head is not None and len(head) > 29 and bool(head[29] & HORIZONTAL) and \
         g.family in ("column", "grouped")
     # a horizontal graph's stored X axis is its value axis (bottom), its Y axis the categories (left)
@@ -1080,23 +1327,30 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
         if ref in objs:
             txt, ts = objs[ref]
             txt = _one_line(txt) if horizontal else rich.join("\n", [x.strip() for x in rich.lines(txt.strip("\r\n "))])
+            if txt == UNKNOWN and t.datasets:
+                txt = (t.datasets[0].title or "").split(" - ")[0]
             ax.title = "" if txt in PLACEHOLDERS else txt
             ax.title_space = bool(txt.strip())  # placeholder: kept; deleted / hidden: none
             ax.title_style = ts
     by_text = {txt: ts for txt, ts in objs.values()}
     for s in g.series:
         if s.title in by_text:
-            g.legend_style = by_text[s.title]
+            if s is not g.series[0] and by_text[s.title] != g.legend_style:  # a look of its own
+                s.legend_style = by_text[s.title]
+            else:
+                g.legend_style = by_text[s.title]
             s.title = next(x for x in by_text if x == s.title)  # with the looks of its parts
             s.legend_color = by_text[s.title].color
+    drawn = use_cached and not _never_shown(ch)  # the file tells what Prism chose
     raw_sets = [c.payload for c in F.axis_settings(ch)]
     if len(raw_sets) > 3 and len(raw_sets[0]) > 46:
         g.x_axis.label_style = _axis_label_style(raw_sets[0])
         g.y_axis.label_style = _axis_label_style(raw_sets[3])
+        for ax, c in zip((g.x_axis, g.y_axis), label_colors(_store(ch)), strict=False):
+            ax.label_style.color = c or ax.label_style.color
         if head is not None and len(head) > 29 and head[29] & HORIZONTAL:
             g.x_axis.label_style, g.y_axis.label_style = g.y_axis.label_style, g.x_axis.label_style
-        flag = raw_sets[0][26]
-        g.x_axis.label_angle = 0.0 if flag == 0 else 90.0 if flag == 0x40 else None
+        g.x_axis.label_angle, g.x_axis.auto_angle = _label_angle(ch, drawn)
     # axes: manual range / tick
     modes = [F.AxisMode.read(c) for c in F.axis_modes(ch)]
     sets = [F.AxisSettings.read(c) for c in F.axis_settings(ch)]
@@ -1118,9 +1372,10 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
             # the stored range is what Prism drew (manual, or its automatic choice
             # cached when the graph was last shown); used for display
             base = AM.LOG_BASES.get(s.log10)
-            if (m.flags & F.AxisMode.MANUAL_RANGE or use_cached) and s.max > s.min and not base:
+            ax.cached = drawn and not m.flags & F.AxisMode.MANUAL_RANGE and s is sets[3 * i]
+            if (m.flags & F.AxisMode.MANUAL_RANGE or drawn) and s.max > s.min and not base:
                 ax.min, ax.max = s.min, s.max
-            if (m.flags & F.AxisMode.MANUAL_TICK or use_cached) and s.major_tick > 0 and not base:
+            if (m.flags & F.AxisMode.MANUAL_TICK or drawn) and s.major_tick > 0 and not base:
                 ax.tick = s.major_tick
             # minor intervals per major tick (0x8025 +52): set, or Prism's own
             # choice cached with the graph (E-pairs: 5 -> four minor ticks)
@@ -1130,7 +1385,7 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
                 ax.minor = raw[52]
             if base:  # log axis: the stored range is in exponents (0.1 .. 1e5 = -1 .. 5)
                 ax.log, ax.base = True, base
-                if (m.flags & F.AxisMode.MANUAL_RANGE or use_cached) and s.max > s.min:
+                if (m.flags & F.AxisMode.MANUAL_RANGE or drawn) and s.max > s.min:
                     ax.min, ax.max = float(base) ** s.min, float(base) ** s.max
     for ax, i in ((g.y_axis, 0), (g.x_axis, 1)) if horizontal else ((g.x_axis, 0), (g.y_axis, 1)):
         if 3 * i < len(sets):
@@ -1163,8 +1418,8 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
         g.x_axis.segments = g.y_axis.segments = None
     if g.x_axis.clock is not None and formats and formats[0].clock and sets and modes and not horizontal:
         _clock_axis(g, sets[0], F.axis_modes(ch)[0].payload, formats[0].marks,
-                    bool(use_cached or modes[0].flags & F.AxisMode.MANUAL_RANGE),
-                    bool(use_cached or modes[0].flags & F.AxisMode.MANUAL_TICK))
+                    bool(drawn or modes[0].flags & F.AxisMode.MANUAL_RANGE),
+                    bool(drawn or modes[0].flags & F.AxisMode.MANUAL_TICK))
     if g.family == "xy":  # where the axes cross (0x0017 +32, on log axes an exponent)
         for ax, c in zip((g.x_axis, g.y_axis), F.axes(ch), strict=False):
             v = AM.crossing(c.payload)
@@ -1178,7 +1433,12 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
     if rect is not None:
         if boxes:
             g.legend_pos = [((b[0] - rect[2]) * 72 / 600, (b[1] - rect[1]) * 72 / 600) for b in boxes]
-            _legend_by_name(g, [objs.get(e["text"], ("",))[0] for e in legend_entries(ch)])
+            if g.family != "pie" and all(a == 90.0 for _, a in object_angles(ch, 12)):
+                g.legend_turned = True
+                g.legend_pos = [((b[0] - rect[2]) * U + TURNED[0], (b[3] - rect[1]) * U + TURNED[1]) for b in boxes]
+            entries = legend_entries(ch)
+            if g.family == "pie" or not _legend_by_plot(g, plots, entries):
+                _legend_by_name(g, [objs.get(e["text"], ("",))[0] for e in entries])
         elif g.family != "survival":
             g.legend = False
     if rect is not None:
@@ -1250,8 +1510,11 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
             s.symbol_border = c.get("symbol_border", (0, 0, 0, 255))
             s.symbol_border_width = ps["symbol_border"] or s.symbol_border_width
         # a hatch: its code, drawn when its colour in the store is opaque (none: ffffff00; E-elements)
-        hatch = c.get("pattern")
-        if ps.get("pattern") and hatch is not None and hatch[3] > 0 and hatch != s.fill and s.kind in ("bar", "box", "violin", "floating"):
+        hatch, area = c.get("pattern"), g.family == "xy" and ps.get("area")
+        if area:  # filled in the plot's fill colour, whatever its line's and symbols'
+            s.fill = c.get("fill", s.fill)
+        if ps.get("pattern") and hatch is not None and hatch[3] > 0 and hatch != s.fill and \
+                (area or s.kind in ("bar", "box", "violin", "floating")):
             s.pattern, s.pattern_color = ps["pattern"], hatch
     # connecting lines: within each data set; a column graph joins the data
     # sets' means, left to right, in the first data set's line style
@@ -1270,6 +1533,7 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
             s.line_width = ps["line_width"] or s.line_width
             s.line_color = (ps["line_own"] if ps["shape"] == 0 else None) or c.get("line")
             s.arrow = ps["join"] == VECTOR
+            s.dash = s.dash or ps["fen"] == IDENTITY
         if g.family == "xy" and ps["bar_symbol"]:  # bars from the axis at the X values
             s.kind, s.fill, s.border_width = "bar", c.get("symbol", s.fill), ps["border"] or 0.0
             ax = g.x_axis
@@ -1277,7 +1541,7 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
             if ps["size_code"] and ax.min is not None and ax.max is not None and not ax.log:  # its width is the symbol size's
                 s.width = max(ps["size_code"] - 2, 0.5) * XY_BAR_STEP * (ax.max - ax.min) / (g.x_length or 216.0)
         if g.family == "xy" and ps.get("area"):  # 0x8028 +59 = 8: the area below the line (E-compare probe 11)
-            s.connect = s.fill_area = True
+            s.connect, s.fill_area = bool(ps["connect"]), True  # (an area may have no line above it)
             s.line_width = ps["line_width"] or s.line_width
             s.line_color = c.get("line")
     if g.family == "column" and plots and plots[0]["connect"] and BEFORE_AFTER not in [ps["style"] for ps in plots]:
@@ -1292,16 +1556,24 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
         _pie_settings(g, ch, plots[0], rect, objs)
     if not horizontal:
         _right_axis(g, ch, plots, sets, modes, [p[52] if len(p) > 52 and p[52] <= 20 else 0 for p in raw_sets], axes_refs, objs,
-                    _axis_label_style(raw_sets[6]) if len(raw_sets) > 6 else None, use_cached)
+                    _axis_label_style(raw_sets[6]) if len(raw_sets) > 6 else None, drawn)
         if g.right_axis is not None and len(axes_refs) > 2 and rect is not None and axes_refs[2] in tb:
             b = tb[axes_refs[2]]
             g.right_axis.title_pos = ((b[0] + TEXT_PAD - rect[0]) * U, ((b[1] + b[3]) / 2 - rect[1]) * U)
-            g.right_axis.title_angle = 0 if _flat(b) else None
+            if len(raw_sets) > 6 and len(raw_sets[6]) > 26 and raw_sets[6][26] & 0xC0 == 0x40:
+                g.right_axis.label_angle = 90.0  # its numbers read bottom up (one real graph)
+            up = dict(object_angles(ch)).get(axes_refs[2]) == 90.0
+            g.right_axis.title_angle = 0 if _flat(b) else 90.0 if up else None
     _plot_kinds(g, t, plots)
     g.horizontal = horizontal or g.horizontal
     _point_looks(g, t, plots, ch, live, order)
+    _row_names(g, t, ch)
+    renamed: dict[str, list[str]] = {}
+    own_texts = {e["plot"]: e["text"] for e in legend_entries(ch)} if g.family != "pie" else {}
     for s, ps in zip([s for s in g.series if s.kind != "line" or s.title], plots, strict=False):
         s.lined = ps["lined"]
+        if ps["own_text"] and (txt := objs.get(own_texts.get(ps["id"]), ("",))[0].strip()) and s.title:
+            renamed.setdefault(s.title, []).append(txt)
         if g.family == "xy" and any(ps["nudge"]):
             _nudge(s, *ps["nudge"])
     key = type_of(t, plots, head)
@@ -1309,6 +1581,11 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
         rest = g.series[len(t.datasets):] if more else []  # the data sets of the other tables (fitted curves)
         g = as_type(g, t, key, plots, bool(modes and modes[0].flags & F.AxisMode.MANUAL_RANGE),
                     bool(len(modes) > 1 and modes[1].flags & F.AxisMode.MANUAL_RANGE))
+        if g.heatmap is not None:
+            from ..formats.graph_patch import heat_colors
+
+            g.heatmap["cmap"] = heat_colors(ch)
+            _heat_settings(g, t, ch, rect, objs, use_cached)
         if g.legend_pos is not None:
             g.legend_pos = g.legend_pos[:len(g.series)] + [(0.0, 0.0)] * len(rest)
         g.series += rest
@@ -1329,7 +1606,12 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
         for s in g.series:
             if s.band is not None and "lo" not in s.band:
                 s.band = None
-    _bar_gap(g, head)
+    for s in g.series:  # last: until here a series is found by its data set's title
+        if texts := renamed.get(s.title):
+            s.title = texts.pop(0) if len(texts) > 1 else texts[0]
+    long = 0 if rect is None else rect[3] - rect[1] if horizontal else rect[2] - rect[0]
+    if g.estimation is not None or not _spacing(g, plots, head, long, F.graph_kind(ch)):
+        _bar_gap(g, head)
     _axis_marks(g, t, ch, formats, objs, horizontal, set(tb) if rect is not None else set())
     return g
 
@@ -1418,6 +1700,7 @@ def _axis_marks(g: Graph, t: DataTable, ch, formats: list, objs: dict, horizonta
         g.axis_width = pen[0] if abs(pen[0] - DEFAULT_AXIS_WIDTH) > 0.01 else None
         g.axis_color = pen[1] if pen[1][:3] != (0, 0, 0) else None
     g.frame = AM.framed(ch)
+    g.background = page_fill(_store(ch))
     fill = plot_area_fill(_store(ch))
     if fill is not None and fill[3] > 0 and fill[:3] != (255, 255, 255):
         g.plot_fill = fill
@@ -1470,11 +1753,27 @@ def _axis_marks(g: Graph, t: DataTable, ch, formats: list, objs: dict, horizonta
                                    if text and m.text_id not in placed else {})})
         if name != "right":
             g.zones += AM.zones(a, name)
+    if g.places and not horizontal:  # blocks set apart: Prism counts the slots, the line between blocks among them
+        for ln in g.lines:
+            if ln["axis"] == "x":
+                ln["at"] = _in_blocks(g.places, ln["at"])
+    if t.kind == "nested":  # Prism's lines between groups, which it places again itself: drawn as g.dividers
+        g.lines = [ln for ln in g.lines if ln["axis"] != "x" or ln.get("text")]
+
+
+def _in_blocks(places: list[float], at: float) -> float:
+    """A position counted in evenly spaced slots, among categories that stand in blocks set apart."""
+    k = min(max(math.floor(at), 0), len(places) - 1)
+    after = places[k + 1] - places[k] if k + 1 < len(places) and at > k else 1.0
+    return places[k] + (at - k) * after
 
 
 DEFAULT_AXIS_WIDTH = 1.44
 TAG_POINT_LOOKS = 0x00AE  # per plot: u32 plot, rows, record size; a record per row: byte +0 not 0: set, +8 the
 #                           row, +36 symbol shape, +40 its colour (+43 = 0: set)
+
+
+TAG_ROW_NAMES, ROW_NAME_SIZE = 0x00A1, 10.0  # +4 u32 = 1: row titles beside the points (one real file, two graphs)
 
 
 def _point_looks(g: Graph, t: DataTable, plots: list[dict], ch, live: list[int], order: list[int]) -> None:
@@ -1509,6 +1808,20 @@ def _point_looks(g: Graph, t: DataTable, plots: list[dict], ch, live: list[int],
             continue
         rows = [r for r, v in enumerate(t.values(j)) if v is not None and (x is None or (r < len(x) and x[r] is not None))]
         s.point_styles = {(i, 0) if t.kind == "xy" else (0, i): own[r] for i, r in enumerate(rows) if r in own}
+
+
+def _row_names(g: Graph, t: DataTable, ch) -> None:
+    """The row titles written beside the points of a column scatter graph."""
+    if g.family != "column" or t.kind != "column" or not t.row_titles or not t.row_titles.subcolumns:
+        return
+    if not any(c.tag == TAG_ROW_NAMES and c.payload and len(c.payload) > 7 and c.payload[4:8] == b"\x01\0\0\0" for c in ch):
+        return
+    titles = t.row_titles.subcolumns[0]
+    for j, s in enumerate(g.series[:len(t.datasets)]):
+        rows = [r for r, v in enumerate(t.values(j)) if v is not None]
+        if s.kind == "scatter" and s.points and len(s.points[0]) == len(rows):
+            s.labels = [str(titles[r] or "") if r < len(titles) else "" for r in rows]
+            s.label_size = ROW_NAME_SIZE
 
 
 def type_of(t: DataTable, plots: list[dict], head: bytes | None) -> str | None:
@@ -1548,6 +1861,8 @@ def type_of(t: DataTable, plots: list[dict], head: bytes | None) -> str | None:
             return "nest_floating" if p["floating"] else "nest_box"
         if st == VIOLIN:
             return "nest_violin"
+        if st == 1:  # bars without the values
+            return "nest_bars"
         return "nest_scatter_bar" if p["bar"] else "nest_scatter"
     return None
 
@@ -1573,12 +1888,14 @@ def as_type(g: Graph, t: DataTable, key: str, plots: list[dict], x_set: bool = F
             setattr(a, k, getattr(b, k))
     out.annotations = [*g.annotations, *out.annotations]
     if y_set or g.y_axis.log or g.y_axis.probability or not key.endswith("_sep"):
-        out.y_axis = _replace(out.y_axis, min=g.y_axis.min, max=g.y_axis.max, tick=g.y_axis.tick, log=g.y_axis.log,
+        out.y_axis = _replace(out.y_axis, cached=g.y_axis.cached, min=g.y_axis.min, max=g.y_axis.max,
+                              tick=g.y_axis.tick, log=g.y_axis.log,
                               base=g.y_axis.base, segments=g.y_axis.segments,
                               minor=g.y_axis.minor, minor_auto=g.y_axis.minor_auto, cross=g.y_axis.cross,
                               probability=g.y_axis.probability)
     if t.kind == "xy" and (key != "xy_bars" or x_set):
-        out.x_axis = _replace(out.x_axis, min=g.x_axis.min, max=g.x_axis.max, tick=g.x_axis.tick, log=g.x_axis.log,
+        out.x_axis = _replace(out.x_axis, cached=g.x_axis.cached, min=g.x_axis.min, max=g.x_axis.max,
+                              tick=g.x_axis.tick, log=g.x_axis.log,
                               base=g.x_axis.base, minor=g.x_axis.minor, minor_auto=g.x_axis.minor_auto,
                               cross=g.x_axis.cross, probability=g.x_axis.probability)
     out.x_length, out.y_length = g.x_length or out.x_length, g.y_length or out.y_length
@@ -1592,7 +1909,7 @@ def as_type(g: Graph, t: DataTable, key: str, plots: list[dict], x_set: bool = F
     k = len(out.series) // max(len(t.datasets), 1)
     lines = key == "xy_rep_lines" and len(out.series) == k * len(t.datasets) <= k * len(g.series)
     for i, s in enumerate(out.series):
-        src = g.series[i // k] if lines else by_title.get(s.title)
+        src = g.series[i if s.part_of is None else s.part_of] if lines else by_title.get(s.title)
         if src is not None and key.endswith("stacked"):  # each part's error bar, at the part's end
             for name in ("err_lo", "err_hi"):
                 ends = getattr(src, name)
@@ -1604,6 +1921,8 @@ def as_type(g: Graph, t: DataTable, key: str, plots: list[dict], x_set: bool = F
             s.fill, s.color, s.point_color = src.fill, src.color, src.point_color
             if s.kind == src.kind == "bar" and t.kind == "xy":
                 s.width = src.width
+            if s.kind in ("box", "violin", "floating") and src.border_width is not None:
+                s.border_width = src.border_width
             if s.kind == src.kind == "bar":
                 s.border_width, s.pattern, s.pattern_color = src.border_width, src.pattern, src.pattern_color
             if s.symbol != "none" and (out.family == "survival" or src.symbol != "none"):
@@ -1611,6 +1930,15 @@ def as_type(g: Graph, t: DataTable, key: str, plots: list[dict], x_set: bool = F
                 s.symbol_border_width = src.symbol_border_width
                 if out.family != "survival":
                     s.symbol_size = src.symbol_size
+            s.error_width, s.error_color = src.error_width or s.error_width, src.error_color or s.error_color
+            if s.kind in ("bar", "scatter", "points") and not key.endswith("stacked") and \
+                    len(src.err_lo) == len(src.err_hi) == len(s.err_lo) == len(s.err_hi):  # error bars on one side only
+                one = [(lo is None) != (hi is None) for lo, hi in zip(src.err_lo, src.err_hi, strict=True)]
+                s.err_lo = [None if x and lo is None else v for x, lo, v in zip(one, src.err_lo, s.err_lo, strict=True)]
+                s.err_hi = [None if x and hi is None else v for x, hi, v in zip(one, src.err_hi, s.err_hi, strict=True)]
+            elif s.kind in ("bar", "scatter", "points") and not src.err_lo and not src.err_hi and \
+                    any(x["direction"] == "none" for x in plots[:1]):
+                s.err_lo, s.err_hi = [], []
             if t.kind == "xy" and s.symbol != "none" and src.symbol == "none":  # lines alone
                 s.symbol = "none"
             s.step_width = src.step_width
@@ -1659,21 +1987,21 @@ XY_BAR_WIDTH = 0.45  # of the smallest step between X values (as refract.render.
 
 def _x_step(g: Graph) -> float:
     xs = sorted({x for s in g.series if s.kind == "bar" for x in s.xs})
-    return min((b - a for a, b in itertools.pairwise(xs)), default=1.0) or 1.0
+    return min((b - a for a, b in itertools.pairwise(xs)), default=0.0)  # 0: one X (qt.ONE_BAR)
 
 
 def _bands(g: Graph) -> None:
     """A fitted curve's confidence band: the limits at each point of a line
     without symbols are lines of their own, not a bar per point."""
     edges = []
-    for s in g.series:
+    for i, s in enumerate(g.series):
         if not (s.connect and s.symbol == "none" and len(s.xs) >= CURVE_POINTS):
             continue
         for ys in (s.err_lo, s.err_hi):
             if any(y is not None for y in ys):
                 edges.append(build.Series("", "line", list(s.xs), list(ys), connect=True, color=s.color,
                                           line_color=s.line_color, line_width=min(s.line_width, 0.72),
-                                          in_legend=False, dash=bool(s.band and s.band["dash"])))
+                                          in_legend=False, dash=bool(s.band and s.band["dash"]), colored_as=i))
         if s.band is not None:
             s.band = {**s.band, "lo": s.err_lo, "hi": s.err_hi}
         s.err_lo, s.err_hi = [], []
@@ -1698,7 +2026,9 @@ def _right_axis(g: Graph, ch: list, plots: list[dict], sets: list, modes: list, 
     ax = Axis(label_style=label or y.label_style, minor_auto=False)
     flags = modes[2].flags if len(modes) > 2 else 0
     base = AM.LOG_BASES.get(r.log10)
-    known = use_cached or bool(flags & F.AxisMode.MANUAL_RANGE)
+    manual = bool(flags & F.AxisMode.MANUAL_RANGE)
+    known = use_cached or manual
+    ax.cached = use_cached and not manual and r is main
     if _probability(ax, ch, 2, main):
         pass
     elif base:
@@ -1758,7 +2088,7 @@ def _plot_kinds(g: Graph, t: DataTable, plots: list[dict]) -> None:
             s.ys = [b["med"] if b else None]
             s.err_lo, s.err_hi = [b["lo"] if b else None], [b["hi"] if b else None]
             s.points = [vals if ps["points"] else out]
-            s.width = s.width or 0.6
+            s.width = s.width or build.COLUMN_BAR_WIDTH
     if BEFORE_AFTER in styles:
         n = max((len(t.values(j, 0)) for j in range(len(t.datasets))), default=0)
         lines = []
@@ -1818,8 +2148,8 @@ def _plot_styles(g: Graph, t: DataTable, plots: list[dict], error: str, kind: in
             pitch = 1 / (slots + build.DEFAULT.grouped_gap)
             s.xs = [r + (at[j] - (slots - 1) / 2) * pitch for r in range(len(s.xs))]
             s.width = build.DEFAULT.grouped_bar_fraction * pitch
-    if rows > 1 and slots == 1 and len(plots) > 1 and all(s.kind == "bar" for s in g.series):
-        g.x_as_columns = True  # every bar of a row at one place: as wide as a column graph's
+    if rows > 1 and slots == 1 and plots and not centred and all(s.kind in ("bar", "scatter") for s in g.series):
+        g.x_as_columns = True  # one place in each row (a single data set, or bars over bars): as wide as a column graph's
         for s in g.series:
             s.width = 1 / 1.5
 
@@ -1879,7 +2209,7 @@ def _grouped_boxes(g: Graph, t: DataTable, plots: list[dict]) -> None:
         s.ys = [b["med"] if b else None for b in boxes]
         s.err_lo, s.err_hi = [b["lo"] if b else None for b in boxes], [b["hi"] if b else None for b in boxes]
         s.points = outs
-        s.width = 0.8 / (m + 0.5)
+        s.width = build.DEFAULT.grouped_bar_fraction / (m + build.DEFAULT.grouped_gap)
 
 
 def _estimation_settings(g: Graph, ch, plots: list[dict], axes_refs: list[int], objs: dict, live: list[int]) -> Graph:
@@ -1927,10 +2257,11 @@ def _pie_settings(g: Graph, ch, ps: dict, rect, objs) -> None:
         if pie[16] & 2 and inner:
             s.slice_border = _pie_border(_store(ch), "clInnerBorderColor") or (0, 0, 0, 255)
             s.slice_border_width = inner
-    texts, fills = [], []
+    texts, fills, rows = [], [], []
     for e in legend_entries(ch):
         txt, ts = objs.get(e["text"], ("", g.legend_style))
         txt, row = txt.replace("\r", " ").strip(), e["index"]
+        rows.append(row)
         g.legend_style = ts
         if not (row < len(s.ys) and s.ys[row]):  # Prism shows no entry without a slice (E-borders-prism)
             texts.append("")
@@ -1945,4 +2276,5 @@ def _pie_settings(g: Graph, ch, ps: dict, rect, objs) -> None:
     if len(at) == len(texts) and len({round(x, 1) for x, _ in at}) == 1 and at == sorted(at, key=lambda p: p[1]):
         shown = [i for i, x in enumerate(texts) if x]  # one column: Prism closes up the ones it shows
         texts, fills, g.legend_pos = [texts[i] for i in shown], [fills[i] for i in shown], at[:len(shown)]
-    g.legend_texts, g.legend_fills = texts, fills
+        rows = [rows[i] for i in shown]
+    g.legend_texts, g.legend_fills, g.legend_rows = texts, fills, rows

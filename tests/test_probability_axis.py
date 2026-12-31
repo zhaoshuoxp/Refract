@@ -220,3 +220,34 @@ def test_nothing_is_drawn_past_the_axes(tmp_path, kind):
     assert qt._cut(lay, s, family == "xy") is not None
     g.y_axis = Axis(min=0.0, max=20.0, tick=5.0)
     assert qt._cut(qt.layout(g), s, family == "xy") is None  # all within: painted as it is
+
+
+@pytest.mark.parametrize("sideways", [False, True])
+def test_bars_have_a_line_where_they_start(tmp_path, sideways):
+    """Prism draws one across the plot when bars start inside the axis (E-zero-line)."""
+    from PySide6.QtGui import QImage
+
+    def dark(kind, lo, family="column", **axis):
+        s = Series("a", kind, [0.0, 1.0], [5.0, 6.0], points=[[], []], width=0.4)
+        g = Graph(family=family, categories=["a", "b"], series=[s], y_axis=Axis(min=lo, max=10.0, tick=5.0, **axis))
+        g.horizontal = sideways
+        qt.to_png(g, str(tmp_path / "g.png"), dpi=288)
+        im, lay = QImage(str(tmp_path / "g.png")), qt.layout(g)
+        value, along = (lay.x, lay.y) if sideways else (lay.y, lay.x)
+        a, b = 4 * value(0.0), 4 * (along(0.0) + along(1.0)) / 2  # between the two bars
+        return im.pixelColor(*(int(v) for v in ((a, b) if sideways else (b, a)))).lightness() < 128
+    assert dark("bar", -10.0) and dark("bar", -10.0, "grouped")
+    assert not dark("points", -10.0, "grouped")
+
+
+def test_column_bars_start_at_the_middle_of_a_probability_axis():
+    for whole in (1.0, 100.0):
+        sc = qt.ProbabilityScale(0.01 * whole, 0.99 * whole, 1, 0, 100, whole)
+        assert sc.foot(True) == whole / 2 and sc.foot() == sc.lo
+    assert qt.Scale(-5, 5, 1, 0, 1).foot(True) == 0 and qt.Scale(2, 5, 1, 0, 1).foot() == 2 and qt.Scale(-5, -2, 1, 0, 1).foot() == -2
+
+
+def test_swatches_are_as_high_as_prisms():
+    got = [qt.swatch_height(s) for s in (10, 11, 12, 13, 14, 15, 16, 20)]
+    assert got == pytest.approx([5.2, 6.2, 8.2, 9.2, 10.2, 11.2, 12.2, 17.2], abs=0.05)
+

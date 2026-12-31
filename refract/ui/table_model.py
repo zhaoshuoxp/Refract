@@ -32,6 +32,7 @@ class Column:
     label: str  # the header's bottom row (subcolumn)
     editable: bool = True
     dated: bool = False  # calendar dates, shown as Prism's tables show them
+    series: bool = False  # X values made from a start and a step: shown, never typed
 
     @property
     def group(self) -> str:  # legacy two-line form
@@ -51,7 +52,9 @@ def columns(t: DataTable) -> list[Column]:
     out: list[Column] = []
     if t.row_titles is not None:
         out.append(Column(t.row_titles, 0, -1, "", "Row title"))
-    if t.x is not None and t.x.generated is None:
+    if t.x is not None and t.x.generated is not None:
+        out.append(Column(t.x, 0, -2, t.x.title or "X", "X", editable=False, series=True))
+    elif t.x is not None:
         for k in range(len(t.x.subcolumns)):
             out.append(Column(t.x, k, -2, t.x.title or "X", "X" if len(t.x.subcolumns) == 1 else f"X{k + 1}",
                               dated=dates.kind_of(t.x.format, t.x.raw) == "date"))
@@ -72,6 +75,7 @@ class TableModel(QAbstractTableModel):
         super().__init__()
         self.doc, self.table, self.read_only = doc, table, read_only
         self.cols = columns(table)
+        self._series = table.series_text() or []
         self._rows = table.n_rows
         doc.tableEdited.connect(self._edited)
 
@@ -79,6 +83,7 @@ class TableModel(QAbstractTableModel):
         if table is not self.table:
             return
         cols, was, now = columns(self.table), self._rows, self.table.n_rows
+        self._series = table.series_text() or []
         same = [[(id(c.ds), c.sub, c.gid, c.title, c.label, c.editable, c.dated) for c in x] for x in (cols, self.cols)]
         if same[0] != same[1]:
             self.beginResetModel()  # data sets were added, removed or renamed
@@ -117,7 +122,7 @@ class TableModel(QAbstractTableModel):
     # ---------------------------------------------------------------- data
     def text(self, row: int, col: int) -> str:
         c = self.cols[col]
-        cells = c.ds.subcolumns[c.sub] if c.sub < len(c.ds.subcolumns) else []
+        cells = self._series if c.series else c.ds.subcolumns[c.sub] if c.sub < len(c.ds.subcolumns) else []
         text = cells[row] if row < len(cells) else ""
         if text and c.dated and (d := dates.parse_date(text)) is not None:
             return dates.shown(d)
@@ -133,6 +138,10 @@ class TableModel(QAbstractTableModel):
         excluded = c.ds.is_excluded(c.sub, r)
         if role == Qt.ForegroundRole and excluded:
             return look.color("excluded")
+        if role == Qt.ForegroundRole and c.series:
+            return look.color("muted")
+        if role == Qt.ToolTipRole and c.series and not self.read_only:
+            return self.series_note()
         if role == Qt.FontRole and excluded:
             f = QFont()
             f.setItalic(True)
@@ -142,6 +151,11 @@ class TableModel(QAbstractTableModel):
         if role == Qt.TextAlignmentRole:
             return int((Qt.AlignLeft if c.ds.role == "RT" else Qt.AlignRight) | Qt.AlignVCenter)
         return None
+
+    def series_note(self) -> str:
+        g = self.table.x.generated
+        return (f"These X values are a series ({g['start']:.15g}, then a step of {g['interval']:.15g}): they follow "
+                "the rows, and cannot be typed over.")
 
     def flags(self, index):
         f = Qt.ItemIsSelectable | Qt.ItemIsEnabled
@@ -153,5 +167,7 @@ class TableModel(QAbstractTableModel):
         if role != Qt.EditRole or self.read_only or not index.isValid():
             return False
         c = self.cols[index.column()]
+        if not c.editable:
+            return False
         self.doc.set_cell(self.table, c.ds, c.sub, index.row(), str(value))
         return True

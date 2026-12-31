@@ -18,6 +18,8 @@ import numpy as np
 from . import contingency as CT
 from . import cox as CX
 from . import deming as DM
+from . import diagnostics as DG
+from . import fit_tables as FT
 from . import frequency as FQ
 from . import logistic as LG
 from . import mixed as MX
@@ -69,19 +71,6 @@ def _col_id(i: int, titles: list[str]) -> dict:
     return {"col": {"title": titles[i], "idx": i}}
 
 
-def _swap(t: dict) -> dict:
-    """Report a comparison as (second - first), as Prism's swapDirection."""
-    t = dict(t)
-    for k in ("meansDifference", "rankMeansDifference", "rankSumsDifference"):
-        if k in t:
-            t[k] = -t[k]
-    ci = t.get("meansDifferenceCI")
-    if ci and not isinstance(ci["lower"], str):
-        t["meansDifferenceCI"] = {"lower": -ci["upper"], "upper": -ci["lower"], "level": ci["level"]}
-    t["sample1"], t["sample2"] = t["sample2"], t["sample1"]
-    return t
-
-
 def _first_p(d) -> dict | None:
     """The first P value block ({"value", "isSignificant"}) of a results tree."""
     if isinstance(d, dict):
@@ -114,7 +103,7 @@ def _letters(columns, tests: dict, titles: list[str]) -> dict:
             "samples": {f"col{i}": {"id": _col_id(i, titles), "value": s} for i, s in enumerate(letters)}}
 
 
-def _plain_least_squares(opts, what: str, key: str = "fittingMethod", known=("LS", "ROBUST")) -> None:
+def _plain_least_squares(opts, what: str, key: str, known=("LS",)) -> None:
     """Refuse the fitting options that are not computed (weighting, Poisson regression): fitting
     them as ordinary least squares would give numbers that look right and are not."""
     opts = opts or {}
@@ -157,6 +146,26 @@ def _kept_ref(ref, key: str, kept: list[int], what: str) -> None:
         r["idx"] = kept.index(r["idx"])
 
 
+def _kept_pairs(pd_: dict, kept: dict[str, list[int]], used: tuple[str, ...]) -> None:
+    """The same of the chosen pairs (kept: the levels left of each factor, "col" and "row"); a pair with a
+    level that has no values goes. used: the factors whose levels are compared."""
+    if "selectedPairIDList" not in pd_:
+        return
+    pairs = []
+    for pr in pd_.get("selectedPairIDList") or []:
+        if not (isinstance(pr, list) and len(pr) == 2) or \
+                any((q.get(k) or {}).get("idx") not in kept[k] for q in pr for k in used):
+            continue
+        pairs.append([{**q, **{k: {**q[k], "idx": kept[k].index(q[k]["idx"])} for k in used}} for q in pr])
+    pd_["selectedPairIDList"] = pairs
+
+
+def _fdr_test(mcp: dict) -> str:
+    """The false discovery rate method of a multipleComparisons block."""
+    test = (mcp.get("fdr") or {}).get("test")
+    return test if test not in (None, "", "NO_TEST") else "BENJAMINI_KRIEGER_YEKUTIELI"
+
+
 def one_way(params: dict[str, Any], columns: list[list[float | None]], titles: list[str]) -> dict[str, Any]:
     """One-way ANOVA and its relatives. A data set without any value is not a group: it is left
     out, and the results keep the other data sets' own indices."""
@@ -169,15 +178,74 @@ def one_way(params: dict[str, Any], columns: list[list[float | None]], titles: l
         _kept_ref(pd_.get("controlID"), "col", kept, "data set")
     else:  # not used: any kept data set
         (pd_.get("controlID") or {}).get("col", {}).pop("idx", None)
-    pairs = []
-    for pr in pd_.get("selectedPairIDList") or []:
-        ids = [(q.get("col") or {}).get("idx") for q in pr] if isinstance(pr, list) and len(pr) == 2 else []
-        if len(ids) == 2 and all(i in kept for i in ids):
-            pairs.append([{**q, "col": {**q["col"], "idx": kept.index(q["col"]["idx"])}} for q in pr])
-    if "selectedPairIDList" in pd_:
-        pd_["selectedPairIDList"] = pairs
+    _kept_pairs(pd_, {"col": kept}, ("col",))
+    params["_sets"] = [(params.get("_sets") or range(len(columns)))[i] for i in kept]
     out = _one_way(params, [columns[i] for i in kept], [titles[i] for i in kept])
     return _renumber(out, "col", kept)
+
+
+def _insert_before(body: dict, key: str, extra: dict) -> dict:
+    """body with the entries of extra before its entry key (at the end when it has none)."""
+    out: dict = {}
+    for k, v in body.items():
+        if k == key:
+            out.update(extra)
+        out[k] = v
+    return {**out, **extra} if key not in body else out
+
+
+NO_ERROR = ("There is no F or P value: the values do not vary within the groups, so the differences between the "
+            "groups have no error to be tested against")
+SAME_VALUES = "There is no P value: all values are equal"
+
+
+def _noted(out: dict, *notes: str) -> dict:
+    """The results with plain sentences on what they leave out (the report's own notes)."""
+    said = [n for n in notes if n]
+    return {**out, "_notes": [*(out.get("_notes") or []), *said]} if said else out
+
+
+def _with_sheets(params: dict, out: dict, sheets: dict | None = None) -> dict:
+    """An ANOVA's results with the tables of the graphs that are asked for: the residuals' (`sheets`) and the
+    comparisons' confidence intervals."""
+    tables = {**DG.interval_sheet(params, out), **(sheets or {}), **out.pop("_tables", {})}
+    return {**out, "_tables": tables} if tables else out
+
+
+def _one_way_residuals(params: dict, columns: list, titles: list[str]) -> dict:
+    """The tables of the graphs of an ordinary one-way ANOVA's residuals."""
+    at, pred, res = [], [], []
+    for j, c in enumerate(columns):
+        rows = [i for i, v in enumerate(c) if v is not None and np.isfinite(v)]
+        v = np.array([float(c[i]) for i in rows])
+        if len(v):
+            at += [(i, j) for i in rows]
+            pred += [float(v.mean())] * len(v)
+            res += ((v - v[0]) - (v - v[0]).mean()).tolist()
+    return DG.residual_sheets(params, pred, res, DG.cell_labels(params, at), (titles, at))
+
+
+def _one_way_extras(params: dict, body: dict, columns: list, fit: dict | None) -> dict:
+    """The parts of a one-way ANOVA's report that are asked for: the two hypotheses compared by AICc
+    (ordinary and repeated measures), normality tests of the residuals (ordinary only) and the goodness of
+    fit of the mixed model (Prism 11.1, E-anova-posttests)."""
+    table = body.get("anovaTable") or {}
+    design = params.get("experimentalDesign", "ORDINARY_ANOVA")
+    summary = all(isinstance(c, Summary) for c in columns)
+    if (params.get("calc") or {}).get("modelComparisonAIC") and design in ("ORDINARY_ANOVA", "REPEATED_MEASURES_ANOVA") and table:
+        res, col = table["residual"], table["colFactor"]
+        cmp_ = DG.model_comparison(int(table["total"]["df"]) + 1, (res["ss"] + col["ss"], res["df"] + col["df"]),
+                                   (res["ss"], res["df"]))
+        if cmp_ is not None:
+            body = _insert_before(body, "anovaTable", {"modelsComparisonAIC": cmp_})
+    if (((params.get("residuals") or {}).get("diagnostics") or {}).get("normalityTests") and design == "ORDINARY_ANOVA"
+            and table and not summary):
+        g = OW.clean_groups(columns)
+        res = np.concatenate([(a - a[0]) - (a - a[0]).mean() for a in g])
+        body = _insert_before(body, "dataSummary", {"normalityTests": DG.residual_normality(res)})
+    if (params.get("report") or {}).get("goodnessOfFit") and fit is not None:
+        body = _insert_before(body, "dataSummary", {"goodnessOfFit": DG.reml_fit(*fit["goodness"], criteria=True)})
+    return body
 
 
 def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: list[str]) -> dict[str, Any]:
@@ -212,14 +280,14 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
         model = (OW.SUMMARY[design] if summary else fn)(columns)
     key = next(iter(model))
     body = model[key]
+    if body != {"status": "VALID"}:
+        body = model[key] = _one_way_extras(params, body, columns, ow_fit if mixed else None)
     pt_warn: list[str] = []
     if pt.get("type") == "PAIRWISE_TESTS" and body != {"status": "VALID"}:  # no residual variance: none (E-audit5)
         pd_ = pw.get("pairwiseDesign", {})
         pair_design = pd_.get("type", "ALL_VS_ALL")
         if pair_design not in ("ALL_VS_ALL", "CONTROL_VS_ALL", "SELECTED_VS_SELECTED"):
             raise NotImplementedError(f"pairwise design {pair_design}")
-        if mc_type == "FDR" and mcp.get("fdr", {}).get("test", "BENJAMINI_KRIEGER_YEKUTIELI") != "BENJAMINI_KRIEGER_YEKUTIELI":
-            raise NotImplementedError(f"FDR method {mcp['fdr']['test']}")
         control = pd_.get("controlID", {}).get("col", {}).get("idx", 0)
         method = mcp.get("statistical", {}).get("test", "TUKEY")
         pooled = {}
@@ -235,10 +303,10 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
                   if isinstance(p, list) and len(p) == 2]
         mc = MC.compare(columns, method, pair_design, kind, mc_type, alpha=alpha, control=control, titles=titles,
                         discovery_level=mcp.get("fdr", {}).get("options", {}).get("discoveryLevel", 0.05),
-                        selected=chosen, **pooled)
+                        selected=chosen, fdr_test=_fdr_test(mcp), **pooled)
         tests = mc.pop("tests")
         if pw.get("options", {}).get("swapDirection", False):
-            tests = {(j, i): _swap(t) for (i, j), t in tests.items()}
+            tests = {(j, i): MC.swapped(t) for (i, j), t in tests.items()}
         nested: dict[str, dict] = {}
         for (i, j), t in tests.items():
             t["sample1"] = {"id": _col_id(i, titles), "value": t.get("sample1", {}).get("value", {})}
@@ -261,6 +329,13 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
                      "INVALID_INDIVIDUAL_TTEST": "POSTTEST_INVALID_INDIVIDUAL_TTEST"}.get(mc["status"], "")]
         if mc_type == "STATISTICAL" and alpha != 0.05:  # verified: 20 Prism-saved analyses at 0.01
             pt_warn.append("POST_TESTS_SIG_LEVEL_OTHER_THAN_0_05")
+    elif pt.get("type") == "LINEAR_TREND_TEST" and kind in ("ordinary", "rm") and body != {"status": "VALID"}:
+        trend = OW.linear_trend(body, columns, ow_fit if mixed else None)
+        if trend is not None:  # before the data summary, as Prism
+            summary_ = body.pop("dataSummary", None)
+            body["linearTrend"] = trend
+            if summary_ is not None:
+                body["dataSummary"] = summary_
     if mixed:  # dataSummary after the post tests, as Prism
         nmax = max(len(c) for c in columns)
         nobs = sum(1 for c in columns for v in c if v is not None and np.isfinite(v))
@@ -284,7 +359,46 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
             v["missing"] = int(max(len(c) for c in columns) - d["n"])
         desc[f"col{i}"] = {"id": _col_id(i, titles), "value": v}
     warn = (ow_warn if mixed else []) + [w for w in pt_warn if w]
-    return {"status": {"error": "VALID", "warning": warn}, key: body, "descriptiveStatistics": desc}
+    out = _with_sheets(params, {"status": {"error": "VALID", "warning": warn}, key: body, "descriptiveStatistics": desc},
+                       _one_way_residuals(params, columns, titles) if kind == "ordinary" and not summary else None)
+    flat = kind == "welch" and (body.get("multipleComparisons") or {}).get("status") == "INVALID"
+    return _noted(out, "" if set(body) - {"status"} else SAME_VALUES if kind == "kruskal" else NO_ERROR,
+                  "There are no multiple comparisons: the values of one group do not vary" if flat else "")
+
+
+def _selected_items(pd_: dict, means_design: str, nc: int) -> list[tuple[int, int]]:
+    """The selected pairs of a two-way ANOVA (each end {"col": ..., "row": ...}, as its means design needs),
+    by their place among the items compared (two_way._ids: columns, rows, or the cells row by row)."""
+    out = []
+    for p in pd_.get("selectedPairIDList") or []:
+        ends = []
+        for q in p if isinstance(p, list) and len(p) == 2 else []:
+            c, r = (q.get("col") or {}).get("idx"), (q.get("row") or {}).get("idx")
+            need = {"COMPARE_COLUMNS": (c,), "COMPARE_ROWS": (r,)}.get(means_design, (r, c))
+            if all(isinstance(v, int) for v in need):
+                ends.append(need[0] if len(need) == 1 else r * nc + c)
+        if len(ends) == 2:
+            out.append((ends[0], ends[1]))
+    return out
+
+
+def _cell_letters(items: list, tests: dict) -> dict:
+    """Compact letter display of a two-way ANOVA with every cell compared with every other: the cells from
+    the largest mean down (Prism 11.1, E-anova-posttests)."""
+    means: dict[int, float] = {}
+    for (i, j), t in tests.items():
+        for at, side in ((i, "sample1"), (j, "sample2")):
+            m = ((t.get(side) or {}).get("value") or {}).get("mean")
+            if isinstance(m, (int, float)):
+                means.setdefault(at, float(m))
+    if len(means) < len(items) or any(t.get("status") in ("TOO_FEW_POINTS", "INVALID") or
+                                      (t.get("status") == "SD_ZERO" and "statistic" not in t) for t in tests.values()):
+        return {"status": "INVALID"}
+    values = [means[i] for i in range(len(items))]
+    letters = MC.compact_letters(values, {(min(p), max(p)) for p, t in tests.items() if _significant(t)})
+    order = sorted(range(len(items)), key=lambda i: -values[i])
+    return {"status": "VALID", "letterCount": len({x for s in letters for x in s.split()}), "sampleCount": len(items),
+            "samples": {f"item{i}": {"id": items[i][0], "value": letters[i]} for i in order}}
 
 
 _TWO_WAY = {"ORDINARY_ANOVA": None, "REPEATED_MEASURES_BY_ROWS": TW.rm_by_rows,
@@ -314,11 +428,14 @@ def two_way(params: dict[str, Any], columns: list[list[list[float | None]]], tit
             _kept_ref(cid, "col", cols, "data set")
         if md in ("COMPARE_ROWS", "COMPARE_CELLS") or (simple and simple[0]):
             _kept_ref(cid, "row", rows, "row")
+    _kept_pairs(pd_, {"col": cols, "row": rows},
+                {"COMPARE_COLUMNS": ("col",), "COMPARE_ROWS": ("row",)}.get(pw.get("meansDesignType"), ("col", "row")))
     for key in ("col", "row"):  # a reference the comparisons do not use: any kept level
         r = (cid or {}).get(key) if isinstance(cid, dict) else None
         if isinstance(r, dict) and isinstance(r.get("idx"), int) and r["idx"] >= len(cols if key == "col" else rows):
             r["idx"] = 0
     row_titles = row_titles or [f"Row {r + 1}" for r in range(nr)]
+    params["_sets"], params["_rows"] = [(params.get("_sets") or range(len(columns)))[c] for c in cols], rows
     out = _two_way(params, [[[sc[r] if r < len(sc) else None for r in rows] for sc in columns[c]] for c in cols],
                    [titles[c] for c in cols], [row_titles[r] for r in rows])
     return _renumber(_renumber(out, "row", rows), "col", cols)
@@ -346,6 +463,18 @@ def _present_subjects(cells: list, design: str) -> list:
         return [[[at(r, c, s) for s in keep[r]] for c in range(nc)] for r in range(nr)]
     both = [s for s in range(reps) if any(value(at(r, c, s)) for r in range(nr) for c in range(nc))]
     return [[[at(r, c, s) for s in both] for c in range(nc)] for r in range(nr)]
+
+
+def _two_way_residuals(params: dict, cells: list, interaction: bool) -> tuple[dict, dict]:
+    """The tests and the graphs' tables of an ordinary two-way ANOVA's residuals that are asked for."""
+    asked = params.get("residuals") or {}
+    if not any(v for part in ("diagnostics", "graphs") for v in (asked.get(part) or {}).values()):
+        return {}, {}
+    g, y, ri, ci = TW.design(cells)
+    items = [({}, (r, c)) for r in range(len(g)) for c in range(len(g[0]))]
+    pred = np.asarray(TW.lsmeans(cells, items, interaction)[0]).reshape(len(g), -1)[ri, ci]
+    return DG.requested(params, pred, y - pred), DG.residual_sheets(
+        params, pred, y - pred, DG.cell_labels(params, zip(ri, ci, strict=True)))
 
 
 def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], titles: list[str],
@@ -381,26 +510,32 @@ def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], ti
         extra = TW.rm_difference_blocks(cells, errors)
         body = {**{k: v for k, v in body.items() if k not in ("means", "dataSummary")}, **extra,
                 "means": body["means"], "dataSummary": body["dataSummary"]}
+    sheets: dict = {}
+    if design == "ORDINARY_ANOVA" and "anovaTable" in body:
+        tests, sheets = _two_way_residuals(params, cells, TW.fitted_interaction(cells, params.get("options", {}).get(
+            "includeInteractionTerm", True)))
+        body = _insert_before(body, next((k for k in body if k.startswith("differenceBetween")), "means"), tests)
+    elif mixed_fit is not None and (params.get("report") or {}).get("goodnessOfFit"):
+        body = _insert_before(body, next((k for k in body if k.startswith("differenceBetween")), "means"),
+                              {"goodnessOfFit": DG.reml_fit(*mixed_fit["goodness"])})
     body = {"status": body["status"], "factorNames": {"rowFactor": params.get("factorNames", {}).get("rowFactor", "Row Factor"),
                                                       "colFactor": params.get("factorNames", {}).get("colFactor", "Column Factor"),
                                                       **({"matchedFactor": params.get("factorNames", {}).get("matchedFactor", "Subject")}
                                                          if design != "ORDINARY_ANOVA" else {})},
             **{k: v for k, v in body.items() if k != "status"}}
     warnings: list[str] = list(mixed_warn or [])
+    note = "" if "anovaTable" in body or "fixedEffects" in body else NO_ERROR
     pt = params.get("postTests", {})
     pw = pt.get("pairwiseTests", {})
     if (pt.get("type") == "PAIRWISE_TESTS" and pw.get("meansDesignType", "NO_TESTS") != "NO_TESTS"
             and ("anovaTable" in body or "fixedEffects" in body)):
         # an ordinary model without residual variance has no ANOVA table and no post tests (E-audit6)
-        mcp = pw.get("multipleComparisons", {})
-        mc_type = mcp.get("type", "STATISTICAL")
-        alpha = mcp.get("statistical", {}).get("options", {}).get("significanceLevel", 0.05)
-        if mc_type == "NO_CORRECTION":
-            alpha = mcp.get("noCorrection", {}).get("options", {}).get("significanceLevel", alpha)
+        s = MC.settings(pw)
+        mc_type, alpha = s["mc_type"], s["alpha"]
         md = pw["meansDesignType"]
         pd_ = pw.get("pairwiseDesign", {})
         pair_design = pd_.get("type", "ALL_VS_ALL")
-        if pair_design not in ("ALL_VS_ALL", "CONTROL_VS_ALL"):
+        if pair_design not in ("ALL_VS_ALL", "CONTROL_VS_ALL", "SELECTED_VS_SELECTED"):
             raise NotImplementedError(f"pairwise design {pair_design}")
         cid = pd_.get("controlID", {})
         ci, ri = cid.get("col", {}).get("idx", 0), cid.get("row", {}).get("idx", 0)
@@ -414,37 +549,45 @@ def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], ti
             two_levels = two_levels or (nr == 2 if TW.SIMPLE[md][0] else len(columns) == 2)
         if two_levels:
             run = False  # one comparison: reported in differenceBetween...Means instead
+            if md in TW.SIMPLE:
+                note = "There are no multiple comparisons: each family would hold a single comparison"
         elif design != "ORDINARY_ANOVA":
             subjects, warn = TW.rm_subjects(design, md, cells)
             run = subjects is not None
             if warn:
                 warnings.append(warn)
+            elif not run:  # (Prism leaves them out without a word)
+                note = ("There are no multiple comparisons: with one matched factor, every cell mean cannot be compared "
+                        "with every other. Compare the cell means within each row or within each data set instead")
             if subjects == "BETWEEN" and errors is not None:
                 key_ = "col" if md == "COMPARE_COLUMNS" else "row"
                 resid = {"ms": errors[key_][0], "df": errors[key_][1]}
         if run:
-            mc = TW.compare(cells, design, md, pw.get("multipleComparisons", {}).get("statistical", {}).get("test", "TUKEY")
-                            if mc_type == "STATISTICAL" else "TUKEY", pair_design, mc_type, alpha, control,
-                            row_titles, titles, resid["ms"], resid["df"],
-                            mcp.get("fdr", {}).get("options", {}).get("discoveryLevel", 0.05),
+            mc = TW.compare(cells, design, md, s["method"] if mc_type == "STATISTICAL" else "TUKEY",
+                            pair_design, mc_type, alpha, control,
+                            row_titles, titles, resid["ms"], resid["df"], s["discovery_level"],
                             subjects=subjects,
                             interaction=TW.fitted_interaction(cells, params.get("options", {}).get(
                                 "includeInteractionTerm", True)) if design == "ORDINARY_ANOVA" else
                             params.get("options", {}).get("includeInteractionTerm", True),
-                            rm_pooled=design != "ORDINARY_ANOVA" and sph, mixed_fit=mixed_fit)
+                            rm_pooled=design != "ORDINARY_ANOVA" and sph, mixed_fit=mixed_fit,
+                            selected=_selected_items(pd_, md, len(columns)), fdr_test=s["fdr_test"])
             blk = mc.pop("tests")
             warnings += [w for w in mc.pop("_warnings", []) if w not in warnings]
             items, tests = blk["items"], blk["pairs"]
             if pw.get("options", {}).get("swapDirection", False):
-                tests = {(j, i): _swap(t) for (i, j), t in tests.items()}
+                tests = {(j, i): MC.swapped(t) for (i, j), t in tests.items()}
             nested: dict[str, dict] = {}
             for (i, j), t in tests.items():
                 nested.setdefault(f"item{i}", {"id": items[i][0], "value": {}})["value"][f"item{j}"] = {
                     "id": items[j][0], "value": t}
             mc["tests"] = nested
-            body = {**{k: v for k, v in body.items() if k != "dataSummary"}, "multipleComparisons": mc,
+            letters = {}
+            if md == "COMPARE_CELLS" and pair_design == "ALL_VS_ALL" and mc_type != "FDR":
+                letters = {"compactLetterDisplay": _cell_letters(items, tests)}
+            body = {**{k: v for k, v in body.items() if k != "dataSummary"}, "multipleComparisons": mc, **letters,
                     "dataSummary": body["dataSummary"]}
-    return {"status": {"error": "VALID", "warning": warnings}, key: body}
+    return _noted(_with_sheets(params, {"status": {"error": "VALID", "warning": warnings}, key: body}, sheets), note)
 
 
 def result_table(columns: list[str], rows: list[list], row_titles: list[str] | None = None) -> dict:
@@ -572,7 +715,41 @@ def _one_tailed(res: dict, alpha: float) -> None:
                 p["isSignificant"] = bool(p["value"] < alpha)
 
 
+COMPARED = {  # the means whose comparison is known, per ANOVA (None: it has no such setting)
+    "ONE_WAY_ANOVA": None, "TWO_WAY_ANOVA": {"NO_TESTS", "COMPARE_COLUMNS", "COMPARE_ROWS", "COMPARE_CELLS", *TW.SIMPLE},
+    "THREE_WAY_ANOVA": {"NO_TESTS", "COMPARE_CELLS", "COMPARE_ROWS"}}
+
+
+def _unknown_comparisons(analysis_class: str, params: dict) -> bool:
+    """Whether an ANOVA's parameters ask for comparisons Prism itself does not know (it keeps such a
+    setting as UNKNOWN) or Refract does not."""
+    pt = params.get("postTests") or {}
+    if analysis_class not in COMPARED or pt.get("type") != "PAIRWISE_TESTS":
+        return False
+    pw = pt.get("pairwiseTests") or {}
+    known = COMPARED[analysis_class]
+    return known is not None and pw.get("meansDesignType", "NO_TESTS") not in known or \
+        (pw.get("pairwiseDesign") or {}).get("type", "ALL_VS_ALL") not in ("ALL_VS_ALL", "CONTROL_VS_ALL", "SELECTED_VS_SELECTED")
+
+
 def compute(analysis_class: str, params: dict[str, Any], columns: list,
+            titles: list[str] | None = None, row_titles: list[str] | None = None,
+            x_values: list | None = None) -> dict[str, Any]:
+    """The results of an analysis (_compute); an ANOVA whose comparisons are not known is given without them."""
+    if not _unknown_comparisons(analysis_class, params):
+        return _compute(analysis_class, params, columns, titles, row_titles, x_values)
+    out = _compute(analysis_class, {**params, "postTests": {**params["postTests"], "type": "NO_TESTS"}},
+                   columns, titles, row_titles, x_values)
+    for body in out.values():
+        if isinstance(body, dict) and ("anovaTable" in body or "fixedEffects" in body):  # as Prism stores it
+            body["multipleComparisons"] = {"status": "UNKNOWN", "method": "", "comparisonCount": 0, "tests": {}}
+    note = "The multiple comparisons were not computed: the parameters do not say which means to compare. " \
+           "Choose them with Change Parameters."
+    out["_notes"] = [*(out.get("_notes") or []), note]
+    return out
+
+
+def _compute(analysis_class: str, params: dict[str, Any], columns: list,
             titles: list[str] | None = None, row_titles: list[str] | None = None,
             x_values: list | None = None) -> dict[str, Any]:
     """columns: one list of values per data set; for TWO_WAY_ANOVA,
@@ -624,7 +801,8 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
                                                         for r, v in enumerate(c))]
         if columns and 0 < len(kept) < len(columns) and not params.get("_mv"):
             out = SV.survival(params, xs, [columns[i] for i in kept], [titles[i] for i in kept])
-            return _renumber(out, "col", kept)
+            tables = SV.blank_columns(out.pop("_tables"), kept, len(columns))
+            return {**_renumber(out, "col", kept), "_tables": tables}
         return SV.survival(params, xs, columns, titles)
     if analysis_class == "FREQUENCY_DISTRIBUTION":
         # results.json content; the histogram table and automatic bin values are
@@ -651,7 +829,7 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
     if analysis_class == "CHI2":  # observed vs expected
         from . import observed_expected as OE
 
-        return OE.observed_expected(params, columns)
+        return OE.observed_expected(params, columns, row_titles)
     if analysis_class == "FIT_SPLINE_LOWESS":
         from . import spline as SPL
 
@@ -660,43 +838,43 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
         from . import interpolation as IP
 
         fmt = "y_replicates" if any(len(c) > 1 for c in columns) else "y_single"
-        _plain_least_squares(params.get("method"), "interpolation")
+        FT.check_method(params, "interpolation")
         return IP.interpolate(params, x_values or [], columns, titles, fmt)
     if analysis_class == "NONLINEAR_REGRESSION":  # columns: [subcolumn][row] per data set
         eq = params["model"]["equation"]
         fmt = "y_replicates" if any(len(c) > 1 for c in columns) else "y_single"
-        _plain_least_squares(params.get("method"), "nonlinear regression")
+        FT.check_method(params, "nonlinear regression")
         # data sets without a point are left out of the models, and with none at all the analysis is
         # INVALID_DATA (both verified: Prism 11.1, third external review probe and corpus files)
         kept = [i for i, subs in enumerate(columns) if NL.has_points(params, x_values or [], subs, fmt)]
         if not kept:
             return {"status": {"error": "INVALID_DATA", "warning": []}}
+        if FT.wrong_equation(params, kept):
+            return {"status": {"error": "INVALID_EQUATION", "warning": []}}
+        if FT.not_counts(params, x_values or [], [columns[i] for i in kept], fmt):
+            return {"status": {"error": "INVALID_DATA_POISSON", "warning": []}}
         if (params.get("modelComparison") or {}).get("type", "NO_COMPARISON") != "NO_COMPARISON" or \
                 NLG._shared(params["model"].get("constraints")):
             if len(kept) < len(columns):
                 raise ValueError("a global fit or model comparison needs data in every data set; data set "
                                  + ", ".join(titles[i] for i in range(len(columns)) if i not in kept)
                                  + " has no point to fit (leave it out of the analysis)")
-            return NLG.analysis(params, x_values or [], columns, titles, fmt)
+            return FT.finish(NLG.analysis(params, x_values or [], columns, titles, fmt), params, x_values or [], columns,
+                             titles, fmt)
         models = {f"col{i}": {"id": {"col": {"title": titles[i], "idx": i},
                                      "model": {"name": "Model 1", "title": eq.get("name", "")}},
                               "value": NL.fit_dataset(params, x_values or [], columns[i], i, data_format=fmt)}
                   for i in kept}
         out = {"status": {"error": "VALID", "warning": []}, "models": models}
+        for m in models.values():
+            out["status"]["warning"] += [w for w in m["value"].pop("_warnings", []) if w not in out["status"]["warning"]]
         if NLG._has_unstable(models):  # as the global fits: the warning whenever a parameter is UNSTABLE
-            out["status"]["warning"].append("UNSTABLE_PARAMETERS")
+            out["status"]["warning"].insert(0, "UNSTABLE_PARAMETERS")
         _nl_stored_form(out)
         outl = {k: m["value"].pop("_outliers") for k, m in models.items() if "_outliers" in m["value"]}
-        # the curve of each fitted data set (a NOT_ENOUGH_DATA model lists initial values, not a fit)
-        drawn = [i for i in kept if models[f"col{i}"]["value"].get("status") != "NOT_ENOUGH_DATA"]
-        fits = [models[f"col{i}"]["value"] for i in drawn]
-        if drawn and all(isinstance(f.get("parameters", {}).get(p, {}).get("estimate"), float) for f in fits
-                         for p in eq.get("parameters", [])):
-            out["_tables"] = {"Curve": NL.curve_table(params, x_values or [], [columns[i] for i in drawn],
-                                                      [titles[i] for i in drawn], fits, NL.band_level(params), fmt)}
         if outl:  # ROUT elimination: Prism's top-level outliers entry per data set
             out["outliers"] = {k: {"id": {"col": dict(models[k]["id"]["col"])}, "value": v} for k, v in outl.items()}
-        return out
+        return FT.finish(out, params, x_values or [], columns, titles, fmt)
     if analysis_class == "SIMPLE_LOGISTIC_REGRESSION":  # columns: [Y outcomes]; x_values: X
         y = columns[0][0] if columns and isinstance(columns[0], list) and columns[0] and isinstance(columns[0][0], list) \
             else columns[0]
@@ -712,13 +890,12 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
     if analysis_class == "NESTED_T_TEST":  # columns: per group, its subcolumns (lists of values)
         return NSD.nested_t(params, columns)
     if analysis_class == "ONE_WAY_NESTED_ANOVA":
-        return NSD.nested_one_way(params, columns)
+        return _with_sheets(params, NSD.nested_one_way(params, columns, titles))
     if analysis_class == "MULTIPLE_COX_REGRESSION":  # columns: the multiple-variables table
         return CX.cox_from_params(params, columns, titles)
     if analysis_class == "MULTI_FACTOR_ANOVA":  # columns: the multiple-variables table, one list per variable
-        return NWY.from_params(params, columns, titles)
+        return _with_sheets(params, NWY.from_params(params, columns, titles))
     if analysis_class == "MULTIPLE_LINEAR_REGRESSION":  # columns: the multiple-variables table
-        _plain_least_squares(params.get("model"), "multiple regression", key="regressionType", known=("LS",))
         return MR.multiple_linear(params, columns, titles)
     if analysis_class == "MULTIPLE_LOGISTIC_REGRESSION":
         return MR.multiple_logistic(params, columns, titles)
@@ -756,7 +933,14 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
     if analysis_class == "THREE_WAY_ANOVA":  # columns: per data set its replicate subcolumns
         from .three_way import three_way
 
-        return three_way(params, columns, titles, row_titles)
+        out = _with_sheets(params, three_way(params, columns, titles, row_titles))
+        model = next((v for k, v in out.items() if k.endswith("AnovaModel")), None)
+        pt = params.get("postTests") or {}
+        rows = pt.get("type") == "PAIRWISE_TESTS" and (pt.get("pairwiseTests") or {}).get("meansDesignType") == "COMPARE_ROWS"
+        return out if model is None else _noted(
+            out, "" if "anovaTable" in model or "fixedEffects" in model else NO_ERROR,
+            "There are no multiple comparisons of the row means: with two rows, the P value of the row factor compares "
+            "them" if rows and model.get("dataSummary", {}).get("rowCount") == 2 and "multipleComparisons" not in model else "")
     if analysis_class == "HIERARCHICAL_CLUSTERING":  # columns: the multiple-variables table
         from . import clustering as CL
 

@@ -42,10 +42,10 @@ class Style:
     column_symbol_size: float = 4.73
     error_width: float = 0.72
     xy_cap_width: float = 5.76
-    bar_cap_fraction: float = 0.6  # of the bar width
+    bar_cap_fraction: float = 0.5  # of the bar's width, its border included (E-widths)
     bar_border: float = 2.16
     mean_line_fraction: float = 2 / 3  # column scatter: of a slot
-    grouped_bar_fraction: float = 0.556  # bar width / bar pitch
+    grouped_bar_fraction: float = 2 / 3  # bar width, its border included / bar pitch (E-widths)
     grouped_gap: float = 2 / 3  # between groups, in bar pitches
     grouped_end: float = 1 / 6  # at both ends, in bar pitches
     censor_width: float = 1.44  # survival: censor ticks
@@ -56,9 +56,6 @@ class Style:
 
 DEFAULT = Style()
 
-# fills of grouped bars, by data set: Prism 11's new graphs (E-compare: its PDF and PNG exports of
-# Refract's graphs fill the second data set 160,160,164; older corpus files have 176,176,179)
-BAR_FILLS = [(0, 0, 0, 128), (160, 160, 164, 255)]
-# grouped bars without the values: Prism draws the second data set darker (E-compare, its export of
-# Refract's grouped "bars only" graph: 143,143,147 where bars with the values get 160,160,164)
-BARS_ONLY_FILLS = [(0, 0, 0, 128), (143, 143, 147, 255)]
+# fills of bars, by data set: Prism stores 160,160,164 and shows 176,176,179 (its window and PDFs convert the
+# stored colours, its PNG files hold them as they are: E-screen-colours)
+BAR_FILLS = [(0, 0, 0, 128), (176, 176, 179, 255)]

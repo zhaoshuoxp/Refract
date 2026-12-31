@@ -124,7 +124,7 @@ def fit_spline(params: dict, x: list, columns: list, titles: list[str]) -> dict:
         xs, ys = _points(x, col)
         y = curve(kind, resolution, xs, ys, grid, int(cv.get("knotCount", 4)))
         if len(xs):
-            eps = 1e-9 * max(1.0, abs(float(xs[-1] - xs[0])))
+            eps = 1e-9 * abs(float(xs[-1] - xs[0])) + 1e-15 * float(np.abs(xs).max())
             y = np.where((grid >= xs[0] - eps) & (grid <= xs[-1] + eps), y, np.nan)
         cols.append(y)
     rows = [[float(g), *(float(c[k]) if math.isfinite(c[k]) else None for c in cols)] for k, g in enumerate(grid)]

@@ -213,7 +213,7 @@ def layout(g: Graph, st):
 
 def draw(p, g: Graph, lay, st) -> None:
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QLinearGradient, QPen
+    from PySide6.QtGui import QPen
 
     from . import qt
 
@@ -296,12 +296,10 @@ def draw(p, g: Graph, lay, st) -> None:
             upright(x, bottom + tick + LABEL_GAP, name)
         if c["bar"]:
             bar = QRectF(left + c["bar_x"], top, c["bar_width"], bottom - top)
-            grad = QLinearGradient(QPointF(0, bottom), QPointF(0, top))
-            for k in range(11):
-                grad.setColorAt(k / 10, qt._qcolor(qt.colormap(c["cmap"], k / 10)))
+            qt.fill_gradient(p, bar, lambda f: qt.colormap(c["cmap"], f))
             thin = QPen(qt._qcolor(BLACK), 0.5)
             p.setPen(thin)
-            p.setBrush(grad)
+            p.setBrush(Qt.NoBrush)
             p.drawRect(bar)
             m = qt._metrics(legend)
             qt.set_font(p, legend)

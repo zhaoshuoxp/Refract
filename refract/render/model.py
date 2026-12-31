@@ -35,6 +35,7 @@ class Axis:
     min: float | None = None  # None: automatic (refract.render.autoscale)
     max: float | None = None
     tick: float | None = None
+    cached: bool = False  # these are Prism's own automatic choice, as kept in its file
     log: bool = False
     # a probability axis, evenly spaced in standard deviations of a normal distribution: what its whole is
     # in the data's units (100: percentages, 1: fractions); 0: none
@@ -45,7 +46,8 @@ class Axis:
     minor_auto: bool = True
     title_style: TextStyle = field(default_factory=TextStyle)
     label_style: TextStyle = field(default_factory=TextStyle)  # tick / category labels
-    label_angle: float | None = None  # category labels; None: Prism's automatic choice
+    label_angle: float | None = None  # labels along the bottom; None: Prism's automatic choice
+    auto_angle: float | None = None  # what that choice was when Prism drew the graph (None: made here, or edited since)
     # a broken axis: its segments (lo, hi, tick, length in points) from the bottom up; None: one
     segments: list[tuple[float, float, float, float]] | None = None
     # title as placed in Prism, points from the plot's top-left corner: X title
@@ -132,6 +134,8 @@ class Series:
     dash: bool = False  # steps / lines drawn dotted (survival confidence bands)
     legend_curve: tuple | None = None  # legend: the line of the curve fitted to it, (colour, width), through the symbol
     right: bool = False  # drawn on the right Y axis's scale
+    part_of: int | None = None  # a further line of the data set whose first one is series[part_of]: it shares its look
+    colored_as: int | None = None  # a confidence limit: takes the colours given to series[colored_as]
     in_legend: bool = True  # False: drawn, but not listed (three-way graphs list each pairing once)
     # bars and boxes: one of Prism's hatches over the fill (refract.render.formatting.PATTERNS)
     pattern: str | None = None
@@ -156,7 +160,7 @@ class Graph:
     x_axis: Axis = field(default_factory=Axis)
     y_axis: Axis = field(default_factory=Axis)
     categories: list[str] = field(default_factory=list)  # column / grouped X labels
-    gaps: list[int] = field(default_factory=list)  # places of `categories` left empty between blocks: no tick there
+    places: list[float] = field(default_factory=list)  # where each category is, in slots (empty: 0, 1, 2...): blocks set apart
     legend: bool = True
     font: str = "Arial"
     title_style: TextStyle = field(default_factory=TextStyle)
@@ -169,6 +173,7 @@ class Graph:
     # legend entries as placed in Prism: (dx, dy) in points of each entry's box
     # from the plot's top-right corner (refract.render.from_prism); None: default place
     legend_pos: list[tuple[float, float]] | None = None
+    legend_turned: bool = False  # entries read bottom up, the symbol below its text; legend_pos: the symbols' centres
     # free objects placed in Prism (points, relative to the plot's top-left corner):
     # {"kind": "bracket", "points": [(x, y), ...], "width", "color"} or
     # {"kind": "text", "cx", "top", "text", "style"} or
@@ -178,6 +183,7 @@ class Graph:
     # text as Prism stored it, e.g. "46%  Democratic"; a None swatch: text only)
     legend_texts: list[str] | None = None
     legend_fills: list[tuple[int, int, int, int] | None] | None = None
+    legend_rows: list[int] | None = None  # the slice (row) of each entry; None: the ones drawn, in order
     # significance brackets in data units: {"x1", "x2", "y" (the bar), "top" (above
     # its label, for the axis range), "label"} (refract.render.build.add_significance)
     significance: list[dict] = field(default_factory=list)
@@ -199,6 +205,7 @@ class Graph:
     # "legend.<i>", "sig.<j>") -> (dx, dy) points (refract.render.formatting "texts")
     offsets: dict[str, tuple[float, float]] = field(default_factory=dict)
     sig_style: TextStyle | None = None  # significance labels; None: the legend style
+    sig_turned: bool = False  # on a graph on its side: they read upwards, as they do not fit beside their brackets
     background: RGBA | None = None  # the graph's background; None: white
     plot_fill: RGBA | None = None  # inside the axes; None: none
     axis_color: RGBA | None = None  # axis lines and ticks; None: black
@@ -224,6 +231,9 @@ class Graph:
     panel_labels: list[tuple[float, str]] = field(default_factory=list)  # (centre x in data units, label) above the plot
     legend_reverse: bool = False  # the legend lists the data sets last first (Prism's stacked bars)
     y_autoscale: str | None = None  # the Y autoscale rule when not the family's (refract.render.autoscale)
+    # graphs with categories, as stored in a Prism file: (the X axis's length, where the first category is), in the
+    # distance between categories; None: Prism's default spacing
+    x_slots: tuple[float, float] | None = None
     x_as_columns: bool = False  # categories spaced as a column graph's (one bar each: stacked bars)
     x_columns_length: float | None = None  # then the X length (pt) when not set: Prism's default for the type
     legend_on_columns: bool = False  # a column-family graph that has a legend (Prism's nested graphs)

@@ -107,6 +107,8 @@ def table_spec(t: DataTable) -> tuple[dict, list[str], list[list[str]]]:
     if t.x is not None:
         n = len(t.x.subcolumns) if t.x.generated is None else 0
         spec["x"] = _ds(t.x, n)
+        if (series := t.series_text()) is not None:  # to read; load_table makes them anew unless they were edited
+            add("x_series", 0, 0, series, t.x.title or "X")
         for s, col in enumerate(t.x.subcolumns if t.x.generated is None else []):
             add("x", 0, s, col, (t.x.title or "X") + (f" [{s + 1}]" if n > 1 else ""))
     if t.subcolumn_titles is not None:

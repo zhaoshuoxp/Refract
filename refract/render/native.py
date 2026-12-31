@@ -119,7 +119,7 @@ def _positions(g: Graph, t: DataTable, sets: list[int] | None, first: dict, seco
             return None  # the two at one place (stacked bars): no bracket to draw
         return s1.xs[r1], s2.xs[r1], comparison
     if g.family == "column" and r1 is None and r2 is None:
-        return float(c1), float(c2), comparison
+        return build.group_centre(g, g.series[c1], c1), build.group_centre(g, g.series[c2], c2), comparison
     return None
 
 
@@ -184,6 +184,10 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
                 if pos is not None and (ng.show_ns or label != "ns"):
                     pairs.append((pos[0], pos[1], label, pos[2]))
             build.add_significance(g, pairs, build.BRACKET_LABEL_H if g.horizontal else build.BRACKET_LABEL)
+            if g.horizontal:
+                from . import qt
+
+                g.sig_turned = qt.labels_run_over(g)
             # the brackets exist only now: their own edits (moved, stretched, legs, colour, hidden,
             # label text) could not be applied with the rest of the format above
             _own_edits(g, fmt)

@@ -21,7 +21,7 @@ import numpy as np
 
 from ._scipy import distance
 from ._scipy import hierarchy as H
-from .numeric import stored
+from .numeric import number_title, stored
 
 # calc.linkage -> scipy method (GROUP_AVERAGE, COMPLETE: verified; the others by name)
 LINKAGE = {"GROUP_AVERAGE": "average", "COMPLETE": "complete", "SINGLE": "single", "WARD": "ward",
@@ -60,7 +60,7 @@ def _labels(params: dict, columns, rows: list[int]) -> list[str]:
         out = []
         for r in rows:
             v = c[r] if r < len(c) else None
-            out.append("" if v is None else (f"{v:g}" if isinstance(v, float) else str(v)))
+            out.append("" if v is None else (number_title(v) if isinstance(v, float) else str(v)))
         return out
     return [str(r + 1) for r in rows]
 
@@ -301,6 +301,75 @@ def kmeans(z: np.ndarray, k: int, seed: int, starts: int = 25, max_iter: int = 1
     return np.array([remap[v] for v in lab]), it
 
 
+# ------------------------------------------------- K-means by another distance
+K_DISTANCES = ("EUCLIDIAN", "MANHATTAN", "MINKOWSKI", "COSINE", "PEARSON")
+
+
+def _centre(p: np.ndarray, kind: str, power: float) -> np.ndarray:
+    """The point with the least total distance to a cluster's rows: their medians (Manhattan: K-medians), for
+    Minkowski the least sum of |x - c|^power variable by variable, for cosine and correlation the direction of
+    the mean of the rows' directions (spherical K-means; `p` holds unit rows)."""
+    if kind == "MANHATTAN":
+        return np.median(p, axis=0)
+    if kind == "MINKOWSKI" and power != 2:
+        if power == 1:
+            return np.median(p, axis=0)
+        lo, hi = p.min(0), p.max(0)  # the sum is convex: bisect its slope
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            slope = (np.sign(mid - p) * np.abs(mid - p) ** (power - 1)).sum(0)
+            lo, hi = np.where(slope < 0, mid, lo), np.where(slope < 0, hi, mid)
+        return (lo + hi) / 2
+    c = p.mean(0)
+    if kind in ("COSINE", "PEARSON"):
+        size = float(np.sqrt((c ** 2).sum()))
+        return c / size if size > 1e-12 else p[0]
+    return c
+
+
+def _costs(z: np.ndarray, c: np.ndarray, kind: str, power: float) -> np.ndarray:
+    """Every row's cost at every centre: the distance (Minkowski: to its power, the sum the centres minimize)."""
+    if kind in ("COSINE", "PEARSON"):
+        return np.maximum(1 - z @ c.T, 0.0)
+    if kind == "MANHATTAN":
+        return distance.cdist(z, c, "cityblock")
+    return (np.abs(z[:, None, :] - c[None]) ** power).sum(2)
+
+
+def kmeans_by(z: np.ndarray, k: int, seed: int, kind: str, power: float = 2.0, starts: int = 25,
+              max_iter: int = 100) -> tuple[np.ndarray, int]:
+    """Lloyd's algorithm with another distance, the best of `starts` starts: each row to its nearest centre, each
+    centre to the point of least total distance, until nothing moves (MATLAB's kmeans and de Amorim & Mirkin 2012
+    for Minkowski). Labels numbered by first appearance, and the iterations of the best start."""
+    n = len(z)
+    k = max(1, min(k, n))
+    rng = np.random.default_rng(seed)
+    best = None
+    for _ in range(starts if k > 1 else 1):
+        idx = [int(rng.integers(n))]
+        for _ in range(1, k):
+            near = _costs(z, z[idx], kind, power).min(1)
+            idx.append(int(rng.choice(n, p=near / near.sum())) if near.sum() > 0 else int(rng.integers(n)))
+        c, lab, it = z[idx].copy(), None, 0
+        for it in range(1, max_iter + 1):
+            cost = _costs(z, c, kind, power)
+            new = cost.argmin(1)
+            for j in set(range(k)) - set(new.tolist()):  # an empty cluster takes the row farthest from its centre
+                sizes = np.bincount(new, minlength=k)
+                far = np.where(sizes[new] > 1, cost[np.arange(n), new], -1.0)
+                new[int(far.argmax())] = j
+            if lab is not None and (new == lab).all():
+                break
+            lab = new
+            c = np.array([_centre(z[lab == j], kind, power) for j in range(k)])
+        total = float(_costs(z, c, kind, power)[np.arange(n), lab].sum())
+        if best is None or total < best[0] - 1e-9:
+            best = (total, lab, it)
+    _, lab, it = best
+    remap = {old: new for new, old in enumerate(dict.fromkeys(lab.tolist()))}
+    return np.array([remap[v] for v in lab]), it
+
+
 def _metrics(z: np.ndarray, d: np.ndarray, labs: dict[int, np.ndarray], wcss: dict[int, float]) -> dict:
     """The cluster-validity indices of each partition (verified against Prism's own values for
     its partitions, E-cluster; Krzanowski-Lai excepted)."""
@@ -425,7 +494,12 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
     """K-means clustering. Prism starts each k from one random partition (its random seed), and it
     settles on a local optimum at times; Refract keeps the best of 25 starts, so its clusters can
     be better than Prism's (lower WCSS). Given the same partition every result matches Prism but the
-    gap statistic (random reference data sets) and Krzanowski-Lai (E-cluster)."""
+    gap statistic (random reference data sets) and Krzanowski-Lai (E-cluster).
+
+    calc.distance.type other than EUCLIDIAN: kmeans_by. The sums of squares (WCSS, ANOVA, the indices made
+    of them) keep their meaning, about the clusters' means; the indices made of the distances between rows
+    (silhouette, Dunn, C index, Gamma...) use the chosen distance. Not checked against Prism, which does not
+    compute K-means under script control."""
     data = params.get("data") or {}
     calc = params.get("calc") or {}
     idx = [v["col"]["idx"] for v in data.get("variables", [])]
@@ -433,11 +507,30 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
     rows = [r for r in range(n_total) if all(r < len(columns[i]) and _number(columns[i][r]) is not None for i in idx)]
     if len(rows) < 2 or not idx:
         return {"status": {"error": "NOT_ENOUGH_DATA", "warning": []}}
-    if (calc.get("distance") or {}).get("type", "EUCLIDIAN") != "EUCLIDIAN":
-        raise NotImplementedError("K-means with a distance other than Euclidean")
+    kind = (calc.get("distance") or {}).get("type", "EUCLIDIAN")
+    power = float((calc.get("distance") or {}).get("value") or 2.0)
+    if kind not in K_DISTANCES:
+        raise NotImplementedError(f"K-means with the {kind} distance")
+    if kind == "MINKOWSKI" and not power >= 1:
+        raise ValueError("the Minkowski power must be 1 or more")
+    if kind == "MINKOWSKI" and power == 2:
+        kind = "EUCLIDIAN"
     raw = np.array([[_number(columns[i][r]) for i in idx] for r in rows])
     z = _transform(raw, calc.get("transform", "STANDARDIZE"), 0)
     n = len(z)
+
+    def rays(q):  # cosine and correlation compare the rows' directions
+        q = q - q.mean(1, keepdims=True) if kind == "PEARSON" else q
+        size = np.sqrt((q ** 2).sum(1, keepdims=True))
+        if (size <= 1e-12 * max(1.0, float(np.abs(z).max()))).any():
+            raise ValueError("the correlation distance is not defined for a row whose values are all equal"
+                             if kind == "PEARSON" else "the cosine distance is not defined for a row of zeros")
+        return q / size
+
+    def cluster(q, k, s, starts=25):
+        if kind == "EUCLIDIAN":
+            return kmeans(q, k, s, starts, max_iter)
+        return kmeans_by(rays(q) if kind in ("COSINE", "PEARSON") else q, k, s, kind, power, starts, max(max_iter, 100))
     cc = calc.get("clusterCount") or {}
     distinct = len(np.unique(z, axis=0))  # more clusters than distinct points would leave some empty
     if distinct < 2:
@@ -451,12 +544,13 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
     labs, iters, wcss = {}, {}, {}
     top = hi + 1 if hi + 1 <= min(n - 1, distinct) else hi  # one more level for the difference indices
     for k in range(lo, top + 1):
-        labs[k], iters[k] = kmeans(z, k, seed + k, max_iter=max_iter)
+        labs[k], iters[k] = cluster(z, k, seed + k)
         wcss[k] = _wcss(z, [np.flatnonzero(labs[k] == j).tolist() for j in range(k)])
-    d = distance.squareform(distance.pdist(z))
+    metric = DISTANCE[kind]
+    d = distance.squareform(distance.pdist(z, metric, p=power) if metric == "minkowski" else distance.pdist(z, metric))
     metrics = _metrics(z, d, labs, wcss) if calc.get("clusterMetrics", True) else {}
     total = float(((z - z.mean(0)) ** 2).sum())
-    gaps = _gap(z, range(lo, top + 1), wcss, seed)
+    gaps = _gap(z, range(lo, top + 1), wcss, seed, cluster if kind != "EUCLIDIAN" else kmeans)
     names = [titles[i] for i in idx]
     models = {}
     for k in range(lo, hi + 1):
@@ -487,7 +581,12 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
                 "pValue": {"value": pv, "level": 0.05, "isSignificant": pv < 0.05,
                            "state": "P_VALUE_EQUAL"}}}}
         m["anovaTable"] = anova
-        m["clusters"] = [{"points": [{"id": int(q), "distance": float(np.sqrt(((z[q] - cent[j]) ** 2).sum()))}
+        own = z if kind not in ("COSINE", "PEARSON") else rays(z)
+        far = np.sqrt(((z - cent[lab]) ** 2).sum(1)) if kind == "EUCLIDIAN" else _costs(
+            own, np.array([_centre(own[lab == j], kind, power) for j in range(k)]), kind, power)[np.arange(n), lab]
+        if kind == "MINKOWSKI":
+            far = far ** (1 / power)
+        m["clusters"] = [{"points": [{"id": int(q), "distance": float(far[q])}
                                      for q in np.flatnonzero(lab == j)],
                           "variables": {f"var{i}": {"id": {"col": {"idx": i, "title": titles[i]}},
                                                     "value": {"mean": float(cent[j, v]),
@@ -538,7 +637,7 @@ def k_means(params: dict, columns, titles: list[str]) -> dict:
     return out
 
 
-def _gap(z: np.ndarray, ks, wcss: dict[int, float], seed: int, b: int = 20) -> dict[int, dict]:
+def _gap(z: np.ndarray, ks, wcss: dict[int, float], seed: int, cluster=kmeans, b: int = 20) -> dict[int, dict]:
     """The gap statistic: log W against reference data sets drawn uniformly over the range of
     each principal component and rotated back (Tibshirani's second method: Prism's expected
     log W for one cluster, 8.676, against 8.681 by this method; its random draws are not
@@ -553,7 +652,7 @@ def _gap(z: np.ndarray, ks, wcss: dict[int, float], seed: int, b: int = 20) -> d
     for k in ks:
         logs = []
         for ref in refs:
-            lab, _ = kmeans(ref, k, seed + k, starts=3)
+            lab, _ = cluster(ref, k, seed + k, starts=3)
             logs.append(math.log(max(_wcss(ref, [np.flatnonzero(lab == j).tolist() for j in range(k)]), 1e-300)))
         e = float(np.mean(logs))
         obs = math.log(max(wcss[k], 1e-300))

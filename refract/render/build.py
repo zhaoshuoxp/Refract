@@ -266,9 +266,19 @@ BRACKET_LABEL = 0.075  # room above a bracket for its label (fraction of the spa
 BRACKET_LABEL_H = 0.16  # on a graph on its side the label lies beside the bracket: room for its width ("****")
 
 
+def group_centre(g: Graph, s: Series, j: int) -> float:
+    """Where a column-family graph has data set j, its series s: at its number, or the middle of a nested
+    graph's group."""
+    return (min(s.xs) + max(s.xs)) / 2 if g.dividers and s.xs else float(j)
+
+
 def _top_near(g: Graph, x1: float, x2: float) -> float | None:
-    """The highest thing plotted between two positions (bars, error bars, points)."""
+    """The highest thing plotted between two positions (bars, error bars, points); on a nested graph, in the
+    whole of the groups there."""
     lo, hi = min(x1, x2) - 1e-9, max(x1, x2) + 1e-9
+    if g.family == "column" and g.dividers:
+        lo = max((d for d in g.dividers if d < lo), default=-math.inf)
+        hi = min((d for d in g.dividers if d > hi), default=math.inf)
     vals = []
     for s in g.series:
         for i, x in enumerate(s.xs):
@@ -347,7 +357,7 @@ def column_bars(g: Graph, t: DataTable, error: str = "sd", st: Style = DEFAULT, 
     return g
 
 
-COLUMN_BAR_WIDTH = 0.6  # of the column slot (PROVISIONAL: not measured yet)
+COLUMN_BAR_WIDTH = 2 / 3  # of the column slot, the border included (E-widths)
 
 
 def mean_symbols(g: Graph, error: str = "sd", only: int | None = None) -> Graph:

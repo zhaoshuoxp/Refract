@@ -31,6 +31,7 @@ from ..model import dates
 from ..render import formatting as F
 from ..render import qt
 from ..render.model import Graph
+from ..render.schemes import OUTLINED
 from ..render.style import DEFAULT
 from . import look
 
@@ -83,7 +84,7 @@ def _buttons(dialog: QDialog) -> QDialogButtonBox:
     return b
 
 
-class FormatGraphDialog(QDialog):
+class FormatGraphDialog(look.Dialog):
     """Data sets (colours, symbols, points, lines) and the graph as a whole
     (title, font, legend, size)."""
 
@@ -110,7 +111,7 @@ class FormatGraphDialog(QDialog):
         page = QWidget()
         self.sets = QListWidget()
         self.sets.setFixedWidth(170)
-        for s in self.g.series:
+        for s in (s for s in self.g.series if s.part_of is None):
             self.sets.addItem(s.title or "(untitled)")
         self.sets.currentRowChanged.connect(self._load_set)
         self.fill = ColorButton()
@@ -188,7 +189,7 @@ class FormatGraphDialog(QDialog):
         has_points = bool(s.points) or "points" in over
         self.points.setChecked(bool(over.get("points", bool(s.points))))
         self.connect_.setChecked(bool(over.get("connect", s.connect)))
-        self.fill.setEnabled(s.kind in ("bar", "pie"))
+        self.fill.setEnabled(s.kind in OUTLINED or s.fill_area)
         self.symbol.setEnabled(s.kind in ("points", "scatter") or bool(s.points))
         self.size.setEnabled(self.symbol.isEnabled())
         self.points.setEnabled(has_points)
@@ -242,7 +243,7 @@ class FormatGraphDialog(QDialog):
         return F.merged(self.fmt, [], changed)
 
 
-class FormatAxesDialog(QDialog):
+class FormatAxesDialog(look.Dialog):
     """X and Y axes: titles, text sizes, range (blank: automatic), scale,
     minor ticks, category label angle."""
 
@@ -323,12 +324,13 @@ class FormatAxesDialog(QDialog):
 
             w["scale"].currentIndexChanged.connect(fixed)
             fixed()
-        else:
+        if key == "x" and not self.lay.horizontal:
             w["angle"] = QComboBox()
             for label, a in self.ANGLES:
                 w["angle"].addItem(label, a)
             angles = [a for _l, a in self.ANGLES]
-            w["angle"].setCurrentIndex(angles.index(f.get("angle")) if f.get("angle") in angles else 0)
+            now = f.get("angle", ax.label_angle)
+            w["angle"].setCurrentIndex(angles.index(now) if now in angles else 0)
             form.addRow("Labels", w["angle"])
         note = "Leave a range value blank for Prism's automatic choice."
         if without_axes(self.g):  # rows, columns or squares: only their labels are drawn

@@ -23,7 +23,8 @@ from .zipio import ZipArchive
 
 Value = float | int | str | None
 
-SUBCOLS = {"y_single": 1, "y_sd_n": 3, "y_se_n": 3, "y_sd": 2, "y_se": 2, "y_high_low": 3}
+SUBCOLS = {"y_single": 1, "y_sd_n": 3, "y_se_n": 3, "y_sd": 2, "y_se": 2, "y_high_low": 3,
+           "y_cv_n": 3, "y_cv": 2, "y_plus_minus": 3}
 TABLE_CLASS = {"xy": "XYDataTable", "survival": "XYDataTable"}
 DS_SCHEMA = "sheets/data_sheet/data_table/data_set.schema.json"
 

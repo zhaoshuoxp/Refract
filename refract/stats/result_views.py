@@ -14,8 +14,8 @@ from typing import Any
 import numpy as np
 
 from . import inputs as INP
-from . import nonlinear as NL
 from ._scipy import special, stats
+from .numeric import number_title
 
 LINE_POINTS = 101  # Prism's line of a linear or Deming regression
 CURVE_POINTS = 1000
@@ -171,9 +171,14 @@ def _values(cls, t, sets):
     return out
 
 
+def _normal_scores(v: np.ndarray) -> np.ndarray:
+    """What each value would be were they normal: the quantile of its rank, (i - 1/2) / n, at their mean and SD
+    (equal values share their mean rank)."""
+    return v.mean() + v.std(ddof=1) * stats.norm.ppf((stats.rankdata(v) - 0.5) / len(v))
+
+
 def _qq(content, t, sets, _results, _k):
-    """Each value against the normal quantile of its place, (i - 1/2) / n, at the data set's mean and
-    SD; the data sets below each other, sharing the X column."""
+    """Each value against its normal score; the data sets below each other, sharing the X column."""
     cols = _values("NORMALITY_TESTS", t, sets)
     x: list = []
     ys: list[list] = [[] for _ in cols]
@@ -181,8 +186,7 @@ def _qq(content, t, sets, _results, _k):
         v = np.array([b for _, b in vals], float)
         if len(v) < 2:
             continue
-        place = np.argsort(np.argsort(v, kind="stable"), kind="stable")
-        q = v.mean() + v.std(ddof=1) * stats.norm.ppf((place + 0.5) / len(v))
+        q = _normal_scores(v)
         x += v.tolist()
         for m, y in enumerate(ys):
             y += q.tolist() if m == j else [None] * len(v)
@@ -209,26 +213,14 @@ def _ranks(content, t, sets, _results, _k):
     return {"x": None, "sets": [(c[0], [o]) for c, o in zip(cols, out, strict=True)]}
 
 
-def _comparisons(_content, _t, _sets, results, k):
-    """The pairwise comparisons' mean differences with the distances to their confidence limits."""
-    rows = []
-
-    def walk(o):
-        if isinstance(o, dict):
-            d, ci = o.get("meanDifference"), o.get("ci")
-            if isinstance(d, (int, float)) and isinstance(ci, dict) and isinstance(ci.get("upper"), (int, float)):
-                rows.append((float(d), float(ci["upper"]) - float(d), float(d) - float(ci["lower"])))
-                return
-            for v in o.values():
-                walk(v)
-        elif isinstance(o, list):
-            for v in o:
-                walk(v)
-
-    walk(results)
-    if not rows:
+def _intervals(_content, _t, _sets, results, k):
+    """The comparisons' mean differences with the distances to their confidence limits (as a view of limits
+    holds them)."""
+    tb = (results.get("_tables") or {}).get("Mul. comp. CI plot")
+    if tb is None:
         raise NoView("no comparison with a confidence interval")
-    return {"x": None, "sets": [("Mean difference", [[r[j] for r in rows] for j in range(min(max(k, 1), 3))])]}
+    subs = [[d for d, _, _ in tb["rows"]], [up - d for d, up, _ in tb["rows"]], [d - lo for d, _, lo in tb["rows"]]]
+    return {"x": None, "sets": [(tb["columns"][0], subs[:min(max(k, 1), 3)])]}
 
 
 def _pca_variance(_content, _t, _sets, results, _k):
@@ -237,14 +229,8 @@ def _pca_variance(_content, _t, _sets, results, _k):
                                 ("% Cumulative", [[v["cumulativeExplainedVariance"] for v in e]])]}
 
 
-def _pca_table(name):
-    def view(content, t, sets, _results, _k):
-        from .pca import pca
-
-        i = INP.gather("PCA", t, sets)
-        tb = pca(content, i.columns, i.titles)["tables"][name]
-        return {"x": None, "sets": [(s["title"], s["subs"]) for s in tb["sets"]]}
-    return view
+def _pca_eigenvalues(_content, _t, _sets, results, _k):
+    return {"x": None, "sets": [("Eigenvalue", [[v["value"] for v in (results.get("eigenvalues") or {}).values()]])]}
 
 
 def _pca_loadings(content, t, sets, _results, _k):
@@ -288,11 +274,13 @@ def _cox(what):
 
 def _predictions(cls, content, t, sets, results):
     """Rows used, their linear predictor and response of a multiple regression."""
-    from .multiple_regression import _matrix
+    from .multiple_regression import _matrix, compared_model, preferred
 
     i = INP.gather(cls, t, sets)
-    x, _names, keep, yi, _icpt, _c = _matrix(content, i.columns, i.titles)
-    model = next(iter((results.get("models") or {}).values()), {}).get("model") or {}
+    own, other, best = content["model"]["modelDef"], compared_model(content) or (), preferred(results)
+    own, other = (other, own) if best == "Model 2" else (own, other)
+    x, _names, keep, yi, _icpt, _c = _matrix(content, i.columns, i.titles, own, other)
+    model = ((results.get("models") or {}).get(best) or {}).get("model") or {}
     b = [p.get("estimate") for p in (model.get("parameters") or {}).values()]
     if len(b) != x.shape[1] or not all(isinstance(v, (int, float)) for v in b):
         raise NoView("the current data give no fit")
@@ -302,24 +290,42 @@ def _predictions(cls, content, t, sets, results):
 def _spread(rows, values, n):
     out: list = [None] * n
     for r, v in zip(rows, values, strict=True):
-        out[r] = float(v)
+        out[r] = None if v is None else float(v)
     return out
 
 
-def _linear_plot(residual: bool):
+def _linear_plot(what: str):
+    """A graph of a multiple linear (or Poisson) regression's fitted rows, of the model preferred."""
     def view(content, t, sets, results, _k):
-        i, keep, pred, y = _predictions("MULTIPLE_LINEAR_REGRESSION", content, t, sets, results)
+        rows = ((results.get("_tables") or {}).get("Predicted values and residuals") or {}).get("rows")
+        if not rows:
+            raise NoView("the current data give no fit")
+        poisson = (content.get("model") or {}).get("regressionType") == "POISSON"
+        weighted = ((content.get("model") or {}).get("weighting") or {}).get("type", "NO_WEIGHTING") != "NO_WEIGHTING"
+        at = [int(r[0]) - 1 for r in rows]
+        i = INP.gather("MULTIPLE_LINEAR_REGRESSION", t, sets)
         n = max(len(c) for c in i.columns)
-        y = np.array([float(v) for v in y])
-        p = _spread(keep, pred, n)
-        if residual:
-            return {"x": p, "sets": [("Residual", [_spread(keep, y - pred, n)])]}
-        return {"x": _spread(keep, y, n), "sets": [("Predicted Y", [p])]}
+        y, pred = _spread(at, [r[1] for r in rows], n), _spread(at, [r[2] for r in rows], n)
+        res = _spread(at, [None if poisson and not r[1] else r[3] for r in rows], n)  # blank for a count of 0
+        name = "Weighted residual" if weighted and not poisson else "Residual"
+        size = [None if v is None else abs(v) for v in res]
+        if what == "actual":
+            return {"x": y, "sets": [("Predicted Y", [pred])]}
+        if what == "order":
+            return {"x": [float(r) if r in set(at) else None for r in range(n)], "sets": [(name, [res])]}
+        if what == "size":
+            return {"x": pred, "sets": [(f"Abs({name})", [size])]}
+        if what == "qq":
+            q = _normal_scores(np.array([r[3] for r in rows]))
+            return {"x": res, "sets": [(f"Predicted\r{name.lower()}" if weighted else "Predicted residual", [_spread(at, q, n)])]}
+        return {"x": pred, "sets": [(name, [res])]}
     return view
 
 
 def _covariance(_content, _t, _sets, results, _k):
-    c = next(iter((results.get("models") or {}).values()), {}).get("model", {}).get("covariance")
+    from .multiple_regression import preferred
+
+    c = ((results.get("models") or {}).get(preferred(results)) or {}).get("model", {}).get("covariance")
     if not c:
         raise NoView("no covariance matrix")
     return {"x": None, "sets": [(a, [[row[a] for row in c.values()]]) for a in c]}
@@ -337,6 +343,30 @@ def _logistic_roc(content, t, sets, results, _k):
     _i, _keep, pr, y = _outcomes(content, t, sets, results)
     x, s = _roc_points(pr, y)
     return {"x": x, "sets": [("Sensitivity", [s])]}
+
+
+def _one_predictor_curve(content, t, sets, results, _k, points=False):
+    """The predicted probability over the range of the model's only variable."""
+    from . import terms as TM
+    from .multiple_regression import _level, compared_model, point_design, preferred
+
+    i, _keep, _eta, _y = _outcomes(content, t, sets, results)
+    best, info = preferred(results), content["model"].get("variableInfo", [])
+    model_def = compared_model(content) if best == "Model 2" else content["model"]["modelDef"]
+    comps = TM.predictors(model_def)
+    used = TM.used(comps)
+    if len(used) != 1 or TM.coding(used[0], i.columns, info) is not None:
+        raise NoView("a logistic curve needs a model of one continuous variable")
+    b = [p["estimate"] for p in results["models"][best]["model"]["parameters"].values()]
+    known = [float(v) for v in i.columns[used[0]] if v not in (None, "")]
+    if points:  # Prism's second sheet of that name: the data
+        d, outcome = results.get("dataSummary") or {}, i.columns[content["model"]["dependentVariable"]["col"]["idx"]]
+        code = {d.get("outcome0Label"): 0.0, d.get("outcome1Label"): 1.0}
+        return {"x": list(i.columns[used[0]]), "sets": [("Predicted outcome", [[code.get(_level(v)) for v in outcome]])]}
+    grid = np.linspace(min(known), max(known), CURVE_POINTS)
+    one = [1.0] if TM.has_intercept(model_def) else []
+    p = [float(special.expit(np.dot([*one, *point_design({used[0]: float(v)}, comps, i.columns, i.titles, info)], b))) for v in grid]
+    return {"x": grid.tolist(), "sets": [("Predicted outcome", [p])]}
 
 
 def _observed(content, t, sets, results, _k):
@@ -376,7 +406,7 @@ def _groups(content, t, _sets, _results, k):
         cells.setdefault((by[first][r], tuple(by[f][r] for f in others)), []).append(y[r])
     width = max(k, *(len(v) for v in cells.values()))
     return {"x": None, "sets": [
-        (lv if isinstance(lv, str) else f"{lv:g}",
+        (lv if isinstance(lv, str) else number_title(lv),
          [[(c[j] if j < len(c := cells.get((lv, q), [])) else None) for q in combos] for j in range(width)])
         for lv in levels[first]]}
 
@@ -400,51 +430,64 @@ def _design(content, t, _sets, _results, k):
 
 
 def _curve(content, t, sets, results, k):
-    """A nonlinear fit's curves; of a comparison, each data set's preferred model."""
-    tb = (results.get("_tables") or {}).get("Curve")
-    if tb is not None:  # each data set fitted on its own
-        cols = [list(c) for c in zip(*tb["rows"], strict=True)]
-        own = 3 if NL.band_level(content) is not None and len(cols) > 1 and tb["columns"][-1].endswith("(-)") else 1
-        return {"x": cols[0], "sets": [(tb["columns"][j], (cols[j:j + own] + [[0.0] * len(cols[0])] * k)[:max(k, 1)])
-                                       for j in range(1, len(cols), own)]}
-    shaped = INP.mv_design("NONLINEAR_REGRESSION", content, t)
-    data = INP.gather("NONLINEAR_REGRESSION", *((shaped, None) if shaped is not None else (t, sets)))
-    other = (content.get("modelComparison") or {}).get("modelToCompare") or {}
-    first = content["model"]["equation"]
-    lo, hi, n = NL.curve_range(content, first, data.x_values or [])
-    grid = np.linspace(lo, hi, n)
-    models = results.get("models") or {}
-    out = []
-    for i, title in enumerate(data.titles):
-        found = {m["id"]["model"]["name"]: m for key, m in models.items() if key.endswith((f"|col{i}", "|global"))}
-        if not found:
-            continue
-        cmp_ = results.get("modelComparison") or {}
-        tests = (cmp_.get("global") or cmp_.get(f"col{i}") or {}).get("value") or {}
-        want = next((v["preferredModelName"] for v in tests.values()
-                     if isinstance(v, dict) and v.get("preferredModelName")), None)
-        name = next((nm for nm, m in found.items() if m["id"]["model"].get("title") == want), next(iter(found)))
-        eq = other.get("equation") or first if name == "Model 2" else first
-        pars = (found[name].get("value") or {}).get("parameters") or {}
-        p = []
-        for nm in eq["parameters"]:
-            e = pars.get(nm) or {}
-            if "estimate" not in e:  # a global fit's: shared, or one entry per data set
-                e = next((v for v in e.values() if isinstance(v, dict) and i in (v.get("dsList") or [])), {})
-            p.append(e.get("estimate"))
-        if not all(isinstance(v, (int, float)) for v in p):
-            continue
-        y = np.asarray(NL.Model(eq["definition"], list(eq["parameters"]))(grid, np.array(p, float)), float)
-        end = NL.curve_end(content, data.x_values or [], data.columns[i])
-        out.append((title, [[float(v) if at <= end else None for at, v in zip(grid, y, strict=True)],
-                            *([[0.0] * n] * (k - 1))]))
-    if not out:
-        raise NoView("the current data give no fit")
-    return {"x": grid.tolist(), "sets": out}
+    """A nonlinear fit's curves (of a comparison, each data set's preferred model) with their bands."""
+    tb = _sheet(results, "Curve")
+    cols = [list(c) for c in zip(*tb["rows"], strict=True)]
+    own = 3 if len(cols) > 1 and tb["columns"][-1].endswith("(-)") else 1
+    return {"x": cols[0], "sets": [(tb["columns"][j], (cols[j:j + own] + [[0.0] * len(cols[0])] * k)[:max(k, 1)])
+                                   for j in range(1, len(cols), own)]}
+
+
+def _sheet(results, name: str) -> dict:
+    tb = (results.get("_tables") or {}).get(name)
+    if tb is None or not tb["rows"]:
+        raise NoView("the current data give no such results")
+    return tb
+
+
+def _unknowns(name: str):
+    """The unknowns' X values: below one another, X first (its limits are not plotted), or side by side."""
+    def view(_content, _t, _sets, results, k):
+        tb = _sheet(results, name)
+        head, cols = tb["columns"], [list(c) for c in zip(*tb["rows"], strict=True)]
+        x = cols[0] if head[0] == "X" else None
+        kept = [i for i, h in enumerate(head) if i or x is None]
+        if x is not None:
+            kept = [i for i in kept if head[i] not in ("X (upper limit)", "X (lower limit)")]
+            return {"x": x, "sets": [(head[i], ([cols[i]] + [[None] * len(x)] * k)[:max(k, 1)]) for i in kept]}
+        if len(head) > 1 and head[1].endswith("(upper limit)"):  # each with the distances to its limits
+            def off(a, b):
+                return [None if u is None or v is None else abs(u - v) for u, v in zip(a, b, strict=True)]
+            return {"x": None, "sets": [(head[i], [cols[i], off(cols[i + 1], cols[i]), off(cols[i], cols[i + 2])][:max(k, 1)])
+                                        for i in kept[::3]]}
+        return {"x": None, "sets": [(_plain(head[i]) if k > 1 else head[i], cols[i:i + max(k, 1)]) for i in kept[::max(k, 1)]]}
+    return view
+
+
+def _plain(title: str) -> str:
+    return title.removesuffix(" 1")
+
+
+def _by_replicate(name: str):
+    """Points as they were entered: replicates side by side, "<data set> 1", "<data set> 2"..."""
+    def view(_content, _t, _sets, results, k):
+        tb = (results.get("_tables") or {}).get(name)
+        if tb is None:
+            raise NoView("the current data give no such results")
+        head = tb["columns"]
+        cols = [[r[i] for r in tb["rows"]] for i in range(len(head))]  # (without a row: no outlier now)
+        k = max(k, 1)
+        return {"x": cols[0], "sets": [(_plain(head[i]) if k > 1 else head[i], cols[i:i + k]) for i in range(1, len(cols), k)]}
+    return view
 
 
 VIEWS = {
     ("NONLINEAR_REGRESSION", "Curve"): _curve,
+    ("NONLINEAR_REGRESSION", "Outliers"): _by_replicate("Outliers"),
+    ("INTERPOLATION", "Outliers"): _by_replicate("Outliers"),
+    ("INTERPOLATION", "Curve"): _curve,
+    **{(c, name): _unknowns(name) for c in ("NONLINEAR_REGRESSION", "INTERPOLATION", "SIMPLE_LINEAR_REGRESSION")
+       for name in ("Interpolated X values", "Interpolated X mean values", "Interpolated  X replicates")},
     ("SIMPLE_LINEAR_REGRESSION", "Line"): _line,
     ("SIMPLE_LOGISTIC_REGRESSION", "Logistic plot"): _logistic_curve,
     ("SIMPLE_LOGISTIC_REGRESSION", "ROC curve"): _simple_logistic_roc,
@@ -455,21 +498,31 @@ VIEWS = {
     ("NORMALITY_TESTS", "Normal QQ plot"): _qq,
     ("ONE_WAY_ANOVA", "Ranks plot"): _ranks,
     ("T_TESTS_AND_NONPARAMETRIC", "Ranks plot"): _ranks,
+    ("PCA", "Eigenvalues"): _pca_eigenvalues,
     ("PCA", "Proportion of variance"): _pca_variance,
-    ("PCA", "PC scores"): _pca_table("PC scores"),
     ("PCA", "Loadings"): _pca_loadings,
     ("PCA", "Biplot"): _biplot,
+    ("MULTIPLE_COX_REGRESSION", "Parameter covariance"): _covariance,
     ("MULTIPLE_COX_REGRESSION", "Baseline functions"): _cox("baseline"),
     ("MULTIPLE_COX_REGRESSION", "Deviance vs HR"): _cox("hazard"),
     ("MULTIPLE_COX_REGRESSION", "Deviance vs Covariate"): _cox("covariate"),
     ("MULTIPLE_COX_REGRESSION", "Scaled Schoenfeld vs Time"): _cox("schoenfeld"),
-    ("MULTIPLE_LINEAR_REGRESSION", "Actual vs Predicted plot"): _linear_plot(False),
-    ("MULTIPLE_LINEAR_REGRESSION", "Residual plot"): _linear_plot(True),
+    ("MULTIPLE_COX_REGRESSION", "Schoenfeld vs Time"): _cox("schoenfeld plain"),
+    ("MULTIPLE_COX_REGRESSION", "Martingale vs HR"): _cox("martingale"),
+    ("MULTIPLE_COX_REGRESSION", "Martingale vs Covariate"): _cox("martingale covariate"),
+    ("MULTIPLE_LINEAR_REGRESSION", "Actual vs Predicted plot"): _linear_plot("actual"),
+    ("MULTIPLE_LINEAR_REGRESSION", "Residual plot"): _linear_plot("residual"),
+    ("MULTIPLE_LINEAR_REGRESSION", "Residual vs order plot"): _linear_plot("order"),
+    ("MULTIPLE_LINEAR_REGRESSION", "Homoscedasticity plot"): _linear_plot("size"),
+    ("MULTIPLE_LINEAR_REGRESSION", "QQ plot"): _linear_plot("qq"),
     ("MULTIPLE_LINEAR_REGRESSION", "Parameter covariance"): _covariance,
     ("MULTIPLE_LOGISTIC_REGRESSION", "Parameter covariance"): _covariance,
     ("MULTIPLE_LOGISTIC_REGRESSION", "ROC curve"): _logistic_roc,
+    ("MULTIPLE_LOGISTIC_REGRESSION", "Logistic plot"): _one_predictor_curve,
+    ("MULTIPLE_LOGISTIC_REGRESSION", "Logistic plot, data"): lambda *a: _one_predictor_curve(*a, points=True),
     ("MULTIPLE_LOGISTIC_REGRESSION", "Predicted vs Observed"): _observed,
     ("MULTI_FACTOR_ANOVA", "Grouped"): _groups,
-    ("MULTI_FACTOR_ANOVA", "Mul. comp. CI plot"): _comparisons,
+    **{(c, "Mul. comp. CI plot"): _intervals for c in ("ONE_WAY_ANOVA", "TWO_WAY_ANOVA", "THREE_WAY_ANOVA",
+                                                       "ONE_WAY_NESTED_ANOVA", "MULTI_FACTOR_ANOVA")},
     ("NONLINEAR_REGRESSION", "XY data"): _design,
 }

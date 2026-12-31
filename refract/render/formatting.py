@@ -38,6 +38,7 @@ table, stored with the graph (x-refract/graphs.json).
     "letters": LETTERS                # compact letter display (refract.render.letters)
     "risk": bool                      # a survival graph's "Number at risk" table
     NOTE "link": a value kept current (refract.render.links)
+    "slices": ["#rrggbb", ...]        # a pie's slices (rows) or a waffle chart's parts, in turn
     "scheme": the colour scheme applied (colour menus offer its colours first)
 
 Text ids (refract.render.qt.text_items): "title", "x.title", "y.title",
@@ -64,7 +65,7 @@ from typing import Any
 
 from ..model import dates
 from . import rich
-from .model import Axis, Graph, Series, TextStyle
+from .model import RGBA, Axis, Graph, Series, TextStyle
 
 SYMBOLS = {"circle": "Circle", "square": "Square", "triangle": "Triangle", "triangle_down": "Triangle (down)",
            "diamond": "Diamond", "none": "None"}
@@ -199,8 +200,13 @@ def _series(s: Series, f: dict[str, Any]) -> None:
         s.error_width = _num(f["error_width"])
     if f.get("line_color"):
         s.line_color = rgba(f["line_color"])
+        if s.kind == "steps":  # a staircase is its line; the symbols on it keep their colour
+            s.point_color = s.point_color or s.color
+            s.color = s.line_color
     if _num(f.get("line_width")):
         s.line_width = _num(f["line_width"])
+        if s.kind == "steps":
+            s.step_width = s.line_width
     bars = f.get("bars")
     if isinstance(bars, dict) and s.kind == "bar":  # Format This Bar: one bar's own look
         own = {}
@@ -440,22 +446,37 @@ def apply(g: Graph, fmt: dict[str, Any] | None) -> Graph:
     if "legend" in fmt:
         g.legend = bool(fmt["legend"])
     before = g.x_length, g.y_length
-    if _num(fmt.get("width")):
-        g.x_length = _num(fmt["width"]) * POINTS_PER_INCH
-    if _num(fmt.get("height")):
-        g.y_length = _num(fmt["height"]) * POINTS_PER_INCH
+    width, height = _num(fmt.get("width")), _num(fmt.get("height"))
+    if g.family == "pie":  # round: as large as fits in what was set
+        width = height = min((v for v in (width, height) if v), default=None)
+    if width:
+        g.x_length = width * POINTS_PER_INCH
+    if height:
+        g.y_length = height * POINTS_PER_INCH
     _moved_with_axes(g, before, (g.x_length, g.y_length))
     numeric_x = g.family in ("xy",)
     _axis(g.x_axis, fmt.get("x") or {}, numeric_x)
     if g.family != "pie":
         _axis(g.y_axis, fmt.get("y") or {}, True)
-    for key, f in (fmt.get("sets") or {}).items():
-        try:
-            i = int(key)
-        except ValueError:
-            continue
-        if 0 <= i < len(g.series):
-            _series(g.series[i], f or {})
+    sets = fmt.get("sets") or {}
+    for i, s in enumerate(g.series):
+        f = sets.get(str(i if s.part_of is None else s.part_of))  # (each replicate's line: as its data set)
+        if s.colored_as is not None:
+            whole = sets.get(str(s.colored_as)) or {}
+            f = {**{k: whole[k] for k in ("color", "line_color") if whole.get(k)}, **(f or {})}
+        if f:
+            _series(s, f)
+    if g.category_legend is not None and sets:  # the groups' colours and sizes in the legend of a table of variables
+        looks = {s.title: (s, sets.get(str(i)) or {}) for i, s in enumerate(g.series) if s.title}
+        entries = []
+        for name, c, *size in g.category_legend["entries"]:
+            s, f = looks.get(name, (None, {}))
+            entries.append((name, s.point_color or s.color if f.get("color") else c,
+                            *([s.symbol_size] if size and _num(f.get("size")) else size)))
+        g.category_legend = {**g.category_legend, "entries": entries}
+    slices = [rgba(c) for c in fmt.get("slices") or []]
+    if slices:
+        _slices(g, slices)
     for k in ("background", "plot_fill", "axis_color"):
         if fmt.get(k):
             setattr(g, k, rgba(fmt[k]))
@@ -467,6 +488,21 @@ def apply(g: Graph, fmt: dict[str, Any] | None) -> Graph:
     if fmt.get("shapes"):
         g.shapes = [_shape(sh) for sh in fmt["shapes"] if isinstance(sh, dict) and sh.get("kind") in SHAPES]
     return g
+
+
+def _slices(g: Graph, colors: list[RGBA]) -> None:
+    """A pie's slices (rows), or a waffle chart's parts, in these colours in turn."""
+    if g.waffle is not None:
+        g.waffle = {**g.waffle, "parts": [(name, v, colors[k % len(colors)])
+                                          for k, (name, v, _c) in enumerate(g.waffle["parts"])]}
+    if g.family != "pie" or not g.series:
+        return
+    s = g.series[0]
+    rows = g.legend_rows if g.legend_rows is not None else [r for r, v in enumerate(s.ys) if v and v > 0]
+    s.slice_fills = [colors[r % len(colors)] for r in range(len(s.ys))]
+    if g.legend_fills is not None:
+        g.legend_fills = [s.slice_fills[r] if c is not None and r < len(s.slice_fills) else c
+                          for c, r in zip(g.legend_fills, rows, strict=False)]
 
 
 def _shape(f: dict) -> dict:
@@ -621,6 +657,16 @@ def _rename(fmt: dict, new) -> None:
     for k in ("locked", "groups"):
         if k in fmt and not fmt[k]:
             del fmt[k]
+
+
+def rekeyed(fmt: dict, new) -> dict:
+    """fmt with what it keeps of its objects - their texts' styles, locks and groups - under the ids they have
+    now: new(id) is an object's, None when it is gone."""
+    out = dict(fmt)
+    if isinstance(fmt.get("texts"), dict):
+        out["texts"] = {k: v for k, v in ((new(str(k)), v) for k, v in fmt["texts"].items()) if k is not None}
+    _rename(out, new)
+    return out
 
 
 def locked(fmt: dict | None, keys: list[str], on: bool) -> dict:

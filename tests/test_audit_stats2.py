@@ -79,13 +79,19 @@ def test_global_fit_honours_the_x_range():
     assert k_df(ranged)[0] == pytest.approx(k_df(cut)[0], rel=1e-9)
 
 
-def test_global_fit_refuses_robust_fitting_instead_of_ignoring_it():
+def test_global_fit_can_be_robust():
     rng = np.random.default_rng(6)
     x, sets = _two_decays(rng)
     p = _nl_params(DECAY, {"K": {"type": "SHARE"}})
+    clean = engine.compute("NONLINEAR_REGRESSION", p, sets, ["A", "B"], None, x)
+    sets[0][0][3] += 500.0  # one wild point
     p["method"] = {"fittingMethod": "ROBUST"}
-    with pytest.raises(NotImplementedError):
-        engine.compute("NONLINEAR_REGRESSION", p, sets, ["A", "B"], None, x)
+    robust = engine.compute("NONLINEAR_REGRESSION", p, sets, ["A", "B"], None, x)
+
+    def shared(r):
+        return next(iter(r["models"].values()))["value"]["parameters"]["K"]["shared"]["estimate"]
+
+    assert shared(robust) == pytest.approx(shared(clean), rel=0.1)
 
 
 def test_model_comparison_of_exact_fits_explains_itself():

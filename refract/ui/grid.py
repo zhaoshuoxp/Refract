@@ -169,6 +169,7 @@ class TableSheet(QTableView):
             self.addAction(a)
             self.actions_[key] = a
         hh.sectionDoubleClicked.connect(self._header_double_clicked)
+        self.doubleClicked.connect(self._cell_double_clicked)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
 
@@ -192,6 +193,7 @@ class TableSheet(QTableView):
                 m.addAction(self.actions_[k])
             m.addSeparator()
         m.exec(self.viewport().mapToGlobal(pos))
+        m.deleteLater()
 
     # ------------------------------------------------------------- actions
     def copy(self) -> None:
@@ -264,7 +266,7 @@ class TableSheet(QTableView):
             for j, v in enumerate(block.pop(0)):
                 if v.strip() and c0 + j < len(cols) and cols[c0 + j].ds.role == "Y":
                     names.setdefault(id(cols[c0 + j].ds), (cols[c0 + j].ds, v.strip()))
-        cells, dropped = [], 0
+        cells, dropped, kept = [], 0, False
         for i, line in enumerate(block):
             for j, v in enumerate(line):
                 if blanks and not v.strip():
@@ -275,6 +277,8 @@ class TableSheet(QTableView):
                     continue
                 if cols[c].editable:
                     cells.append((cols[c].ds, cols[c].sub, r0 + i, v.strip()))
+                elif v.strip() and r0 + i < self.table.n_rows and v.strip() != self.model_.text(r0 + i, c):
+                    kept = True
         if names:
             self.doc.undo.beginMacro("Paste with titles")
             try:
@@ -286,8 +290,11 @@ class TableSheet(QTableView):
             done = True
         else:
             done = self.doc.set_cells(self.table, cells, f"Paste {len(block)} row(s)")
-        if dropped:
-            self._status(f"Pasted; {dropped} value(s) beyond the last column were left out")
+        said = [f"{dropped} value(s) beyond the last column were left out"] if dropped else []
+        if kept:
+            said.append("the X values are a series and stayed as they were")
+        if said:
+            self._status("Pasted; " + "; ".join(said))
         return done
 
     def clear(self) -> None:
@@ -340,6 +347,10 @@ class TableSheet(QTableView):
                 return False
         return self.doc.rename_dataset(self.table, ds, title.strip())
 
+    def _cell_double_clicked(self, index) -> None:
+        if not self.read_only and self.model_.cols[index.column()].series:
+            self._status(self.model_.series_note())
+
     def _header_double_clicked(self, section: int) -> None:
         c = self.model_.cols[section]
         if c.ds.role == "Y" and not self.read_only:
@@ -368,6 +379,10 @@ class TableSheet(QTableView):
             if not self.read_only:
                 self.clear()
             return
+        at = self.currentIndex()
+        if not self.read_only and at.isValid() and self.model_.cols[at.column()].series and \
+                (e.key() == Qt.Key_F2 or e.text().isprintable() and e.text().strip()):
+            self._status(self.model_.series_note())
         super().keyPressEvent(e)
 
     def _status(self, msg: str) -> None:
