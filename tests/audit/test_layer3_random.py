@@ -83,8 +83,11 @@ def test_censored_logrank(request):
         t = table(*[[e if i == j else None for e, i in zip(event, g, strict=True)] for j in (0, 1)], x=times)
         t.kind = "survival"
         out = run(t, "survival")
-        chi, p = survdiff(times, event, g)
         m = out["curveComparison"]["logrankMantelCoxTest"]
+        if not any({0, 1} <= set(g[times >= x]) for x in times[event == 1]):
+            assert m["status"] == "NOT_ENOUGH_DATA"  # one group left at every event: no variance (statsmodels raises)
+            continue
+        chi, p = survdiff(times, event, g)
         assert m["chiSquared"] == pytest.approx(chi, rel=1e-8)
         assert_p_close(m["pValue"]["value"], p, rel=1e-7)
 

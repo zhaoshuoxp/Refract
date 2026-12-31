@@ -7,7 +7,7 @@ table, stored with the graph (x-refract/graphs.json).
      "x": AXIS, "y": AXIS,
      "sets": {"<data set index>": SET}}
     AXIS = {"title": str, "title_size": pt, "label_size": pt, "min", "max",
-            "tick": number, "log": bool, "minor": int, "angle": degrees}
+            "tick": number, "log": bool, "probability": 0, 1 or 100, "minor": int, "angle": degrees}
     SET  = {"fill": "#rrggbb", "color": "#rrggbb", "symbol": name,
             "size": pt, "points": bool, "connect": bool,
             "border": "#rrggbb", "border_width": pt (0: none),  # bars, boxes
@@ -17,7 +17,11 @@ table, stored with the graph (x-refract/graphs.json).
     PATTERN = a key of PATTERNS ("" none, "/", "x bold", "bricks", ...)
     "texts": {"<text id>": TEXT}      # text objects edited on the canvas
     TEXT = {"text": str, "dx": pt, "dy": pt, "size": pt, "bold", "italic",
-            "underline": bool, "color": "#rrggbb", "family": name}
+            "underline": bool, "color": "#rrggbb", "family": name,
+            "align": "left" | "center" | "right", "spacing": times single,
+            "angle": degrees anticlockwise (free texts),
+            "scripts": [[start, end, 1 raised | -1 lowered]],
+            "scripts_of": the words "scripts" counts in}
     "notes": [NOTE]                   # text boxes added in Refract
     NOTE = {"text": str, "x", "y": pt from the plot's top-left (box centre,
             top), and TEXT's style keys}
@@ -29,6 +33,11 @@ table, stored with the graph (x-refract/graphs.json).
              "label": text, "label_size": pt, "label_color" (lines with text)}
     SET "bars": {"<bar index>": {"fill", "pattern", "pattern_color", "border",
              "border_width"}}         # Format This Bar
+    "locked": [object id]             # cannot be moved or resized on the canvas
+    "groups": [[object id, ...]]      # move together
+    "letters": LETTERS                # compact letter display (refract.render.letters)
+    "risk": bool                      # a survival graph's "Number at risk" table
+    NOTE "link": a value kept current (refract.render.links)
     "scheme": the colour scheme applied (colour menus offer its colours first)
 
 Text ids (refract.render.qt.text_items): "title", "x.title", "y.title",
@@ -53,6 +62,8 @@ import copy
 import math
 from typing import Any
 
+from ..model import dates
+from . import rich
 from .model import Axis, Graph, Series, TextStyle
 
 SYMBOLS = {"circle": "Circle", "square": "Square", "triangle": "Triangle", "triangle_down": "Triangle (down)",
@@ -81,9 +92,30 @@ def _num(v) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _segments(ax: Axis, f: dict[str, Any]) -> None:
+    """A broken axis's own ends and tick changed: its first segment starts at the minimum, its last one ends at the
+    maximum. When an end lies beyond the break, the axis is whole again."""
+    lo, hi, tick = (_num(f.get(k)) for k in ("min", "max", "tick"))
+    first, last = ax.segments[0], ax.segments[-1]
+    if (lo is not None and lo >= first[1]) or (hi is not None and hi <= last[0]):
+        ax.min, ax.max, ax.tick, ax.segments = first[0], last[1], None, None
+        return
+    parts = [list(s) for s in ax.segments]
+    if lo is not None:
+        parts[0][0] = lo
+    if hi is not None:
+        parts[-1][1] = hi
+    if tick is not None and tick > 0:
+        for s in parts:
+            s[2] = tick if (s[1] - s[0]) / tick <= 1000 else s[2]
+    ax.segments = [tuple(s) for s in parts]
+
+
 def _axis(ax: Axis, f: dict[str, Any], numeric: bool) -> None:
     if "title" in f:
-        ax.title = str(f["title"])
+        ax.title = rich.retext(ax.title, str(f["title"]))
+    if "title_angle" in f:  # a Y title: 0 reads left to right, None along the axis
+        ax.title_angle = _num(f["title_angle"])
     if _num(f.get("title_size")):
         ax.title_style.size = _num(f["title_size"])
     if _num(f.get("label_size")):
@@ -92,10 +124,19 @@ def _axis(ax: Axis, f: dict[str, Any], numeric: bool) -> None:
         ax.label_angle = _num(f["angle"])  # None: automatic
     if not numeric:
         return
-    log = bool(f.get("log", ax.log))
-    if log != ax.log:  # switching scale: the range in effect (e.g. cached from the file) no longer applies
-        ax.min = ax.max = ax.tick = None
-    ax.log = log
+    whole = _num(f.get("probability", ax.probability)) or 0.0  # a probability axis is not logarithmic
+    log = bool(f.get("log", ax.log)) and not whole
+    if log != ax.log or whole != ax.probability:  # switching scale: the range in effect (e.g. cached from the file)
+        ax.min = ax.max = ax.tick = ax.cross = None  # no longer applies
+        ax.segments = None
+    if whole != ax.probability:  # percentages are written with their sign, as Prism does
+        ax.suffix = "%" if whole == 100 else "" if ax.suffix == "%" else ax.suffix
+        ax.notation, ax.minor = None, 0
+    ax.log, ax.probability = log, whole
+    f = {k: ax.clock.of(d) if isinstance(v, str) and ax.notation == "date" and ax.clock is not None and
+         (d := dates.parse_date(v)) is not None else v for k, v in f.items()}  # dates, as the axis counts them
+    if ax.segments and not log:
+        _segments(ax, f)
     for k in ("min", "max", "tick"):
         v = _num(f.get(k))
         if k in f:
@@ -105,7 +146,12 @@ def _axis(ax: Axis, f: dict[str, Any], numeric: bool) -> None:
         ax.minor_auto = False
 
 
+SYMBOL_BORDER = 1.44  # points: a border given to symbols without one (Prism's own default)
+PIE_BORDER = 1.44
+
+
 def _series(s: Series, f: dict[str, Any]) -> None:
+    was = s.symbol_border
     if "fill" in f:
         s.fill = rgba(f["fill"])  # a chosen colour is opaque (the defaults may be translucent)
     if "color" in f:
@@ -121,13 +167,28 @@ def _series(s: Series, f: dict[str, Any]) -> None:
         s.points = []
     if "connect" in f and s.kind == "points":
         s.connect = bool(f["connect"])
-    if f.get("border"):  # a bar's or box's outline; a symbol's border
-        if s.kind in ("bar", "box", "violin", "floating"):
-            s.color = rgba(f["border"])
-        else:
+    width = _num(f.get("border_width"))
+    if s.kind in ("bar", "box", "violin", "floating", "pie"):  # a bar's, box's or pie's outline
+        if f.get("border"):
+            if s.kind == "pie":
+                s.symbol_border = rgba(f["border"])
+                s.border_width = s.border_width or PIE_BORDER
+            else:
+                s.color = rgba(f["border"])
+        if width is not None:
+            s.border_width = max(0.0, width)
+            if s.kind == "pie":
+                s.symbol_border = s.symbol_border or (0, 0, 0, 255)
+    elif f.get("border") or (width is not None and s.symbol_border is not None):
+        # a symbol's border (a width alone, e.g. one chosen for bars before the style changed, makes none)
+        if f.get("border"):
             s.symbol_border = rgba(f["border"])
-    if _num(f.get("border_width")) is not None:
-        s.border_width = max(0.0, _num(f["border_width"]))
+        if width is not None:
+            s.symbol_border_width = max(0.0, width)
+            if not width:
+                s.symbol_border = None
+        elif was is None:
+            s.symbol_border_width = SYMBOL_BORDER
     if f.get("pattern") in PATTERNS:
         s.pattern = f["pattern"] or None
     if f.get("pattern_color"):
@@ -176,6 +237,8 @@ SHAPES = _shape_names()
 
 
 STYLE_KEYS = ("size", "bold", "italic", "underline", "color", "family")
+ALIGN = ("left", "center", "right")
+SPACINGS = (1.0, 1.15, 1.5, 2.0, 3.0)
 
 
 def styled(ts: TextStyle | None, f: dict[str, Any]) -> TextStyle:
@@ -190,7 +253,22 @@ def styled(ts: TextStyle | None, f: dict[str, Any]) -> TextStyle:
         ts.color = rgba(f["color"])
     if f.get("family"):
         ts.family = str(f["family"])
+    if f.get("align") in ALIGN:
+        ts.align = f["align"]
+    if _num(f.get("spacing")):
+        ts.spacing = min(max(_num(f["spacing"]), 0.5), 5.0)
     return ts
+
+
+def worded(old: str, f: dict[str, Any]) -> str:
+    """A text with a TEXT dict's words, and its characters raised or lowered as "scripts" says."""
+    text = rich.retext(old, str(f["text"])) if "text" in f else old
+    if "scripts" not in f:
+        return text
+    was = f.get("scripts_of")
+    if isinstance(was, str) and was != str(text):  # retyped elsewhere (a dialog): what was kept keeps its place
+        return rich.with_scripts(text, rich.scripts(rich.retext(rich.with_scripts(was, f["scripts"]), str(text))))
+    return rich.with_scripts(text, f["scripts"])
 
 
 def _offset(g: Graph, key: str, f: dict[str, Any]) -> None:
@@ -232,20 +310,25 @@ def _annotation_bracket(g: Graph, i: int, f: dict[str, Any]) -> None:
         a["width"] = _num(f["width"])
 
 
+def move_text(a: dict[str, Any], dx: float, dy: float) -> None:
+    """A free text moved: its middle, and the left edge and middle height Prism stored with it."""
+    for k, d in (("cx", dx), ("left", dx), ("top", dy), ("cy", dy)):
+        if a.get(k) is not None:
+            a[k] += d
+
+
 def _texts(g: Graph, texts: dict[str, Any], notes: list) -> None:
     for key, f in texts.items():
         if not isinstance(f, dict):
             continue
         kind, _, rest = key.partition(".")
         if key == "title":
-            if "text" in f:
-                g.title = str(f["text"])
+            g.title = worded(g.title, f)
             g.title_style = styled(g.title_style, f)
             _offset(g, key, f)
         elif key in ("x.title", "y.title"):
             ax = g.x_axis if kind == "x" else g.y_axis
-            if "text" in f:
-                ax.title = str(f["text"])
+            ax.title = worded(ax.title, f)
             ax.title_style = styled(ax.title_style, f)
             _offset(g, key, f)
         elif key in ("x.labels", "y.labels"):
@@ -263,8 +346,7 @@ def _texts(g: Graph, texts: dict[str, Any], notes: list) -> None:
             i = int(rest)
             if kind == "legend" and i < len(g.series):
                 s = g.series[i]
-                if "text" in f:
-                    s.title = str(f["text"])
+                s.title = worded(s.title, f)
                 if any(k in f for k in STYLE_KEYS):
                     base = s.legend_style or copy.copy(g.legend_style)
                     if s.legend_style is None and s.legend_color is not None:
@@ -273,8 +355,7 @@ def _texts(g: Graph, texts: dict[str, Any], notes: list) -> None:
                 _offset(g, key, f)
             elif kind == "sig" and i < len(g.significance):
                 b = g.significance[i]
-                if "text" in f:
-                    b["label"] = str(f["text"])
+                b["label"] = worded(b["label"], f)
                 if any(k in f for k in STYLE_KEYS):
                     b["style"] = styled(b.get("style") or g.sig_style or g.legend_style, f)
                 _offset(g, key, f)
@@ -293,15 +374,57 @@ def _texts(g: Graph, texts: dict[str, Any], notes: list) -> None:
                 _annotation_bracket(g, i, f)
             elif kind == "ann" and i < len(g.annotations) and g.annotations[i]["kind"] == "text":
                 a = g.annotations[i] = dict(g.annotations[i])
-                if "text" in f:
-                    a["text"] = str(f["text"])
+                a["text"] = worded(a["text"], f)
                 a["style"] = styled(a["style"], f)
-                a["cx"] += _num(f.get("dx")) or 0.0
-                a["top"] += _num(f.get("dy")) or 0.0
+                move_text(a, _num(f.get("dx")) or 0.0, _num(f.get("dy")) or 0.0)
+                if _num(f.get("angle")) is not None:
+                    a["angle"] = _num(f["angle"])
     for n, f in enumerate(notes):
         if isinstance(f, dict) and str(f.get("text", "")).strip():
             g.annotations.append({"kind": "text", "cx": _num(f.get("x")) or 0.0, "top": _num(f.get("y")) or 0.0,
-                                  "text": str(f["text"]), "style": styled(TextStyle(), f), "note": n})
+                                  "text": worded("", f), "style": styled(TextStyle(), f), "note": n,
+                                  **({"angle": _num(f["angle"])} if _num(f.get("angle")) else {})})
+
+
+def along(v: float, old: float, new: float) -> float:
+    """A place along an axis that went from length old to new: over the axis in proportion, beside it as far as before."""
+    if old <= 0 or v <= 0:
+        return v
+    return v * new / old if v <= old else v + new - old
+
+
+def _moved_with_axes(g: Graph, old: tuple, new: tuple) -> None:
+    """What a file's graph has at places of its own - titles, the legend, brackets, lines, boxes, pictures, texts -
+    keeps its place over or beside the axes."""
+    (w, h), (w2, h2) = old, new
+    if not (w and h and w2 and h2) or (abs(w - w2) < 0.01 and abs(h - h2) < 0.01):
+        return
+    out = []
+    for a in g.annotations:
+        a = dict(a)
+        if a.get("points"):
+            a["points"] = [(along(x, w, w2), along(y, h, h2)) for x, y in a["points"]]
+        elif a["kind"] == "shape":
+            s = a["shape"] = dict(a["shape"])
+            s.update(x1=along(s["x1"], w, w2), x2=along(s["x2"], w, w2), y1=along(s["y1"], h, h2), y2=along(s["y2"], h, h2))
+        elif a["kind"] == "text":
+            half = (a["style"].size if a.get("style") else 12.0) / 2
+            move_text(a, along(a["cx"], w, w2) - a["cx"], along(a["top"] + half, h, h2) - a["top"] - half)
+        elif a.get("box"):  # a picture or a table: its middle
+            x0, y0, x1, y1 = a["box"]
+            mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+            dx, dy = along(mx, w, w2) - mx, along(my, h, h2) - my
+            a["box"] = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+        out.append(a)
+    g.annotations = out
+    for o in (g, g.x_axis, g.y_axis, g.right_axis):
+        if o is not None and o.title_pos is not None:
+            x, y = o.title_pos
+            o.title_pos = None if x is None else along(x, w, w2), None if y is None else along(y, h, h2)
+    if g.legend_pos:  # from the plot's top right corner; it moves as one, by its first entry
+        x, y = next(((x, y) for (x, y), s in zip(g.legend_pos, g.series, strict=False) if s.in_legend), g.legend_pos[0])
+        dx, dy = along(w + x, w, w2) - w2 - x, along(y, h, h2) - y
+        g.legend_pos = [(x + dx, y + dy) for x, y in g.legend_pos]
 
 
 def apply(g: Graph, fmt: dict[str, Any] | None) -> Graph:
@@ -309,17 +432,19 @@ def apply(g: Graph, fmt: dict[str, Any] | None) -> Graph:
     if not fmt:
         return g
     if "title" in fmt:
-        g.title = str(fmt["title"])
+        g.title = rich.retext(g.title, str(fmt["title"]))
     if _num(fmt.get("title_size")):
         g.title_style.size = _num(fmt["title_size"])
     if fmt.get("font"):
         g.font = str(fmt["font"])
     if "legend" in fmt:
         g.legend = bool(fmt["legend"])
+    before = g.x_length, g.y_length
     if _num(fmt.get("width")):
         g.x_length = _num(fmt["width"]) * POINTS_PER_INCH
     if _num(fmt.get("height")):
         g.y_length = _num(fmt["height"]) * POINTS_PER_INCH
+    _moved_with_axes(g, before, (g.x_length, g.y_length))
     numeric_x = g.family in ("xy",)
     _axis(g.x_axis, fmt.get("x") or {}, numeric_x)
     if g.family != "pie":
@@ -422,9 +547,124 @@ def remove_shape(fmt: dict | None, key: str) -> dict:
     n = _shape_slot(shapes, key)
     if n is not None:
         shapes[n] = {}
+        gone = int(key.partition(".")[2])  # the objects drawn after it count one less
+        _rename(out, lambda k: None if k == key else f"shape.{int(k[6:]) - 1}"
+                if k.startswith("shape.") and int(k[6:]) > gone else k)
     if not any(shapes):
         out.pop("shapes", None)
     return out
+
+
+def rebased(mine, base, now):
+    """A formatting `mine` made from `base`, on top of what became of base meanwhile (`now`): both changes kept,
+    mine where they meet."""
+    if base == now or mine == now:
+        return mine
+    if mine == base:
+        return now
+    if isinstance(mine, dict) and isinstance(now, dict):
+        old = base if isinstance(base, dict) else {}
+        out = {}
+        for k in [*now, *(k for k in mine if k not in now)]:
+            if k not in mine:
+                if k in old:
+                    continue  # taken away
+                out[k] = now[k]
+            elif k not in now:
+                if k in old and mine[k] == old[k]:
+                    continue
+                out[k] = mine[k]
+            else:
+                out[k] = rebased(mine[k], old.get(k), now[k])
+        return out
+    if isinstance(mine, list) and isinstance(now, list) and isinstance(base, list) and \
+            len(base) == len(now) <= len(mine) and any(isinstance(x, dict) for x in base):
+        return [rebased(m, b, n) for m, b, n in zip(mine, base, now, strict=False)] + mine[len(base):]
+    return mine
+
+
+def moved_to(old: list, new: list, i: int) -> int | None:
+    """Where item i of `old` is in `new`: the item equal to it, else (changed in place) the one in its place."""
+    if not 0 <= i < len(old):
+        return None
+    if i < len(new) and new[i] == old[i]:
+        return i
+    if old[i] in new:
+        return new.index(old[i])
+    return i if len(new) == len(old) and new[i] not in old else None
+
+
+def followed(old: dict | None, new: dict | None, keys: list[str]) -> list[str]:
+    """Object ids of `old` as they are in `new` (the ids of drawn objects count them front to back); without those
+    that are gone."""
+    was, now = (([sh for sh in (f or {}).get("shapes") or [] if isinstance(sh, dict) and sh.get("kind") in SHAPES])
+                for f in (old, new))
+    out = []
+    for k in keys:
+        kind, _, n = k.partition(".")
+        if kind == "shape" and n.isdigit() and int(n) < len(was):
+            at = moved_to(was, now, int(n))
+            if at is None:
+                continue
+            k = f"shape.{at}"
+        out.append(k)
+    return out
+
+
+# ------------------------------------------------------- several objects (canvas)
+def _rename(fmt: dict, new) -> None:
+    """Follow objects whose ids change: new(id) is the id now, None when the object is gone."""
+    if "locked" in fmt:
+        fmt["locked"] = [k for k in map(new, fmt["locked"]) if k]
+    if "groups" in fmt:
+        fmt["groups"] = [g for g in ([k for k in map(new, g) if k] for g in fmt["groups"]) if len(g) > 1]
+    for k in ("locked", "groups"):
+        if k in fmt and not fmt[k]:
+            del fmt[k]
+
+
+def locked(fmt: dict | None, keys: list[str], on: bool) -> dict:
+    """fmt with objects locked (not moved or resized on the canvas) or unlocked."""
+    out = copy.deepcopy(fmt or {})
+    out["locked"] = [k for k in out.get("locked", []) if k not in keys] + (list(keys) if on else [])
+    _rename(out, lambda k: k)
+    return out
+
+
+def grouped(fmt: dict | None, keys: list[str], on: bool = True) -> dict:
+    """fmt with objects made one group (groups they were in are joined), or their groups taken apart."""
+    out = copy.deepcopy(fmt or {})
+    old = out.get("groups", [])
+    hit = [g for g in old if any(k in g for k in keys)]
+    new = list(dict.fromkeys([*keys, *(k for g in hit for k in g)]))
+    out["groups"] = [g for g in old if g not in hit] + ([new] if on else [])
+    _rename(out, lambda k: k)
+    return out
+
+
+def reordered(fmt: dict | None, keys: list[str], front: bool) -> tuple[dict, list[str]]:
+    """fmt with drawn objects in front of, or behind, the other drawn ones; and their ids now."""
+    out = copy.deepcopy(fmt or {})
+    live = [sh for sh in out.get("shapes") or [] if isinstance(sh, dict) and sh.get("kind") in SHAPES]
+    mine = sorted(int(k[6:]) for k in keys if k.startswith("shape.") and int(k[6:]) < len(live))
+    rest = [n for n in range(len(live)) if n not in mine]
+    order = rest + mine if front else mine + rest
+    out["shapes"] = [live[n] for n in order]
+    now = {f"shape.{n}": f"shape.{i}" for i, n in enumerate(order)}
+    _rename(out, lambda k: now.get(k, k))
+    if not live:
+        out.pop("shapes", None)
+    return out, [now.get(k, k) for k in keys]
+
+
+def remove_object(fmt: dict | None, key: str) -> dict:
+    """fmt without a text, a bracket (hidden, with its label) or a drawn object."""
+    if key.startswith("shape."):
+        return remove_shape(fmt, key)
+    if key.startswith(("abr.", "bracket.")):
+        fmt = with_object(fmt, key, {"hidden": True})
+        return with_text(fmt, "sig." + key.partition(".")[2], {"text": ""}) if key.startswith("bracket.") else fmt
+    return remove_text(fmt, key)
 
 
 def with_object(fmt: dict | None, key: str, values: dict[str, Any]) -> dict:
@@ -575,6 +815,7 @@ def remove_text(fmt: dict | None, key: str) -> dict:
         notes = out.get("notes") or []
         if int(rest) < len(notes):
             notes[int(rest)] = {}  # keeps the other boxes' ids
+        _rename(out, lambda k: None if k == key else k)
         return _prune(out) if any(notes) else _prune({k: v for k, v in out.items() if k != "notes"})
     if key.endswith("labels"):
         return copy.deepcopy(fmt or {})

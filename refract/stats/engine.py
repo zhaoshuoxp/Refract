@@ -14,7 +14,6 @@ import re
 from typing import Any
 
 import numpy as np
-from scipy import stats
 
 from . import contingency as CT
 from . import cox as CX
@@ -40,6 +39,7 @@ from . import smooth as SM
 from . import survival as SV
 from . import two_way as TW
 from . import xy_basic as XB
+from ._scipy import stats
 from .descriptive import describe
 from .numeric import Summary
 from .two_sample import DESIGNS, two_sample
@@ -512,7 +512,7 @@ def _effect_sizes(design: str, out: dict, columns: list) -> None:
 def two_group_descriptives(out: dict, columns: list, titles: list[str], params: dict) -> dict:
     """A t test (or its nonparametric form) of an XY or grouped table: Prism adds each group's
     descriptive statistics, and their mean ranks for a rank test (E-kinds)."""
-    from scipy import stats as _st
+    from ._scipy import stats as _st
 
     level = 100 * (1 - (params.get("options", {}) or {}).get("significanceLevel", 0.05))
     design = params.get("experimentalDesign", "UNPAIRED_T_TEST")
@@ -560,6 +560,18 @@ def _nl_stored_form(out: dict) -> None:
         out["dataSummary"] = summary
 
 
+def _one_tailed(res: dict, alpha: float) -> None:
+    """A t or rank test's one-tailed P values, in the direction observed: half the two-tailed ones (Prism 11.1's
+    Mann-Whitney tests, exact, with ties and approximate). The tests beside it (equal variances, effective pairing)
+    keep theirs, and so does Kolmogorov-Smirnov, which has no direction."""
+    for name in ("unpairedTTest", "welchTTest", "pairedTTest", "ratioPairedTTest", "mannWhitneyTest", "wilcoxonTest"):
+        test = (res.get(name + "Model") or {}).get(name)
+        for p in (v for k, v in (test or {}).items() if k.startswith("pValue") and isinstance(v, dict)):
+            if isinstance(p.get("value"), float):
+                p["value"] /= 2
+                p["isSignificant"] = bool(p["value"] < alpha)
+
+
 def compute(analysis_class: str, params: dict[str, Any], columns: list,
             titles: list[str] | None = None, row_titles: list[str] | None = None,
             x_values: list | None = None) -> dict[str, Any]:
@@ -589,7 +601,10 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
             raise ValueError("two-sample tests need exactly two columns")
         opt = params.get("options", {})
         res = two_sample(design, columns[0], columns[1], swap=opt.get("swapDirection", True),
-                         alpha=opt.get("significanceLevel", 0.05), level=100 * (1 - opt.get("significanceLevel", 0.05)))
+                         alpha=opt.get("significanceLevel", 0.05), level=100 * (1 - opt.get("significanceLevel", 0.05)),
+                         pratt=bool((params.get("calc") or {}).get("usePrattMethod")))
+        if opt.get("pValueTailType") == "P_VALUE_ONE_TAILED":
+            _one_tailed(res, opt.get("significanceLevel", 0.05))
         out = {"status": {"error": "VALID", "warning": []}, **res}
         if (params.get("report") or {}).get("effectSizes") and params.get("_mv"):  # Prism: a Multiple-variables
             _effect_sizes(design, out, columns)  # table's t test only (a column table's ignores it, E-mv)
@@ -678,7 +693,7 @@ def compute(analysis_class: str, params: dict[str, Any], columns: list,
         if drawn and all(isinstance(f.get("parameters", {}).get(p, {}).get("estimate"), float) for f in fits
                          for p in eq.get("parameters", [])):
             out["_tables"] = {"Curve": NL.curve_table(params, x_values or [], [columns[i] for i in drawn],
-                                                      [titles[i] for i in drawn], fits, data_format=fmt)}
+                                                      [titles[i] for i in drawn], fits, NL.band_level(params), fmt)}
         if outl:  # ROUT elimination: Prism's top-level outliers entry per data set
             out["outliers"] = {k: {"id": {"col": dict(models[k]["id"]["col"])}, "value": v} for k, v in outl.items()}
         return out

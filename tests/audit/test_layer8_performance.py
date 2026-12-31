@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 import zipfile
@@ -275,21 +276,20 @@ def test_scatter_slot_equivalence():
 
     # Equal heights, overlapping groups, a touching boundary and independent clusters.
     ys = [3, 1, 0, 0, 0, 9, 6, 6, 5]
-    for size in (0, 1, 1.5, 2.5, 8):
-        placed = {}
-        order = sorted(range(len(ys)), key=ys.__getitem__)
-        for i in order:
-            taken = {x for j, x in placed.items() if abs(ys[i] - ys[j]) < size}
-            placed[i] = next(qt._order(k) for k in range(len(ys)) if qt._order(k) not in taken)
-        expected = [0.0] * len(ys)
-        while order:
+    assert qt.spread(ys, 0) == [0.0] * len(ys)
+    high = [round(-y / 0.12) for y in ys]
+    for size in (1, 1.5, 2.5, 8):
+        near = size * qt.SLOT_NEAR - 0.1  # overlapping: whole units of 1/600 inch
+        slots = qt.spread(ys, size)
+        order = sorted(range(len(ys)), key=high.__getitem__)
+        for i in order:  # no two overlapping points in one slot
+            assert all(slots[i] != slots[j] for j in order if j != i and abs(high[i] - high[j]) < near)
+        while order:  # each cluster centred, its slots side by side
             group = [order.pop(0)]
-            while order and ys[order[0]] - ys[group[-1]] < size:
+            while order and high[order[0]] - high[group[-1]] < near:
                 group.append(order.pop(0))
-            slots = [placed[i] for i in group]
-            for i in group:
-                expected[i] = placed[i] - (min(slots) + max(slots)) / 2
-        assert qt.spread(ys, size) == expected
+            used = sorted({slots[i] for i in group})
+            assert used[0] == -used[-1] and all(b - a == 1 for a, b in itertools.pairwise(used))
     assert sorted(qt.spread([1.0] * 10_001, 1)) == list(range(-5000, 5001))
 
 

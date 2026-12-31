@@ -95,11 +95,11 @@ def test_format_axes_dialog():
     lay = qt.layout(g)
     d = FormatAxesDialog({"y": {"max": 20.0}}, g, lay, "y")
     assert d.tabs.currentIndex() == 1 and d.fields["y"]["max"].text() == "20"
-    assert "angle" in d.fields["x"] and "log" not in d.fields["x"]  # a category axis
+    assert "angle" in d.fields["x"] and "scale" not in d.fields["x"]  # a category axis
     assert d.result_format() == {"y": {"max": 20.0}}
     d.set_text("y", "max", "")  # back to automatic
     d.set_text("y", "min", "1")
-    d.fields["y"]["log"].setChecked(True)
+    d.fields["y"]["scale"].setCurrentIndex(1)
     d.fields["x"]["angle"].setCurrentIndex(3)
     assert d.result_format() == {"y": {"min": 1.0, "log": True}, "x": {"angle": 90.0}}
 

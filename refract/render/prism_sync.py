@@ -48,7 +48,7 @@ def _explicit_title(chunks, tid) -> str | None:
     flags = struct.unpack_from("<H", chunks[i].payload, 8)[0]
     if flags & TX.AUTO:
         return None
-    return chunks[i + 1].payload.decode("cp1252", "replace").replace("\r", "\n")
+    return TX.read(chunks, i).replace("\r", "\n")
 
 
 def summary(project, index: int, archive=None) -> dict | None:
@@ -62,6 +62,7 @@ def summary(project, index: int, archive=None) -> dict | None:
     from ..formats.pcff import fields as F
     from ..formats.pcff import texts as TX
     from ..formats.pcff import walker
+    from . import axis_marks as AM
     from . import from_prism
 
     gs = project.graphs[index]
@@ -90,6 +91,9 @@ def summary(project, index: int, archive=None) -> dict | None:
         if i < len(modes) and 3 * i < len(sets) and modes[i].flags & F.AxisMode.MANUAL_RANGE:
             s = sets[3 * i]
             ranges[name] = [s.min, s.max, s.major_tick]
+            ends = AM.clock_ends(F.axis_modes(ch)[i].payload) if i == 0 and modes[i].scale >= AM.FIRST_CLOCK else None
+            if ends is not None:  # dates and times: Prism may count the numbers from another date (E-dates-prism)
+                ranges[name] = {"ms": [round(v / 10_000) for v in ends], "tick": s.major_tick}
     titles = {"title": _explicit_title(ch, TX.graph_title_id(ch)),
               "x": _explicit_title(ch, TX.axis_title_id(ch, 0)), "y": _explicit_title(ch, TX.axis_title_id(ch, 1))}
     return _clean({"horizontal": bool(head is not None and len(head) > 29 and head[29] & from_prism.HORIZONTAL),
@@ -137,6 +141,12 @@ def apply(ng, base: dict, now: dict) -> list[str]:
     names = {"x": "y", "y": "x"} if horizontal else {"x": "x", "y": "y"}  # stored X: the values when on its side
     for ax, rng in (now.get("ranges") or {}).items():
         if (base.get("ranges") or {}).get(ax) != rng and rng:
+            if isinstance(rng, dict):
+                clock = ng.table.x_clock()
+                if clock is None:
+                    continue
+                rng = [*(round(clock.from_file_time(v * 10_000), 9) for v in rng["ms"]),
+                       round(rng["tick"] / 1000 / clock.seconds, 9)]
             a = fmt.setdefault(names[ax], {})
             a["min"], a["max"], a["tick"] = rng[0], rng[1], rng[2]
             took.append(f"{names[ax].upper()} axis range")

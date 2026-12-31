@@ -12,7 +12,8 @@ random simulations, which are not reproduced (our simulation, same method).
 from __future__ import annotations
 
 import numpy as np
-import scipy.linalg as sl
+
+from ._scipy import linalg as sl
 
 # calc.method -> label in dataSummary.method (Prism 11.1)
 METHODS = {"PARALLEL_ANALYSIS": "Parallel analysis", "KAISER_RULE": "Eigenvalue > 1 (Kaiser)",

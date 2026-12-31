@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .numeric import stored
 
 

@@ -72,8 +72,16 @@ def test_spread_matches_prism_column_scatter():
 
     assert slots([3.4, 4.3, 3.0, 3.9, 4.1]) == [0, -0.5, 0, -0.5, 0.5]
     assert slots([2.3, 5.2, 4.5, 3.1, 5.0]) == [0, -0.5, 0, 0, 0.5]
-    # grouped bars: Knock-out B, Treated 65 69 71 at 0.9593 pt per unit, 6.32 pt symbols
-    assert spread([-0.9593 * v for v in (65, 69, 71)], 6.32) == [-1, 1, 0]
+    # grouped bars, 0 to 50 on 144 pt, 6.32 pt symbols: 48 units apart are one above the other,
+    # 24 units are not (Prism's PDFs, E-points; compared in whole units)
+    assert spread([-2.88 * v for v in (23, 25, 27)], 6.32) == [0, 0, 0]
+    a, b, top = spread([-2.88 * v for v in (12, 11, 14)], 6.32)
+    assert top == 0 and (a, b) == (0.5, -0.5)  # the lowest on the left
+    # three that overlap: left, right, middle from the foot of the column; middle, right, left above it
+    assert spread([-0.12 * v for v in (184, 168, 152)], 6.32) == [0, 1, -1]
+    assert spread([-0.12 * v for v in (850, 847, 820, 562)], 4.74) == [-1, 1, 0, 0]
+    # equal values: in the rows' order
+    assert spread([-0.12 * 48, -0.12 * 48], 4.74) == [-0.5, 0.5]
 
 
 def test_km_steps():

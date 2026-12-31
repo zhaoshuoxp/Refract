@@ -12,7 +12,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize, stats
+
+from ._scipy import optimize, stats
 
 
 def _p(value: float, alpha: float = 0.05) -> dict:
@@ -144,17 +145,14 @@ def _coded_rows(events, zero, one) -> set[int]:
     return {r for r, v in enumerate(events) if v not in (None, "") and (allowed is None or _level(v) in allowed)}
 
 
-def cox_from_params(params: dict, columns, titles) -> dict:
-    m = params["model"]
-    conf = params.get("confidence", {})
-    diag = params.get("diagnostics", {})
-    level = conf.get("confidenceLevel", 95.0)
-    alpha = diag.get("alpha", 0.05)
+def _subjects(m: dict, columns, titles):
+    """The rows a fit uses: (times, events 0/1, covariates, row numbers, covariate names, all rows,
+    covariate columns), or None when there are none."""
     ti, di = m["timeVariable"]["col"]["idx"], m["dependentVariable"]["col"]["idx"]
     if not all(isinstance(i, int) and 0 <= i < len(columns) for i in (ti, di)):
         # no time (or outcome) variable: Prism stores the reference as idx -1 when the time column is
         # empty, and reports INVALID_DATA (Prism 11.1, E-audit6); -1 must not wrap to the last column
-        return {"status": {"error": "INVALID_DATA", "warning": []}}
+        return None
     one = m.get("outcome1", {}).get("value", "1")
     xcols, names = design(columns, titles, m.get("variableInfo", []), m["modelDef"])
     n_total = len(columns[ti])
@@ -163,10 +161,23 @@ def cox_from_params(params: dict, columns, titles) -> dict:
     coded = _coded_rows(columns[di], m.get("outcome0", {}).get("value", ""), one)
     keep = [r for r in keep if r in coded]
     if not keep:  # no row with a time, an outcome and every covariate (Prism 11.1, E-audit6: every time blank)
-        return {"status": {"error": "INVALID_DATA", "warning": []}}
+        return None
     t = np.array([float(columns[ti][r]) for r in keep])
     d = np.array([1 if _level(columns[di][r]) == _level(one) else 0 for r in keep])
     x_raw = np.array([[c[r] for c in xcols] for r in keep], float).reshape(len(keep), len(xcols))
+    return t, d, x_raw, keep, names, n_total, xcols
+
+
+def cox_from_params(params: dict, columns, titles) -> dict:
+    m = params["model"]
+    conf = params.get("confidence", {})
+    diag = params.get("diagnostics", {})
+    level = conf.get("confidenceLevel", 95.0)
+    alpha = diag.get("alpha", 0.05)
+    got = _subjects(m, columns, titles)
+    if got is None:
+        return {"status": {"error": "INVALID_DATA", "warning": []}}
+    t, d, x_raw, keep, names, n_total, xcols = got
     # the partial likelihood compares subjects within risk sets, so a constant added to a covariate
     # cancels: fitted on covariates centred on their means (the same coefficients, no overflow; H07)
     x = x_raw - x_raw.mean(axis=0)
@@ -300,3 +311,75 @@ def cox_from_params(params: dict, columns, titles) -> dict:
     warn = [] if candidates else ["INTERPOLATION_UNDEFINED_VARIABLE"]
     return {"status": {"error": "VALID", "warning": warn},
             "models": {"Model 1": out_model}, "dataSummary": summary}
+
+
+def residuals(params: dict, columns, titles, results: dict) -> dict[str, list[tuple[str, list]]]:
+    """What Prism's graphs of a Cox regression plot (E-mv-results, every stored value to 1e-12): the baseline
+    survival (Kalbfleisch-Prentice), deviance residuals from it, and Schoenfeld residuals scaled by the
+    number of events and the estimates' covariance."""
+    m = params["model"]
+    got = _subjects(m, columns, titles)
+    if got is None:
+        raise ValueError("no rows to analyse")
+    t, d, x, keep, names, n_total, _xcols = got
+    pars = _parameters(results)
+    b = np.array([v.get("estimate") for v in pars.values()], float)
+    if len(b) != x.shape[1]:
+        raise ValueError("the current data give no fit")
+    lp = x @ b
+    risk = np.exp(lp)
+    times, alphas = [0.0], [1.0]
+    for u in np.unique(t[d == 1]):
+        dead, pool = risk[(t == u) & (d == 1)], float(risk[t >= u].sum())
+        if len(dead) == 1:
+            left = max(0.0, 1 - dead[0] / pool)
+            a = left ** (1 / dead[0])
+        elif math.isclose(float(dead.sum()), pool, rel_tol=1e-12):  # the last subjects all die
+            a = 0.0
+        else:
+            a = optimize.brentq(lambda q, dead=dead, pool=pool: float((dead / -np.expm1(dead * math.log(q))).sum()) - pool,
+                                1e-300, 1 - 1e-16, xtol=1e-16, rtol=1e-14)
+        times.append(float(u))
+        alphas.append(float(a))
+    surv = np.cumprod(alphas)
+    with np.errstate(divide="ignore"):
+        hazard = np.abs(-np.log(surv))
+    at = hazard[np.searchsorted(times, t, side="right") - 1]
+    mart = d - at * risk
+    with np.errstate(divide="ignore", invalid="ignore"):
+        dev = np.sign(mart) * np.sqrt(np.maximum(0.0, -2 * (mart + np.where(d == 1, np.log(np.where(d == 1, d - mart, 1.0)), 0.0))))
+
+    def spread(vals):
+        out: list = [None] * n_total
+        for r, v in zip(keep, vals, strict=True):
+            out[r] = float(v) if math.isfinite(v) else None
+        return out
+
+    numeric = [j for j, name in enumerate(names) if name in titles]
+    events = sorted((j for j in range(len(t)) if d[j]), key=lambda j: (t[j], j))
+    efron = m.get("tiesMethod", "EFRON") == "EFRON"
+    schoen = np.zeros((len(events), len(b)))
+    for i, j in enumerate(events):  # the plain risk-set mean, also where the fit averages ties (Efron)
+        w = risk * (t >= t[j])
+        schoen[i] = x[j] - (w @ x) / w.sum()
+    h = fit(t, d, x - x.mean(axis=0), breslow=not efron)[2]
+    scaled = len(events) * schoen @ np.linalg.inv(-h)
+    return {
+        "baseline": [("Time", times), ("Alpha", alphas), ("Baseline cumulative hazard", [float(v) for v in hazard]),
+                     ("Baseline cumulative survival", [float(v) for v in surv])],
+        "hazard": [("Linear predictor", spread(lp)), ("Hazard ratio", spread(risk)), ("Deviance residuals", spread(dev))],
+        "covariate": [("Deviance residuals", spread(dev)), *((names[j], spread(x[:, j])) for j in numeric)],
+        "schoenfeld": [("Time", [float(t[j]) for j in events]), ("Row number", [float(keep[j] + 1) for j in events]),
+                       *((f"β{k + 1}: {name}", [float(v) for v in scaled[:, k]]) for k, name in enumerate(names))]}
+
+
+def _parameters(o) -> dict:
+    """The fitted parameters inside an analysis's results."""
+    if isinstance(o, dict):
+        if isinstance(o.get("parameters"), dict):
+            return o["parameters"]
+        for v in o.values():
+            found = _parameters(v)
+            if found:
+                return found
+    return {}

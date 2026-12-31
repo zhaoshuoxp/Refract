@@ -114,6 +114,7 @@ class ZipArchive:
         self._index = {e.name: e for e in reversed(entries)}  # first entry wins, including duplicate names
         self.eocd_tail = eocd_tail  # EOCD comment, verbatim
         self.prefix = prefix  # any bytes before the first local header
+        self._derived: dict = {}  # what readers worked out from the entries (derived), until one changes
 
     # ---- reading -------------------------------------------------------
     @classmethod
@@ -187,6 +188,12 @@ class ZipArchive:
     def read(self, name: str) -> bytes:
         return self.entry(name).read()
 
+    def derived(self, make):
+        """make(self), kept until an entry changes (an index over many entries)."""
+        if make not in self._derived:
+            self._derived[make] = make(self)
+        return self._derived[make]
+
     # ---- structural edits ----------------------------------------------
     @classmethod
     def new(cls) -> ZipArchive:
@@ -196,6 +203,7 @@ class ZipArchive:
         return name in self._index
 
     def remove(self, name: str) -> None:
+        self._derived.clear()
         self.entries = [e for e in self.entries if e.name != name]
         self._index.pop(name, None)
 
@@ -207,6 +215,7 @@ class ZipArchive:
         with flag 4 and attrs 0x81B60000 (0666)."""
         if self.has(name):
             raise ValueError(f"entry exists: {name}")
+        self._derived.clear()
         is_dir = name.endswith("/")
         y, mo, d, h, mi, s = timestamp
         dos_time = (h << 11) | (mi << 5) | (s // 2)
@@ -231,6 +240,7 @@ class ZipArchive:
         """Replace an entry's contents, or add it (and any missing parent
         directory entries) if absent."""
         if self.has(name):
+            self._derived.clear()
             self.entry(name).replace(data)
             return
         parts = name.split("/")[:-1]

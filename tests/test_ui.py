@@ -83,7 +83,9 @@ def test_main_window_shows_every_sheet(tmp_path):
 
     w = MainWindow(Document.open(SAMPLE))
     sections = [w.nav.topLevelItem(i).text(0) for i in range(w.nav.topLevelItemCount())]
-    assert sections == ["Data Tables  (4)", "Info  (1)", "Results  (1)", "Graphs  (4)", "Layouts  (0)"]
+    assert sections == ["Data Tables", "Info", "Results", "Graphs", "Layouts"]
+    counts = [sum(it.data(0, 0x0100)[0] == k for it in w.sheet_items()) for k in ("tables", "infos", "results", "graphs")]
+    assert counts == [4, 1, 1, 4]
     assert w.windowTitle() == "Refract — batch5_samples.prism"
     kinds = []
     for it in w.sheet_items():

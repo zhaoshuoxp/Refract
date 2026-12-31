@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..model import dates
 from ..render import formatting as F
 from ..render import qt
 from ..render.model import Graph
@@ -59,6 +60,11 @@ class ColorButton(QPushButton):
         if c:
             self.set_color(c)
             self.changed.emit(self.color)
+
+
+def without_axes(g: Graph) -> bool:
+    """Heat maps, part-of-whole squares and dendrograms: their axes are their rows and columns."""
+    return g.heatmap is not None or g.waffle is not None or g.cluster is not None
 
 
 def _size_spin(lo=4.0, hi=72.0, step=0.5) -> QDoubleSpinBox:
@@ -201,17 +207,20 @@ class FormatGraphDialog(QDialog):
         self.font.setCurrentText(f.get("font", g.font))
         self.legend = QCheckBox("Show the legend")
         self.legend.setChecked(bool(f.get("legend", g.legend)))
-        self.legend.setEnabled(g.family not in ("column", "pie"))
+        self.legend.setEnabled(g.family not in ("column", "pie") and g.heatmap is None)
         left, top, right, bottom = self.lay.plot
         self.width_ = look.spin_box(QDoubleSpinBox())
         self.height_ = look.spin_box(QDoubleSpinBox())
-        for w, key, cur in ((self.width_, "width", (right - left) / F.POINTS_PER_INCH),
-                            (self.height_, "height", (bottom - top) / F.POINTS_PER_INCH)):
+        across, down = (right - left) / F.POINTS_PER_INCH, (bottom - top) / F.POINTS_PER_INCH
+        if self.lay.horizontal:  # its X axis, the categories, goes down the page
+            across, down = down, across
+        for w, key, cur in ((self.width_, "width", across), (self.height_, "height", down)):
             w.setRange(0.5, 12.0)
             w.setDecimals(2)
             w.setSingleStep(0.25)
             w.setSuffix(" in")
             w.setValue(float(f.get(key, round(cur, 2))))
+            w.setEnabled(not without_axes(g))
         self._graph_start = self._graph_values()
         form = QFormLayout(page)
         form.addRow("Title", self.title)
@@ -234,9 +243,12 @@ class FormatGraphDialog(QDialog):
 
 
 class FormatAxesDialog(QDialog):
-    """X and Y axes: titles, text sizes, range (blank: automatic), log scale,
+    """X and Y axes: titles, text sizes, range (blank: automatic), scale,
     minor ticks, category label angle."""
 
+    # what the axis is: (logarithmic, a probability axis's whole)
+    SCALES = (("Linear", (False, 0)), ("Logarithmic (log10)", (True, 0)), ("Probability (0..100%)", (False, 100)),
+              ("Probability (0..1)", (False, 1)))
     ANGLES = (("Automatic", None), ("Horizontal", 0.0), ("45°", 45.0), ("Vertical", 90.0))
 
     def __init__(self, fmt: dict, g: Graph, lay: qt.Layout, axis: str = "y", parent=None):
@@ -256,13 +268,17 @@ class FormatAxesDialog(QDialog):
         self.tabs.setCurrentIndex(0 if axis == "x" else 1)
         self.resize(460, 360)
 
+    def _scale(self, key: str):
+        """The scale drawn for an axis: a graph on its side has its values along the bottom."""
+        return self.lay.x if (key == "x") != self.lay.horizontal else self.lay.y
+
     def numeric(self, key: str) -> bool:
         return key == "y" or self.g.family == "xy"
 
     def _axis_page(self, key: str) -> QWidget:
         page = QWidget()
         ax = self.g.x_axis if key == "x" else self.g.y_axis
-        sc = self.lay.x if key == "x" else self.lay.y
+        sc = self._scale(key)
         f = self.fmt.get(key) or {}
         w: dict[str, QWidget] = {}
         form = QFormLayout(page)
@@ -275,19 +291,38 @@ class FormatAxesDialog(QDialog):
         w["label_size"].setValue(float(f.get("label_size", ax.label_style.size or DEFAULT.tick_label_size)))
         form.addRow("Number / label size", w["label_size"])
         if self.numeric(key):
+            w["scale"] = QComboBox()
+            for label, scale in self.SCALES:
+                w["scale"].addItem(f"Logarithmic (log{ax.base})" if scale[0] else label, scale)
+            now = (bool(f.get("log", ax.log)), int(f.get("probability", ax.probability) or 0))
+            w["scale"].setCurrentIndex(next((i for i, (_l, scale) in enumerate(self.SCALES) if scale == now), 0))
+            w["scale"].setToolTip("Probability: a normal distribution's cumulative curve is a straight line.\n"
+                                  "0..100% for percentages, 0..1 for fractions; 0 and 100 % are not on such an axis.")
+            form.addRow("Scale", w["scale"])
+
+            def shown(name: str, v) -> str:
+                if isinstance(v, str):  # a date
+                    return v
+                d = ax.clock.date(v) if name != "tick" and ax.notation == "date" and ax.clock is not None else None
+                return f"{v:g}" if d is None else dates.shown(d)
+
             for name, auto in (("min", sc.lo), ("max", sc.hi), ("tick", sc.tick)):
-                e = QLineEdit("" if f.get(name) is None else f"{f[name]:g}")
-                e.setPlaceholderText(f"automatic ({auto:g})" if not (name == "tick" and sc.log) else "a decade")
+                e = QLineEdit("" if f.get(name) is None else shown(name, f[name]))
+                e.setPlaceholderText(f"automatic ({shown(name, auto)})" if not (name == "tick" and sc.log) else "a decade")
                 w[name] = e
                 form.addRow({"min": "Minimum", "max": "Maximum", "tick": "Major tick"}[name], e)
-            w["log"] = QCheckBox("Logarithmic (log10)")
-            w["log"].setChecked(bool(f.get("log", ax.log)))
-            form.addRow("", w["log"])
             w["minor"] = look.spin_box(QSpinBox())
             w["minor"].setRange(0, 10)
             w["minor"].setValue(int(f.get("minor", ax.minor)))
             w["minor"].setToolTip("Minor intervals per major tick (log axes: any value shows 2-9 per decade)")
             form.addRow("Minor ticks", w["minor"])
+
+            def fixed(_index=None, w=w):  # a probability axis has Prism's own ticks
+                for name in ("tick", "minor"):
+                    w[name].setEnabled(not w["scale"].currentData()[1])
+
+            w["scale"].currentIndexChanged.connect(fixed)
+            fixed()
         else:
             w["angle"] = QComboBox()
             for label, a in self.ANGLES:
@@ -295,25 +330,39 @@ class FormatAxesDialog(QDialog):
             angles = [a for _l, a in self.ANGLES]
             w["angle"].setCurrentIndex(angles.index(f.get("angle")) if f.get("angle") in angles else 0)
             form.addRow("Labels", w["angle"])
-        form.addRow(QLabel("Leave a range value blank for Prism's automatic choice."))
+        note = "Leave a range value blank for Prism's automatic choice."
+        if without_axes(self.g):  # rows, columns or squares: only their labels are drawn
+            note = "This kind of graph has no axes; the size of a heat map's labels applies."
+            for name, field in w.items():
+                field.setEnabled(name == "label_size" and self.g.waffle is None)
+        form.addRow(QLabel(note))
         self.fields[key] = w
         return page
 
     def set_text(self, key: str, name: str, text: str) -> None:
         self.fields[key][name].setText(text)
 
+    def _range_text(self, key: str, name: str) -> str:
+        """A range value as typed; a date on an axis of dates, as its number (result_format keeps the date)."""
+        text = self.fields[key][name].text().strip()
+        ax = self.g.x_axis if key == "x" else self.g.y_axis
+        if name != "tick" and ax.notation == "date" and ax.clock is not None and \
+                (d := dates.parse_date(text)) is not None:
+            return repr(ax.clock.of(d))
+        return text.replace(",", ".")
+
     def _values(self, key: str) -> dict:
         w = self.fields[key]
         out: dict = {"title": w["title"].text(), "title_size": w["title_size"].value(),
                      "label_size": w["label_size"].value()}
-        if "log" in w:
+        if "scale" in w:
             for name in ("min", "max", "tick"):
-                t = w[name].text().strip().replace(",", ".")
+                t = self._range_text(key, name)
                 try:
                     out[name] = float(t) if t else None
                 except ValueError:
                     out[name] = None
-            out["log"] = w["log"].isChecked()
+            out["log"], out["probability"] = w["scale"].currentData()
             out["minor"] = w["minor"].value()
         if "angle" in w:
             out["angle"] = w["angle"].currentData()
@@ -326,25 +375,34 @@ class FormatAxesDialog(QDialog):
         out = []
         for key, axis in (("x", "X axis"), ("y", "Y axis")):
             w = self.fields[key]
-            if "log" not in w:
+            if "scale" not in w:
                 continue
             for name, label in (("min", "minimum"), ("max", "maximum"), ("tick", "major tick")):
-                t = w[name].text().strip().replace(",", ".")
+                t = self._range_text(key, name)
                 try:
                     ok = not t or float(t) == float(t) and abs(float(t)) != float("inf")
                 except ValueError:
                     ok = False
                 if not ok:
-                    out.append(f"{axis}: the {label} \u201c{w[name].text().strip()}\u201d is not a number.")
+                    what = "a date" if key == "x" and name != "tick" and self.g.x_axis.notation == "date" else "a number"
+                    out.append(f"{axis}: the {label} \u201c{w[name].text().strip()}\u201d is not {what}.")
             if out:
                 continue
             v = self._values(key)
-            sc = self.lay.x if key == "x" else self.lay.y
-            if v["tick"] is not None and v["tick"] <= 0:
+            sc = self._scale(key)
+            if v["log"]:
+                for name, label in (("min", "minimum"), ("max", "maximum")):
+                    if v[name] is not None and v[name] <= 0:
+                        out.append(f"{axis}: the {label} of a logarithmic axis must be greater than 0.")
+            if whole := v["probability"]:
+                for name, label in (("min", "minimum"), ("max", "maximum")):
+                    if v[name] is not None and not 0 <= v[name] <= whole:
+                        out.append(f"{axis}: the {label} of a probability axis lies between 0 and {whole}.")
+            elif v["tick"] is not None and v["tick"] <= 0:
                 out.append(f"{axis}: the major tick must be greater than 0.")
             if v["min"] is not None and v["max"] is not None and v["min"] >= v["max"]:
                 out.append(f"{axis}: the minimum must be less than the maximum.")
-            elif v["tick"] is not None and v["tick"] > 0 and not v["log"]:
+            elif v["tick"] is not None and v["tick"] > 0 and not v["log"] and not whole:
                 lo, hi = (sc.lo if v["min"] is None else v["min"]), (sc.hi if v["max"] is None else v["max"])
                 if abs(hi - lo) / v["tick"] > qt.MAX_TICK_INTERVALS:
                     out.append(f"{axis}: a major tick of {v['tick']:g} would make more than "
@@ -363,5 +421,9 @@ class FormatAxesDialog(QDialog):
         for key in ("x", "y"):
             now = self._values(key)
             changed = {k: v for k, v in now.items() if v != self.start[key][k]}  # None: back to automatic
+            for name in {"min", "max"} & changed.keys():  # a date stays that date when the data's first one changes
+                d = dates.parse_date(self.fields[key][name].text().strip())
+                if d is not None and (self.g.x_axis if key == "x" else self.g.y_axis).notation == "date":
+                    changed[name] = dates.shown(d)
             fmt = F.merged(fmt, [key], changed)
         return fmt

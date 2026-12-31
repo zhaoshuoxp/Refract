@@ -100,9 +100,11 @@ class _Menus:
         self.color(menu, "Pattern Color", F.hex_color(own.get("pattern_color", s.pattern_color) or (0, 0, 0, 255)), keys,
                    "pattern_color", extra, enabled=bars and bool(own.get("pattern", s.pattern)))
         menu.addSeparator()
-        self.color(menu, "Border Color", F.hex_color(own.get("border", s.color)), keys, "border", extra, enabled=bars)
-        bw = own.get("border_width", s.border_width if s.border_width is not None else 2.16)
-        self.choice(menu, "Border Thickness", WIDTHS, bw, keys, "border_width", extra, enabled=bars, label=_pt)
+        self.color(menu, "Border Color", F.hex_color(own.get("border", s.color) if bars else s.symbol_border or (0, 0, 0, 255)), keys, "border",
+                   extra, enabled=bars or sym)
+        bw = own.get("border_width", s.border_width if s.border_width is not None else 2.16) if bars else \
+            s.symbol_border_width if s.symbol_border else 0.0
+        self.choice(menu, "Border Thickness", WIDTHS, bw, keys, "border_width", extra, enabled=bars or sym, label=_pt)
         if bar_only:
             return
         menu.addSeparator()

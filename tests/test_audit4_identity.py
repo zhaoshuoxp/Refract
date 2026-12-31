@@ -14,7 +14,7 @@ import os
 import pytest
 
 from refract.model.document import DataSet, DataTable
-from refract.stats import catalog, inputs
+from refract.stats import catalog, errors, inputs
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -417,7 +417,7 @@ def _fresh(c, t, titles, opts):
     try:
         return inputs.run(c.analysis_class, catalog.build(c, o, t, sets), t, sets)
     except Exception as e:  # noqa: BLE001 - compared with the document's message
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": errors.message(e)}
 
 
 def _norm(x):
@@ -540,7 +540,7 @@ def _workflow(c, mode, tmp_path, t0, titles, opts, used):
     d.delete_datasets(t, [_ds(t, gone)])
     res = d.results(a)
     if len(titles) == 1:  # its only data set: chosen again
-        assert res.get("error") == f"ValueError: {inputs.NO_SETS}" or "has been deleted" in res.get("error", ""), res
+        assert res.get("error") == inputs.NO_SETS or "has been deleted" in res.get("error", ""), res
     elif c.analysis_class in inputs.WHOLE_TABLE:  # its parameters name the two data sets
         _deleted(res, gone)
     else:  # the input loses that data set: as a new analysis of the others

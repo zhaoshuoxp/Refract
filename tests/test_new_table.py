@@ -149,6 +149,7 @@ def test_window_new_project_and_table():
     assert isinstance(v, TableSheet) and v.table.title == "Data 1"
     w.new_table(T.make("column", w.doc.next_table_title()))
     assert w.current_view().table.title == "Data 2"
-    assert w.nav.topLevelItem(0).text(0) == "Data Tables  (2)"
+    tables = lambda: sum(it.data(0, 0x0100)[0] == "tables" for it in w.sheet_items())
+    assert tables() == 2
     w.doc.undo.undo()
-    assert w.nav.topLevelItem(0).text(0) == "Data Tables  (1)" and w.current_view().table.title == "Data 1"
+    assert tables() == 1 and w.current_view().table.title == "Data 1"

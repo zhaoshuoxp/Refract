@@ -86,10 +86,15 @@ def p_text(p: float, s: Style) -> str:
     return f"{p:.4f}"
 
 
+# styles whose summary goes to **** (P < 0.0001). APA and NEJM end at <0.001 and ***; full precision
+# has **** as well (a comparison of P = 1.8e-6 in a Prism 11 file of that style; E-marks)
+FOUR_STARS = {"P_VALUE_STYLE_GP", "P_VALUE_STYLE_FULL"}
+
+
 def stars(p: float, s: Style) -> str:
     if not isinstance(p, int | float) or not math.isfinite(p):
         return ""
-    cuts = (0.0001, 0.001, 0.01, 0.05) if s.p_style == "P_VALUE_STYLE_GP" else (None, 0.001, 0.01, 0.05)
+    cuts = (0.0001, 0.001, 0.01, 0.05) if s.p_style in FOUR_STARS else (None, 0.001, 0.01, 0.05)
     marks = ("****", "***", "**", "*")
     for c, m in zip(cuts, marks, strict=True):
         if c is not None and p < c:

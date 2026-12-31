@@ -13,8 +13,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize, stats
 
+from ._scipy import optimize, stats
 from .equation import Model, expression
 from .numeric import stored
 
@@ -125,7 +125,7 @@ def _rule_value(rule: str, value: float, xs: np.ndarray, ys: np.ndarray) -> floa
     f = expression(r, names)
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         v = float(f(np.array([env[k] for k in names])))
-    out = value * v if op == "*" else value / v if op == "/" else v
+    out = value * v if op == "*" else (value / v if v else math.nan) if op == "/" else v
     # a rule that has no value for these data (a slope rule over X values that are all equal: a
     # division by XMAX - XMIN = 0) falls back to the rule's plain value
     return out if math.isfinite(out) else (value if math.isfinite(value) else 1.0)
@@ -336,7 +336,7 @@ def _eliminate(params, x, subs, ds_idx, level, data_format, fit, q, ids, q_pct, 
     return out
 
 
-_P68 = 100 * (stats.norm.cdf(1) - stats.norm.cdf(-1))  # 68.2689...: exact, not 68.27 (verified)
+_P68 = 68.26894921370858  # 100 (cdf(1) - cdf(-1)): exact, not 68.27 (verified)
 
 
 def _rsdr(r: np.ndarray, k: int) -> float:
@@ -425,7 +425,12 @@ def _profile_ci(fit: Fit, q: np.ndarray, ss: float, df: int, se: np.ndarray, lev
                 if not (lo_b < b < hi_b):
                     # the interval is cut at the constraint (Prism reports the bound)
                     edge = lo_b if sgn < 0 else hi_b
-                    found = edge if excess(edge) <= 0 else root(a, edge, start)
+                    try:
+                        over = excess(edge)
+                    except ValueError:  # no value at the bound itself (Kd = 0 where X = 0): just inside it
+                        edge -= sgn * 1e-9 * unit
+                        warm["q"], over = start, excess(edge)
+                    found = (lo_b if sgn < 0 else hi_b) if over <= 0 else root(a, edge, start)
                     break
                 if excess(b) > 0:
                     found = root(a, b, start)
@@ -635,7 +640,7 @@ def curve_range(params: dict, eq: dict, x) -> tuple[float, float, int]:
     known = [float(v) for v in x if v is not None and math.isfinite(v)]
     cv = (params.get("graph") or {}).get("curve") or {}
     lo, hi = (min(known), max(known)) if known else (0.0, 1.0)
-    if eq.get("defaultMinCurveX") == "X=0" and lo > 0:
+    if eq.get("defaultMinCurveX") == "X=0" and hi > 0:  # also when the data start below zero (E-views)
         lo = 0.0
     mn, mx = cv.get("minX") or {}, cv.get("maxX") or {}
     if mn and not mn.get("isAuto", True) and isinstance(mn.get("value"), (int, float)):
@@ -643,6 +648,22 @@ def curve_range(params: dict, eq: dict, x) -> tuple[float, float, int]:
     if mx and not mx.get("isAuto", True) and isinstance(mx.get("value"), (int, float)):
         hi = float(mx["value"])
     return lo, hi, int(cv.get("pointCount", 1000) or 1000)
+
+
+def curve_end(params: dict, x, columns) -> float:
+    """Where a data set's own curve ends: at its largest X with a value, on the grid all
+    curves share (2 of 2 samples; E-views); a range set by hand holds for all of them."""
+    if not ((params.get("graph") or {}).get("curve") or {}).get("maxX", {}).get("isAuto", True):
+        return math.inf
+    own = [float(v) for r, v in enumerate(x) if v is not None and math.isfinite(v)
+           and any(r < len(c) and c[r] is not None for c in columns)]
+    return max(own) + 1e-9 * max(abs(max(own)), 1e-300) if own else math.inf
+
+
+def band_level(params: dict) -> float | None:
+    """The level of the curve's confidence band when the analysis draws one."""
+    b = (params.get("graph") or {}).get("curveBands") or {}
+    return b.get("level", 95.0) if b.get("type") == "CONFIDENCE" else None
 
 
 def curve_table(params: dict, x, columns: list, titles: list[str], fits: list[dict], bands: float | None = None,
@@ -658,7 +679,7 @@ def curve_table(params: dict, x, columns: list, titles: list[str], fits: list[di
     out = []
     for i, fit in enumerate(fits):
         p = np.array([fit["parameters"][nm]["estimate"] for nm in names], float)
-        y = np.asarray(model(grid, p), float)
+        y = np.where(grid <= curve_end(params, x, columns[i]), np.asarray(model(grid, p), float), np.nan)
         band = None
         if bands is not None and fit.get("status") != "PERFECT_FIT":
             subs = columns[i] if data_format in ("y_single", "y_replicates") else columns[i][:1]
@@ -689,7 +710,7 @@ def curve_table(params: dict, x, columns: list, titles: list[str], fits: list[di
         for y, band in out:
             row.append(float(y[k]) if math.isfinite(y[k]) else None)
             if band is not None:
-                row += [float(band[k]), float(band[k])]
+                row += [float(band[k]), float(band[k])] if math.isfinite(y[k]) else [None, None]
         rows.append(row)
     head = ["X"]
     for t, (_, band) in zip(titles, out, strict=False):

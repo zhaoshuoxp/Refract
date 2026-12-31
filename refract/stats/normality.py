@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .descriptive import describe
 from .numeric import centered, moments
 

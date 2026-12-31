@@ -14,8 +14,8 @@ import itertools
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .numeric import no_spread, reference
 
 TERMS = [  # (key, factors) in Prism's order

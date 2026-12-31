@@ -20,6 +20,11 @@ modal dialog: the tool tries to read the dialog text through System Events
 (needs Accessibility permission, which is asked for once), records it, and
 presses the default button so the batch can continue.
 
+If Prism was already running, someone may be working in it: a stuck run is
+only reported and the batch ends. No key is pressed, and Prism is neither
+quit nor killed. With a document open in it nothing is started at all
+(--beside-open-documents overrides that).
+
 Uses only Prism's documented script commands (FAQ 1648 / ScriptHelper).
 """
 
@@ -136,6 +141,12 @@ def prism_running() -> bool:
     return subprocess.run(["pgrep", "-x", "Prism"], capture_output=True).returncode == 0
 
 
+def open_windows() -> str:
+    """The titles of the windows Prism has open ("": none), or why they cannot be read."""
+    code, names = _osa('tell application "System Events" to tell process "Prism" to get name of every window')
+    return names if code == 0 else f"cannot be read: {names}"
+
+
 def window_texts() -> str:
     """Static texts of Prism's windows (needs Accessibility)."""
     code, names = _osa('tell application "System Events" to tell process "Prism" to get name of every window')
@@ -175,7 +186,8 @@ def read_log(path: str) -> str:
     return raw.decode("utf-8", "replace")
 
 
-def _run_script(d: str, name: str, text: str, done_marker: str, timeout: float, events: list[str]) -> str:
+def _run_script(d: str, name: str, text: str, done_marker: str, timeout: float, events: list[str],
+                hands_off: bool = False) -> str:
     script = os.path.join(d, name)
     with open(script, "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -192,6 +204,8 @@ def _run_script(d: str, name: str, text: str, done_marker: str, timeout: float, 
         if time.time() - last_t > timeout:
             texts = window_texts()
             events.append(f"{name}: stalled after {m[-1] if m else 'start'}: {texts}")
+            if hands_off:
+                return "stopped"
             if "ERROR" in texts or nudges >= 2:
                 recover()
                 return "script_error" if "ERROR" in texts else "stuck"
@@ -201,7 +215,7 @@ def _run_script(d: str, name: str, text: str, done_marker: str, timeout: float, 
             last_t = time.time()
 
 
-def run_job(job: dict, png: bool, resave: bool, timeout: float) -> dict:
+def run_job(job: dict, png: bool, resave: bool, timeout: float, hands_off: bool = False) -> dict:
     d = job["dir"]
     t0 = time.time()
     events: list[str] = []
@@ -210,14 +224,14 @@ def run_job(job: dict, png: bool, resave: bool, timeout: float) -> dict:
         status = _run_script(d, "resave.pzc", build_resave_script(d, source, job["counts"].get("results", 0),
                                                                    job["counts"].get("graphs", 0),
                                                                    job.get("before_save")),
-                             "m_A9_closed.txt", timeout, events)
+                             "m_A9_closed.txt", timeout, events, hands_off)
         if os.path.exists(os.path.join(d, "resaved.prism")):
             source = "resaved.prism"
             job["counts_after_prism"] = inspect(os.path.join(d, source))
     if status == "ok":
         counts = job.get("counts_after_prism", job["counts"])
         status = _run_script(d, "export.pzc", build_script({**job, "counts": counts}, png, resave, source),
-                             "m_99_closed.txt", timeout, events)
+                             "m_99_closed.txt", timeout, events, hands_off)
     return {"stem": job["stem"], "status": status, "seconds": round(time.time() - t0, 1),
             "counts_ours": job["counts"], "counts_after_prism": job.get("counts_after_prism"),
             "markers": markers(d), "events": events,
@@ -237,7 +251,12 @@ def main() -> None:
     ap.add_argument("--before-save", default="", help="script commands run after opening, ';'-separated")
     ap.add_argument("--visit-first", action="store_true",
                     help="show every graph once before exporting (a pie exported first can come out blank)")
+    ap.add_argument("--beside-open-documents", action="store_true",
+                    help="run although Prism has windows open (their content is not touched)")
     a = ap.parse_args()
+    hands_off = prism_running()
+    if hands_off and (names := open_windows()) and not a.beside_open_documents:
+        raise SystemExit(f"Prism is in use ({names}): nothing was started")
 
     out = os.path.abspath(a.out)
     if " " in out:
@@ -267,14 +286,17 @@ def main() -> None:
     results = []
     t0 = time.time()
     for j in jobs:
-        r = run_job(j, png=not a.no_png, resave=not a.no_resave, timeout=a.timeout)
+        r = run_job(j, png=not a.no_png, resave=not a.no_resave, timeout=a.timeout, hands_off=hands_off)
         results.append(r)
-        flag = {"ok": "OK ", "script_error": "ERR", "stuck": "!! "}[r["status"]]
+        flag = {"ok": "OK ", "script_error": "ERR", "stuck": "!! ", "stopped": "!! "}[r["status"]]
         lost = "" if not r["counts_after_prism"] or r["counts_after_prism"] == r["counts_ours"] else f"  sheets ours {r['counts_ours']} -> Prism {r['counts_after_prism']}"
         print(f"  {flag} {r['stem']:34s} {r['seconds']:5.1f}s {len(r['produced'])} outputs{lost}"
               + (f"  last step: {r['markers'][-1] if r['markers'] else '-'}" if r["status"] != "ok" else ""), flush=True)
         for e in r["events"]:
             print(f"        {e[:300]}")
+        if r["status"] == "stopped":
+            print("  Prism was running before: left as it is; look at its window before going on")
+            break
     with open(os.path.join(out, "summary.json"), "w") as fh:
         json.dump({"elapsed_s": round(time.time() - t0, 1), "files": results}, fh, indent=2, ensure_ascii=False)
     print(f"done: {sum(r['status'] == 'ok' for r in results)}/{len(results)} ok in {time.time() - t0:.0f}s")

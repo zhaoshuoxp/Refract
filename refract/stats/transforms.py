@@ -15,7 +15,8 @@ import math
 import re
 
 import numpy as np
-from scipy import stats
+
+from ._scipy import special, stats
 
 
 def _ok(v) -> bool:
@@ -87,7 +88,7 @@ def normalize(params: dict, table: dict) -> dict:
 # ---------------------------------------------------------------- transform
 def _fn(name: str):
     """Prism's standard transform functions (Y or X), with constant K and X."""
-    from scipy.special import logit
+    logit = special.logit
 
     f = {
         "*K": lambda v, k, x: v * k, "+K": lambda v, k, x: v + k, "-K": lambda v, k, x: v - k,

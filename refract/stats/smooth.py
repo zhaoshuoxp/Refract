@@ -16,8 +16,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.integrate import cumulative_trapezoid
-from scipy.signal import savgol_filter
+
+from ._scipy import integrate, signal
 
 ORDERS = {0, 1, 2, 3}  # Savitzky-Golay orders that give Prism's values (odd ones equal the even below)
 
@@ -28,7 +28,7 @@ def _smooth(y: np.ndarray, k: int, order: int) -> np.ndarray:
     if len(y) == 0:
         return y.copy()
     w = 2 * k + 1  # also wider than the data: the end values pad it (as Prism)
-    return savgol_filter(y, w, min(order, w - 1), mode="nearest")
+    return signal.savgol_filter(y, w, min(order, w - 1), mode="nearest")
 
 
 def _merge_equal_x(xs: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -69,7 +69,8 @@ def smooth_curve(params: dict, x: list, columns: list, titles: list[str]) -> dic
                 vy = _smooth(vy, k, order)
         elif kind == "INTEGRAL":
             vx = xs
-            vy = float(calc.get("integralY0", 0.0)) + cumulative_trapezoid(ys, xs, initial=0)
+            area = integrate.cumulative_trapezoid(ys, xs, initial=0) if len(xs) else ys  # (an empty data set: nothing)
+            vy = float(calc.get("integralY0", 0.0)) + area
             if smooth:
                 vy = _smooth(vy, k, order)
         else:

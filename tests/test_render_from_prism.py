@@ -178,7 +178,7 @@ def _comparison(text, hidden=False, line_id=7, text_id=5):
             _Chunk(0x802B, struct.pack("<H", text_id) + bytes(16)), _Chunk(F.TAG_TEXT, text)]
 
 
-@pytest.mark.parametrize(("stored", "drawn"), [(b"?", "*"), (b"??", "**"), (b"???", "***"), (b"????", "****"),
+@pytest.mark.parametrize(("stored", "drawn"), [(b"?", "\u2731"), (b"??", "\u2731" * 2), (b"????", "\u2731" * 4),
                                                (b"***", "***"), (b"ns", "ns"), (b"0.0469", "0.0469"),
                                                (b"P=?", "P=?")])
 def test_comparison_label_stars_stored_as_question_marks(stored, drawn):
@@ -192,7 +192,7 @@ def test_question_mark_in_a_free_text_stays():
     assert [a["text"] for a in from_prism.annotations(free, rect, used=set())] == ["?"]
     # only the text right after the bracket is its label; a hidden comparison draws nothing
     out = from_prism.annotations(_comparison(b"??") + free, rect, used=set())
-    assert [a["text"] for a in out if a["kind"] == "text"] == ["**", "?"]
+    assert [a["text"] for a in out if a["kind"] == "text"] == ["\u2731\u2731", "?"]
     assert from_prism.annotations(_comparison(b"?", hidden=True), rect, used=set()) == []
 
 

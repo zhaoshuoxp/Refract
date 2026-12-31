@@ -9,8 +9,8 @@ import itertools
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .numeric import centered, no_spread
 from .two_sample import reference
 

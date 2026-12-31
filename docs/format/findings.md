@@ -742,7 +742,7 @@ Ground truth: Prism's PDF error-bar lengths. They were compared with SD, SEM and
 
 ## Phase 3/5 batch 8: annotations, file-placed titles, shapes, connecting lines
 Ground truth: Prism's PDFs of the 292 renderable corpus graphs (text positions, axis lines, symbol paths matched to data sets by colour, line segments).
-- **Brackets (`0x8020` type 3):** two `0x00d9` children hold the leg ends (u32 x at +4, u32 y at +8, 1/600 in, page coordinates); the bar runs 36 units below the box top; `0x0023` gives the line (+0 width code, coded like the bar border; +4 R G B). Verified on 3 brackets.
+- **Brackets (`0x8020` type 3):** two `0x00d9` children hold the leg ends (u32 x at +4, u32 y at +8, 1/600 in, page coordinates); the bar runs at the top of the object's second rectangle (+10; 36 units below the box top in older files, 72 in newer ones: E-stars); `0x0023` gives the line (+0 width code, coded like the bar border; +4 R G B). Verified on 3 brackets.
 - **Free texts:** `0x8020` type 2 objects that are no title; the line box top is the box top + 62.5 units, centred on the box.
 - **Text boxes and titles:**
   - **Axis titles:** placed from their stored boxes (line box = box − 62.5 units; the Y title's box is the rotated line box). The stored position is right for 42 of 46 X titles and 185 of 205 Y titles; the default rules for only 20 and 55.
@@ -759,7 +759,7 @@ Ground truth: Prism's PDFs of the 292 renderable corpus graphs (text positions, 
 
 ## Phase 3/5 batch 9: data found through plot ids, pies, parts-of-whole bars
 - **Axis offset:** no corpus graph uses offset axes. On 275 of 278 graphs the X axis line starts exactly at the Y axis; the other 3 have a Y axis crossing mid-range. Nothing to decode for now.
-- **`0x009c` +313 (i32): the plotted data set's fen id.** It matches the input data sets' `fen` on 300 of 301 graphs. Graphs whose sheet has no `inputDataSets` (27 in the corpus, e.g. one document's family of copied graphs) find their data through it. −3 marks a plot whose data set was deleted; such plots are dropped, together with their entry in the property store's plot list (which runs parallel to the plot objects, deleted ones included). Graphs with only deleted plots (several in the corpus) stay unsupported: Prism draws them as empty axes.
+- **`0x009c` +313 (i32): the plotted data set's fen id.** It matches the input data sets' `fen` on 300 of 301 graphs. Graphs whose sheet has no `inputDataSets` (27 in the corpus, e.g. one document's family of copied graphs) find their data through it. −3 marks a plot whose data set was deleted; such plots are dropped, together with their entry in the property store's plot list (which runs parallel to the plot objects, deleted ones included). Graphs with only deleted plots are drawn as Prism does, as empty axes (E-risk-table).
 - **Parts-of-whole tables:**
   - Plot style 9 (`0x009c` +133) is a pie. `0x8028` +99 (mirrored at `0x0031` +1) gives the chart type: 0 pie, 1 percentage dot plot (not drawn yet), 3 donut. The one corpus donut has a hole of 0.5 × the radius.
   - Other styles draw bars, with the rows as categories, as on a grouped table.
@@ -768,7 +768,7 @@ Ground truth: Prism's PDFs of the 292 renderable corpus graphs (text positions, 
   - Entry texts are stored ready-made ("46%  Democratic", "5,820 Neo"), so the label format needn't be decoded.
   - `0x00db` +4 gives the slice an entry stands for.
   - The swatch is a 15.34 × 8.23 pt rectangle centred 17.6 pt into the entry box, its bottom on the text baseline; the text starts 34.4 pt in. Without a swatch the text starts 7.5 pt in. The swatch is hidden when `0x0084` byte 1 has bit 0x02 (PROVISIONAL: one pie).
-- **Pie outline (PROVISIONAL):** `0x8028` +96 = 2 outlines the outer edge and the swatches (1.44 pt, `PCFF_PiePlotData::clOuterBorderColor`). 14 of 16 pies agree with the strokes in their PDFs. Slice edges are not stroked.
+- **Pie outline:** see E-borders-prism.
 - **Free texts:** all lines are drawn, each centred, one line spacing apart (the donut's "1023 / Rejected").
 - **Not decoded:** a pie slice Prism leaves blank (Pie_chart's "Not sure": its `0x00d7` +4/+8 read 6/0x0a against 10/0x1a; one sample), the percentage dot plot, a donut's hole size beyond the one sample.
 - **Corpus effect:** 292 → 340 graphs rendered. Pies have a median SSIM of 0.800 (16 graphs); the other families are unchanged (column 0.750, grouped 0.750, XY 0.753, survival 0.981). The 26 still unsupported are 21 graphs of analysis results or with only deleted data, 4 Cox-regression graphs whose blob is no PCFF, and 1 percentage dot plot.
@@ -818,7 +818,7 @@ Ground truth: Prism's PDFs of the 292 renderable corpus graphs (text positions, 
   - Its payload is a u16 (11 in every sample) and three rectangles of 4 × i16 (left, top, right, bottom) in 1/600 inch; the first is the object's frame.
   - Child `0x002f` (u16) is the placed graph's fenID.
   - Child `0x0030` (2 × u16) is the graph's own size in 1/600 inch.
-  - The graph is drawn at frame ÷ own size with its top-left corner at the frame's. The scale is the same both ways: median difference 1.8 % over 98 corpus objects, with a few outliers. Objects with no `0x002f` are other content (pictures, texts, tables), not decoded.
+  - The rectangles are in the paper's coordinates. The third one, 60 units inside the frame, is the graph's own area: the graph is drawn at area ÷ own size, the same both ways. The own size is the box around the graph's visible objects' frames plus 24 units on each side, which places the plot in it (E-layoutpage: with this the drawn layouts are within 1 px of Prism's PDFs in size, and their ink overlap rose from 0.18 to 0.42 on the mean of 32). The paper's size is not decoded: US Letter is assumed. Objects with no `0x002f` are other content (pictures, texts, tables), not decoded.
 - **Check (`tools/layout_corpus.py`):** Prism exported the 32 layouts of 27 corpus files (`tools/prism_auto.py` now visits layouts with `GoTo L`). The 26 that hold graphs Refract can draw were drawn at these places and compared after cropping both to their content: median SSIM 0.70 (0.51–0.86). The placement agrees; what differs is the graphs themselves, the same gap as single graphs (phase 5). Prism's PDF export of a layout is cropped to its content.
 - **Refract's layouts:** kept in the private entry `x-refract/layouts.json`: `{"version": 1, "layouts": [{"title", "width", "height", "uid", "items": [{"graph": "prism:<sheet uid>" | "refract:<graph uid>", "x", "y", "w", "h"}]}]}` in points. Refract graphs now carry a `uid` in `graphs.json`. Prism 11.1 re-saved both entries byte for byte; every item still resolved afterwards, those naming Prism graphs included.
 
@@ -1242,8 +1242,8 @@ The regression tests are tests/test_prism_marks.py.
   analyses: the curve a fit wrote is an input data set of the graph, in the
   sheet "<analysis>:Curve". Graphs of other results (histograms,
   Bland-Altman, ROC, transforms, elbow plots) plot the result sheet's own
-  data sets. Refract draws the values Prism last stored; after an edit of the
-  data it does not draw them (they would be out of date).
+  data sets. Refract draws the values Prism last stored, and after an edit
+  of the data the values it computes itself (E-views).
 - **0x8028 +6: the Y axis,** 1 left, 2 right (all corpus graphs with a right
   axis, and the difference of an estimation plot). The right axis's range is
   the 0x8025 at position 6, its title the third 0x0017's text.
@@ -1252,14 +1252,264 @@ The regression tests are tests/test_prism_marks.py.
 - **Unused axis segments** hold 0 to 100 by 10 whatever their id: an axis
   that ends at 0 is not continued by them. A broken X axis is drawn whole.
 - **0x0023 +0 is a u16** width code; +2 holds flags (1 on a dashed line).
-- **0x009C +8 = 5:** a vector, a line with an arrow head (drawn without the
-  head).
+- **0x009C +8 = 5:** a vector, a line with an arrow head.
 
-Still not drawn as Prism does: percentage dot plots, X values that are times
-or dates, a logarithmic or broken axis beside a right axis (each reported as
-not drawn); grid lines and shaded zones, per-point colours, number formats
-and prefixes on the axis labels, a probability axis, dashed connecting lines
-and arrow heads, error bars on stacked bars (the graph is drawn without them).
+## Dates and elapsed times as X values (E-dates, E-dates-prism, 2026-12-30)
+
+Method: files written by Refract with every variant of one field, opened, exported and saved again
+by Prism 11.1; 24 linear fits and 18 graphs compared with Refract's. Tests: tests/test_dates.py.
+
+- **Data set:** `format` "date", "date_se" (start and end dates) or "timeSpan" on the table, `valueType`
+  "date" or "timespan", cells "YYYY-MM-DD HH:MM:SS" or "9:00:00". The end dates are the second replicate.
+- **`dateTimeConversion`** {units, flags, zeroDate}: with the flag "ZERO_DATE" the number 0 is the first
+  filled row's date (even an excluded row, or one without Y; not the earliest); without it zeroDate;
+  without either 1601-01-01. No units: milliseconds. "AUTO_UNITS" changes no number. Elapsed times count
+  from 0:00 whatever is set. Start and end dates: the time between them.
+- **.pzfx / .xml:** `XFormat` "date", "time" or "startenddate"; `XColumn` has the
+  numbers, `XAdvancedColumn` the texts. Refract keeps both in step when it saves, and keeps the
+  column's dates when the file is saved as `.prism`.
+- **Axis scale:** `0x8025` +28 and `0x00A5` +64/+66 = 6 for dates, 5 for elapsed times. Its numbers are
+  milliseconds from the first date.
+- **`0x00A5` +32:** four i64, the data's first and last value and the axis's two ends, in 100 ns since
+  1601-01-01 (a Windows file time). Ends set by hand are read from the `0x00AD` after the axis's main
+  `0x8025`, +5 and +13, in the same unit.
+- **`0x8025` +84:** 40 to 54 are the date formats in the dialog's order (53 and 54: day before month),
+  any other number draws as 40; 20 to 23 are h:mm:ss, h:mm:ss.fff, h:mm, h, others as 20. Parts not
+  shown are cut off, not rounded.
+- **Automatic range:** the ordinary rule on the milliseconds from the first date.
+- **Units are lost (E-date-units-prism):** when Prism 11.1 saves a file whose date or time tables have analyses, it
+  writes `units` "Milliseconds" or drops `dateTimeConversion`; its next computation is per millisecond. Refract
+  keeps the units it saved in `x-refract/clocks.json` and puts them back.
+- **Fractions of a second** in a date cell are cut off by Prism; Refract keeps and uses them.
+- **Start and end dates:** X is a plain number (the time between them); Prism draws no points on such a graph.
+- **Regular ticks (E-date-ticks-prism, 8 graphs with typed limits):** dates count from the earliest date in the
+  data, whatever the axis's minimum or the first row; elapsed times from 0:00. The Y axis stands at the earliest
+  date when the axis starts before it. Tests: tests/test_scan_drawing.py.
+- **Custom ticks, lines and zones:** `0x0026` has no value on such an axis; the place is the i64 at `0x00A2` +82,
+  in 100 ns. A line's own text stands where the tick's number would (Time_scale_axis, one file).
+
+## A right axis with its own scale (E-right-scale, 2026-12-30)
+
+- Each Y axis has its own `0x8025` scale: linear, logarithmic (+28, base at +52) or broken
+  (a second segment). The right axis's segments are at positions 6 and 7. Values are kept as
+  they are and placed by the axis their data set names.
+- No corpus file combines a logarithmic or broken axis with a right axis; checked on copies of
+  two samples with these fields changed.
+
+## Results tables placed on a graph (E-placed-tables, 2026-12-30)
+
+- **`0x8020` type 13** with a `0x20C7`: an entry of the sheet's `mediaCollection`. Of its
+  representations only the `.wmf` holds the drawing (`.emf` and `.pdf` are one byte). One unit of
+  its window is 1/600 inch; the object's third box is its place, `0x0022` the frame's line.
+- Refract plays the metafile (refract/render/metafile.py). Prism lays the table out again when
+  it exports a graph, so its last columns can be narrower than in the stored drawing.
+- After an edit of the data the drawing is out of date: its place says so instead.
+
+## Fitted curves (E-curves, 2026-12-30)
+
+- The stored curve has points evenly spaced in X. On a logarithmic X axis Prism computes it
+  anew along the axis; Refract evaluates the equation whose parameters give the stored points,
+  or follows them there after an edit, and interpolates smoothly when no equation does.
+- A line that leaves the axes is cut at the axes' range first and then stroked with round ends.
+
+## Texts of several looks (E-rich, 2026-12-30)
+
+Method: records tabulated over the corpus, beside the glyph boxes of Prism's PDFs.
+Tests: tests/test_prism_details.py.
+
+- **`0x002D`, a text's runs:** attribute 1 size (absent: 10 pt), 2 bold and italic
+  bits, 4 colour, 6 angle in tenths of a degree counterclockwise, 7 script (1
+  superscript, 0xFFFFFFFF subscript).
+- **Scripts** are 0.75 of the text's size; a subscript's baseline is 3 pt down at 10
+  pt, 2 pt at 8 and 9 pt, a superscript's 4 pt up at 12 pt. They make their line higher.
+- **`0x002E`, a text's paragraph:** u16 0, u16 count, (u16 id, u16 value) pairs. Id
+  0x64 = 6 centred; absent: the lines start at the left.
+- **Line breaks count:** a Y title of two lines is drawn as two, and empty lines before
+  a label's words move them down.
+- **JSON titles** (data sets, Multiple-variables graphs): "formatting" with a range
+  "3" or "4~16" and attributes fontWeight, fontStyle or italic, fontSize, baseline. A
+  data set's title is drawn in the axis labels' style with these on top.
+- **`0x0023` +12 = 3** (with +8 = 3, +10 = 0): a line's ends are bars, 3.6 pt long on a
+  1/2 pt line. +8 = 3 with +10 = 1 are two arrow heads.
+- **Graph title height:** on XY and survival graphs the stored box counts when it is
+  nearer to the plot than the default place, on graphs with categories the default one
+  (998 of 1065 titles within 1.5 pt).
+
+## Places of data sets and points (E-places, 2026-12-30)
+
+- **`0x8028` +128 and +136** (f64, axis units): how far a data set is nudged. One bundled
+  sample uses them, with the same number in both, so that +128 is X is an assumption.
+- **`0x009C` +268 bit 0:** points that overlap are spread side by side; 0: all on one line.
+- **Crowded points:** from the lowest value up, points take the left and the right side in
+  turn by their rank in the column, else the other side, the middle, further out; of three
+  and more that overlap the first three take left, right, middle at the foot of the column,
+  middle, right, left above it. The slots are packed and centred. 84 of the 94 distinct
+  crowded columns of the corpus come out in Prism's order.
+- **`0x8025` +27 = 2 or 3 on an XY graph:** row titles in place of X numbers.
+- **`0x0017` +46 = 3:** a probability axis (E-probability).
+
+## Probability axes and values outside the axes (E-probability, 2026-12-30)
+
+Method: Prism's own graph of percentages (the type reference, one distinct graph) beside the
+same graph on a linear axis, Prism's exports, and its public guides (the scale is called
+"Probability (0..100%)"; its tick values cannot be changed; percentages and fractions can both
+be plotted on such an axis). Tests: tests/test_probability_axis.py.
+
+- **Scale code 3** in `0x00A5` +64 and +66 and in `0x0017` +46 (`0x8025` +28 stays 0). With it:
+  `0x00A5` +4 bit 0x01000000, `0x8025` +86 = 9 with copies in the `0x0103` after it (their
+  first number), suffix "%", major tick 1.
+- **Range** (`0x8025` +2/+10, `0x0017` +16/+24) in standard deviations: 3.719 = 99.99 %. It is always
+  automatic: 1 to 99 %, 0.1 to 99.9 % or 0.01 to 99.99 %, the narrowest with the data in it (20 data
+  ranges drawn by Prism, E-probability-prism). Prism ignores a range set by hand, even by its own
+  script command; Refract keeps one for its own drawing and reports it when it saves. The crossing (+62, +70; `0x0017` +32) is the lower end.
+  `0x8025` +18 = range / length in 1/600 inch, on linear axes too.
+- **Ticks:** 0.01, 0.1, 1, 10, 30, 50, 70, 90, 99, 99.9 and 99.99 %, one decimal but on the outer two.
+- **Code 4** is the axis of fractions (0..1), its numbers without padding (drawn by Prism).
+- Refract writes the same bytes as Prism but for object numbers and rounding.
+- Not explained: in Prism, bars of a column graph on this axis start at 50 %; grouped bars do not.
+- *Refract's choice:* along the bottom, numbers that would run into each other are left out.
+- **Values outside the axes** (any scale; 8 distinct exports): symbols are not drawn; bars end at
+  the axis's end without a line across it (so do a stack's at 100 % on a probability axis).
+  Error bars, boxes and violins (their tails too) are cut the same way (*inferred*).
+
+## Borders of symbols and pies, legends (E-borders-prism, 2026-12-30)
+
+Method: one field changed at a time, exported by Prism 11.1. Tests: tests/test_borders.py.
+
+- **Symbols:** shape codes 6 to 10 (`0x8028` +60, `0x009C` +34 and +109) are 1 to 5 with a border, in
+  `PCFF_Plot::symbolBorderColor`. Its width is the code in `0x8028` +124 and `0x009C` +157, (code - 7) x
+  0.72 pt, and the f32 at `0x009C` +273 in 1/600 inch. The line is centred on the symbol's own outline.
+- **Pies, `0x80D6`:** +16 bit 0 outlines the outer edge (a donut's hole too) and the legend's swatches, bit 1
+  draws lines between the slices, in `PCFF_PiePlotData::clOuterBorderColor` and `clInnerBorderColor`. The f32
+  at +592 and +596 are the two widths. They are right in files Prism saved, but Prism goes on drawing the old
+  width when only they are changed: where it takes it from was not found, so Refract writes no width.
+- **`0x009C` +137 = 0x8b** ties the plot to its pie record: with another value Prism draws no pie.
+- **Pie legends:** a placeholder "Row n" shows the row's title, or "Legend" when it has none; an entry without a
+  slice is left out and the ones below move up.
+- **XY bars (E-xy-bars-prism):** drawn in the colours at `0x009C` +241 (fill) and +245 (border), not the property
+  store's; every other field with those colours was tried and changes nothing.
+- **A legend's bar swatch** has the bars' own border colour.
+- **Connected symbols** have their line in the legend on XY and grouped graphs.
+- **Stacked, separated and horizontal grouped bars** have borders of 1.44 pt in Prism's own graphs; the gap
+  between separated blocks has no tick.
+- **Saturated colours:** Prism keeps colours as Generic RGB, which has no place for sRGB's pure red, green or
+  blue. What Refract stores is already nearly the nearest colour.
+
+## Tables at risk, pictures, percentage dots, empty graphs (E-risk-table, 2026-12-30)
+
+- **`0x2018`, the "Number at risk" table:** +12 bit 0x0400 hidden, +44 size of the numbers,
+  +160 of the title. Counts: subjects with a time of at least t, in brackets those censored
+  before t. Places and the hidden bit rest on one export with a visible table.
+- **Pictures:** `0x8020` type 4 with `0x20C7`, the fenID of an entry in the sheet's
+  mediaCollection; the file is media/<representation uid>.png. The object's third box holds
+  the picture, `0x0022` its frame.
+- **Legend entry of a data set with a fitted curve:** the curve's line through the symbol.
+- **Percentage dot plot** (pie setting 1): 10 x 10 dots, pitch side / 10, diameter 0.8 pitch.
+- **Data sets deleted** (fen -3): Prism draws the axes, texts and lines that are left; a graph
+  with categories becomes a 144 pt square, X 1 to 2, Y 0 to 1 (its PDFs).
+
+## Graphs of results stored as JSON (E-mv-results, 2026-12-30)
+
+- **PCA, Cox regression, clustering and k-means graphs** name the analysis's result sheet, not a
+  data table. Biplot: loadings stretched to 0.9 of the largest score on each side of zero.
+- **Cox regression:** Kalbfleisch-Prentice baseline; deviance residuals from it; Schoenfeld
+  residuals from the plain risk-set mean, also with ties, scaled by the number of events and
+  the estimates' covariance.
+- **shapeType "auto":** the plot is 1.5 times as wide as high. frameType "plain": the axes are
+  the box's left and bottom sides. A size evaluator of method "Smallest" has no upper limit. A
+  legend with dockPosition "custom" was moved.
+- **Dendrograms:** of a merge's two sides the one with the smaller mean merge distance comes
+  first, a cluster before a leaf, of two leaves the later row. Branches have the colour of
+  the cluster they lead to.
+- After an edit components keep the sign of the stored loadings.
+
+## Axes, lines and point settings (E-axis-marks, 2026-12-30)
+
+Method: records tabulated over the corpus and compared with the ticks, texts
+and lines of Prism's PDFs. Tests: tests/test_axis_marks.py.
+
+- **`0x8025`, the main setting of an axis** (134 bytes; positions 0, 3 and 6
+  are X, left Y and right Y): +27 what labels it (2 column titles, 3 row
+  titles on XY graphs, 32 in segments), +28 scale (0 linear, 1 log10, 2 log2,
+  5 time), +30 u16 length, +32 u16 distance from the plot (1/600 in), +52
+  minor intervals, +78 ticks (0 none, 1 left or up, 2 right or below, 3 both),
+  +80 numbers (0 none), +82 = 1 reversed, +84 number format (0 plain, 1
+  scientific, 2 power of ten, 3 antilog, 22 time), +86 decimals (used by
+  Prism for scientific numbers only), +88 which ticks (2 only custom ones, 20
+  has custom ones), +102 suffix, +112 prefix.
+- **Survival curves** use the same fields: line width 0x009C +145, and with error
+  bars of type CI in both directions the limits as dashed staircases from the first
+  death to the last time (a drop to 0 keeps the last ones), filled in the store's
+  fill colour when the low 7 bits of +13 are 1 (0x81; one sample). A graph without
+  legend boxes whose curves are named by texts of their own has no legend.
+- **`0x0017` +32** (f64): where the other axis crosses this one (an exponent
+  on a logarithmic axis). Only XY graphs cross inside the plot.
+- **`0x0026`, `0x00F1`:** one custom tick. +8: 0 tick, 1 and 2 a line with its
+  text at the far end, 3 a text in a tick number's place, 4 and 5 a tick with
+  a line. A text of blanks is a tick without a number.
+- **`0x00A2`, `0x00F2`:** lines and shaded zones; `0x00A4` grid lines;
+  `0x0013` +18 the gap between bars, +30 frame and grid bits; `0x00AE` a
+  point's own look; `0x0023` dashes and arrow heads.
+- **`0x009C`:** +12 a line per replicate, +13 (1 the band is filled, 2 the
+  line takes the connecting line's colour), +15 = 0x20 dashed band edges,
+  +16..18 the curve's own R G B (ffffff: not set).
+- **Plot-area fill:** `PCFF_FillStyle::fillcolor` of the first
+  `SEDObject_Array` item without an `XYPlot_Map`. A `gridcolor` with alpha 16
+  is a placeholder, drawn opaque.
+- **Bars at each X:** (size code +81 − 2) × 1.44 pt wide, in the symbol's
+  colour, the border `0x8028` +94.
+- **Scientific numbers** are written 1×10² with a raised exponent.
+- **Violins:** the outline has the stored border width, the quartile and
+  median lines are 0.72 pt.
+
+## Points side by side (E-points, 2026-12-30)
+
+From the symbol paths of Prism's PDFs (column and grouped graphs, symbols of
+3.2 to 6.3 pt): points that would overlap stand 1.82 symbol sizes apart. When
+that is too wide for the column the step shrinks, one step for the whole data
+set, so that the widest row and its symbols fill 0.9825 × the column's width +
+0.76 pt; the column's width is the category's room / (1 + bar gap), on grouped
+graphs the data set's bar. Symbols overlap when they are
+less than 12 units of 1/600 inch per step of symbol size apart (1.58 pt a step),
+counted between whole units from the axis: none of the 522 pairs near the limit in
+Prism's PDFs contradicts it by being stacked although closer (compared unrounded: 183).
+One graph does not fit: 65, 69, 71 on an axis of 0 to 150 (exactly 12 units a step
+between 65 and 71) are drawn in three places. The order in which points take the places:
+E-places.
+
+## Texts, code pages and Prism's star (E-stars, 2026-12-30)
+
+- **Run attribute 10 is a Windows code page.** A text (0x002C) is stored in
+  its runs' code pages: 1252, and 1253 for a run of Greek (µ, β), 932, 936 for
+  Japanese and Chinese. Read as Latin-1 those came out as other letters.
+- **The UTF-8 copy.** A text with characters outside its code pages holds "?"
+  for each and is stored again after its runs: 0x402B, 0x902B (as 0x802B, +6
+  the copy's length), 0x102C (UTF-8), 0x102D (runs, code page 65001), 0x502B.
+  Refract reads the copy while it agrees with the text, and writes both.
+- **Prism's own significance star is U+2731**, drawn in Zapf Dingbats: such
+  labels are "?" in the text and stars in the copy. Files whose labels are
+  plain "*" (older ones) are drawn with the text's own font. The label's
+  baseline is its line's top plus the ascent of the font it is drawn in; the
+  stars then stand 4.75 pt above the bracket (8 brackets in Prism's PDFs).
+
+## Limits in tables (E-limits, 2026-12-30)
+
+A `y_high_low` table of a `.prism` file stores a value and its *distances* to
+the upper and lower limit; Prism's window, its exports and `.pzfx` hold the
+limits. Refract's model holds the limits and gives back the stored text of
+every cell that was not edited.
+
+## Results computed again after an edit (E-views, 2026-12-30)
+
+Graphs of results plot an analysis's result sheets
+(`analyses/<uid>/result_sheets/<view>.json`). Once the data or the parameters
+change, Refract computes the sheets again (refract.stats.result_views) and
+draws those; a chained analysis takes its input from the sheet computed
+again. On unchanged files the computed sheets equal Prism's stored ones,
+except for fits whose data are pure noise, K-means (random starts), the grid
+of Deming's curve (201 points for 101) and one spline (64 for 200). Not
+computed: the confidence-interval plot of a multifactor ANOVA without
+comparisons, and the transformed axis of a Scatchard line.
 
 ## Graph types from Prism's own graphs (phase 7, E-types)
 
@@ -1582,7 +1832,8 @@ result-table cell:
   "Curve" result table on a linear X series of graph.curve.pointCount
   points (1000) from the smallest X (defaultMinCurveX "X=0": from zero)
   to the largest, or the set range when minX / maxX are not isAuto; one
-  column per data set. A standard curve's table is y_plus_minus: the
+  column per data set, which in the automatic range ends at that data set's
+  own largest X (2 of 2 samples; the smallest X was not observed). A standard curve's table is y_plus_minus: the
   fitted Y and the half-width of its confidence band twice (t at the
   fit's df times the SE of the fitted value, from the asymptotic
   covariance; graph.curveBands.level). Prism stores a second, log-spaced
@@ -1817,3 +2068,39 @@ tables computed by the trial Prism; every value matched.
   at its own level (98.828125 for n = 11 at 95 %); harmonicMean (positive values; CI: the t
   interval of the reciprocals, inverted) and quadraticMean (CI: the square root of the t interval
   of the squares, lower end at least 0).
+
+## Sheet marks (highlight, freeze, floating notes)
+
+Surveyed over the local corpus (4,327 files; nothing here was tried in Prism itself yet).
+- **`document.json` `sheetAttributesMap[<sheet uid>]`** has "title" and, when set, "highlightColor"
+  ("#rrggbbaa"; white: none) and "isFrozen" (true; seen on analyses only).
+- **Floating notes:** a sheet's `sheet.json` lists their uids in "floatingNotes"; each is
+  `<kind>/<sheet uid>/floating_notes/<uid>.json` (kinds graphs, data/sheets, analyses, info, layouts; the
+  folder has an entry of its own). Keys: color (steel, yellow, blue, orange, green), text (string,
+  formatting), position and positionCollapsed ("x;y", "-1;-1": not placed), size (1000 x 1000: never
+  chosen), isAuto (Prism's own remark, such as an error bar clipped at the axis limit), isReadOnly,
+  isCollapsed.
+- **Refract's own entries:** `x-refract/sheets.json` (marks of Refract's graphs and layouts),
+  `x-refract/frozen.json` (what a frozen sheet shows), `x-refract/formats.json` (all formatting made in
+  Refract on a file's graph, with the graph's data before it; used only while the graph is the one that
+  save wrote: a SHA-256 of it is kept) and `x-refract/stale.json` (`{<sheet uid>: <SHA-256>}`: graphs and
+  analyses whose stored ranges, curves or results are of older data than the tables beside them, because
+  Refract edited those and Prism has not drawn them since). What the graph's data hold decides what Prism
+  shows, formats.json what Refract shows.
+- **A text not shown** has bit 0x02 in 0x8020 +28 and +29 ("32 03"; shown: "30 01"): a title typed where
+  Prism had hidden one needs it cleared.
+- **Every data set on the right Y axis** (0x8028 +6 = 2 throughout): the left axis is not drawn, its record
+  keeps an unrelated range, and the graph's scale is the third axis's (0x8025 number 6).
+- **A segment of a broken axis without ticks** has an interval of 1e12.
+- **data.csv may be narrower than its data sets:** the last data set's empty subcolumns are left out
+  (Extract and Rearrange results; `numberOfColumns` is the narrower count).
+- **One-tailed P values:** the stored P of a one-tailed Mann-Whitney test is half the two-tailed one (all 13
+  stored values of the corpus, exact and approximate). The t tests and Wilcoxon's do the same,
+  whatever the direction of the difference; Kolmogorov-Smirnov's P is the same with one tail as with two
+  (computed by Prism from Refract's files, E-stats-prism).
+- **Mean, SD or SEM, and N entered:** two-way ANOVA and multiple t tests equal Prism's (E-stats-prism).
+- **Wilcoxon, `calc.usePrattMethod`:** the zeros are ranked, then dropped; the exact P up to 200 ranked values.
+- **Wilcoxon when nothing differs:** only {"status": "EQUAL_VALUES"}; in multiple tests such a row has no P
+  value and does not count in the correction (E-stats-prism).
+- **A changed axis length** moves the plot rectangle's edge; the boxes of the titles (0x8020) are moved
+  with it, so they stay centred. On a horizontal graph the category axis is the file's second length.

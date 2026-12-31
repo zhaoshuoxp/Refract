@@ -70,7 +70,7 @@ def test_gather_columns_and_entered_means():
     t.datasets[0].cell_attributes[(0, 1)] = {"EXCLUDED"}
     assert INP.gather("T_TESTS_AND_NONPARAMETRIC", t, [0, 2]).columns[0] == [10.0, None, 11.0, 13.0, 9.0]
     sd = DataTable("G", "grouped", "y_sd_n", [DataSet("A", [["1", "2"], ["0.1", "0.2"], ["3", "3"]])], 2)
-    assert INP.gather("TWO_WAY_ANOVA", sd).columns == [[[1.0, 2.0]]]  # the means only
+    assert INP.gather("TWO_WAY_ANOVA", sd).columns == [[[0.9, 1.8], [1.0, 2.0], [1.1, 2.2]]]  # as many values as N, with that SD
     with pytest.raises(NotImplementedError):
         INP.gather("PLOT_FUNCTION", t)
     mv = DataTable("M", "multivariable", "y_single", [DataSet("Age", [["30", "41"]]), DataSet("Sex", [["F", " M"]])], 2)
@@ -185,7 +185,8 @@ def test_window_analyze_and_results_sheet():
     assert isinstance(v, ResultView) and v.analysis is a and not v.source.isVisibleTo(v)
     assert v.tab_names() == ["Summary", "ANOVA table", "Multiple comparisons", "Descriptive statistics",
                              "All values", "Parameters"]
-    assert w.nav.topLevelItem(2).text(0) == "Results  (2)"
+    results = lambda: sum(it.data(0, 0x0100)[0] == "results" for it in w.sheet_items())
+    assert results() == 2
     assert w.a_params.isEnabled()
     surv = w.doc.project.tables[3]
     w.doc.set_cell(surv, surv.datasets[0], 0, 0, "0")  # the stored survival results are now out of date
@@ -194,7 +195,7 @@ def test_window_analyze_and_results_sheet():
     assert "changed since" in w.current_view().info.text() and not w.current_view().source.isVisibleTo(w.current_view())
     w.doc.undo.undo()
     w.doc.undo.undo()  # the new analysis goes again
-    assert w.nav.topLevelItem(2).text(0) == "Results  (1)"
+    assert results() == 1
 
 
 def test_analyses_saved_into_the_bundle(tmp_path):
@@ -225,7 +226,7 @@ def test_analyses_saved_into_the_bundle(tmp_path):
     doc.set_parameters(stored, catalog.by_key("survival"), {})
     stored.parameters["content"]["calc"]["ciLevel"] = 90.0
     touched = doc.save(str(out))
-    assert touched == [f"analyses/{stored.uid}/parameters.json"]
+    assert touched == [f"analyses/{stored.uid}/parameters.json", "x-refract/stale.json"]  # to be computed anew
     z = ZipArchive.open(str(out))
     assert json.loads(z.read(f"analyses/{stored.uid}/parameters.json"))["content"]["calc"]["ciLevel"] == 90.0
     assert json.loads(z.read(f"analyses/{stored.uid}/results.json")) == {"@class": "AnalysisResults"}

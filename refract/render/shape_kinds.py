@@ -56,7 +56,8 @@ def primitives(sh: dict) -> list[dict]:
         return [_ln(sh, mx, my, x1, y1, "arrow"), _ln(sh, mx, my, x2, y2, "arrow")]
     if kind in ("ibeam", "cap"):
         d = math.hypot(x2 - x1, y2 - y1) or 1.0
-        nx, ny = -(y2 - y1) / d * CAP, (x2 - x1) / d * CAP
+        cap = float(sh.get("cap") or CAP)
+        nx, ny = -(y2 - y1) / d * cap, (x2 - x1) / d * cap
         out = [_ln(sh, x1, y1, x2, y2), _ln(sh, x2 - nx, y2 - ny, x2 + nx, y2 + ny)]
         if kind == "ibeam":
             out.append(_ln(sh, x1 - nx, y1 - ny, x1 + nx, y1 + ny))

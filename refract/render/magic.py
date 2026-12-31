@@ -36,8 +36,10 @@ def _style(ts: TextStyle, size: float, bold: bool) -> dict:
 def style_of(g: Graph, lay: Layout) -> dict:
     """The formatting in effect on graph g (laid out as lay), as a format dict."""
     left, top, right, bottom = lay.plot
-    fmt: dict = {"font": g.font, "legend": g.legend,
-                 "width": round((right - left) / DRAWN / 72, 4), "height": round((bottom - top) / DRAWN / 72, 4),
+    across, down = round((right - left) / DRAWN / 72, 4), round((bottom - top) / DRAWN / 72, 4)
+    if lay.horizontal:  # on its side: its X axis, the groups, goes down the page
+        across, down = down, across
+    fmt: dict = {"font": g.font, "legend": g.legend, "width": across, "height": down,
                  "title": g.title, "x": {"title": g.x_axis.title}, "y": {"title": g.y_axis.title}, "sets": {},
                  "texts": {"title": _style(g.title_style, 14.0, True),
                            "x.title": _style(g.x_axis.title_style, 12.0, True),
@@ -45,8 +47,9 @@ def style_of(g: Graph, lay: Layout) -> dict:
                            "x.labels": _style(g.x_axis.label_style, 11.0, True),
                            "y.labels": _style(g.y_axis.label_style, 11.0, True)}}
     for k, ax in (("x", g.x_axis), ("y", g.y_axis)):
-        rng = {"min": lay.x.lo if k == "x" else lay.y.lo, "max": lay.x.hi if k == "x" else lay.y.hi,
-               "tick": lay.x.tick if k == "x" else lay.y.tick, "log": ax.log}
+        sc = lay.x if (k == "x") != lay.horizontal else lay.y
+        rng = {"min": sc.lo, "max": sc.hi, "tick": sc.tick, "log": ax.log,
+               "probability": ax.probability}
         fmt[k].update({"range": rng})
         if ax.label_angle is not None:
             fmt[k]["angle"] = ax.label_angle
@@ -115,7 +118,7 @@ def match(target_fmt: dict | None, target: Graph, example: dict, parts) -> dict:
             if not rng or (ax == "x" and target.family in ("column", "grouped")):
                 continue
             a = out.setdefault(ax, {})
-            a.update({k: rng[k] for k in ("min", "max", "tick", "log") if rng.get(k) is not None})
+            a.update({k: rng[k] for k in ("min", "max", "tick", "log", "probability") if rng.get(k) is not None})
     if "titles" in parts:
         if "title" in example:
             out["title"] = example["title"]

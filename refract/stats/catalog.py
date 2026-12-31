@@ -709,7 +709,8 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
         c["data"]["expectedValuesType"] = v["as"]
         calc = c.setdefault("calc", {})
         calc["test"], calc["ciMethod"] = v["test"], v["ci"]
-        obs = [x for x in (table.values(i, 0) if table is not None else []) if x is not None]
+        at = [r for r, x in enumerate(table.values(i, 0) if table is not None else []) if x is not None]
+        obs = [table.values(i, 0)[r] for r in at]
         nums = _expected_values(v.get("expected"), len(obs), strict)
         if nums is None:  # not given: equal shares
             nums = [100 / len(obs) if v["as"] == "PERCENTAGES" else sum(obs) / len(obs)] * len(obs) if obs else []
@@ -720,7 +721,7 @@ def build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] | 
                              "expectedCount": (tot * e / 100) if v["as"] == "PERCENTAGES" else float(e),
                              "observedPercentage": 100 * o / tot,
                              "expectedPercentage": float(e) if v["as"] == "PERCENTAGES" else 100 * e / tot}
-                            for r, (o, e) in enumerate(zip(obs, nums, strict=False))]
+                            for r, o, e in zip(at, obs, nums, strict=False)]
     elif k == "fraction":
         calc = c.setdefault("calc", {})
         calc["type"] = v["of"]

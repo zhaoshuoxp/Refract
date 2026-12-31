@@ -21,7 +21,7 @@ columns whose cells carry Prism's type and category bookkeeping
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from xml.sax.saxutils import escape as _xml_escape
 
 from ..model.document import DataSet, DataTable, Project
@@ -170,6 +170,12 @@ class _Writer:
         return self.nl.join(parts)
 
 
+def _numbers(t: DataTable, clock: dict | None) -> DataSet:
+    """The X column's dates or times as the numbers they stand for (both tables by the same clock)."""
+    t = replace(t, x=replace(t.x, clock=clock))
+    return replace(t.x, subcolumns=[["" if v is None else f"{v:.15g}" for v in t.x_values(include_excluded=True)]])
+
+
 def _is_typed(buf: bytes, node: _Node) -> bool:
     head = buf[node.start:node.tag_end]
     return b"MVType=" in head or b"<CategoryDictionary" in buf[node.start:node.end]
@@ -225,7 +231,10 @@ def write_table(buf: bytes, span: tuple[int, int], t: DataTable, nl: bytes) -> b
                 out.append(rows())
         elif k.name in ("XColumn", "XAdvancedColumn"):
             if t.x is not None:
-                out.append(w.column(k, b"", orig.x, t.x, subcolumns_attr=b"Subcolumns=" in buf[k.start:k.tag_end],
+                ox, tx = orig.x, t.x
+                if k.name == "XColumn" and "XAdvancedColumn" in by and orig.x_clock() is not None:
+                    ox, tx = _numbers(orig, t.x.clock), _numbers(t, t.x.clock)  # the numbers beside the dates or times
+                out.append(w.column(k, b"", ox, tx, subcolumns_attr=b"Subcolumns=" in buf[k.start:k.tag_end],
                                     titled=True))
         elif k.name == "YColumn":
             if yi < len(t.datasets):

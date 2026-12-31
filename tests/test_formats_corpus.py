@@ -179,14 +179,14 @@ def test_dupfamily_emulation_is_byte_exact_on_single_graph_doc(capsys):
 @pytest.mark.parametrize("path", BUNDLES, ids=os.path.basename)
 def test_reader_csv_rebuild_and_noop_save(path):
     from refract.formats.prism_reader import read_prism
-    from refract.formats.prism_writer import save_project, table_grid, write_csv
+    from refract.formats.prism_writer import save_project, stored, table_grid, write_csv
 
     raw = pathlib.Path(path).read_bytes()
     arc = ZipArchive.from_bytes(raw)
     p = read_prism(raw, include_results=True)
     assert p.warnings == []
     for t in p.tables:
-        assert write_csv(table_grid(t)) == arc.read(f"data/tables/{t.table_uid}/data.csv"), t.title
+        assert write_csv(table_grid(stored(t))) == arc.read(f"data/tables/{t.table_uid}/data.csv"), t.title
     assert save_project(raw, read_prism(raw))[0] == raw
 
 

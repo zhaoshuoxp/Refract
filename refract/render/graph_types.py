@@ -237,6 +237,49 @@ def from_prism_plots(kind: str, plots: list[dict], horizontal: bool) -> tuple[st
 HORIZONTAL_KINDS = {"column"}  # table kinds whose horizontal graphs Prism keeps on their side
 
 
+def places(style: str | None, kind: str, n: int) -> list[int | None]:
+    """The data set each of a graph's series shows, for a table with n of them (None: the line joining a column
+    graph's means). A format's "sets" and "legend.<i>" count the series."""
+    gt = resolve(kind, style)
+    key = gt.key if gt is not None else ""
+    if key == "xy_bars":
+        return list(range(n))[::-1]
+    return [None, *range(n)] if key.startswith("col_means_line") else list(range(n))
+
+
+def plot_places(style: str | None, kind: str, n: int, series: int, plots: int) -> list[int | None] | None:
+    """Where each of a graph's series has its plot in the Prism graph written for it (of `plots`), for the types whose
+    series are not the table's n data sets in their order; None: they are (XY: stored last first). None in it: no plot
+    of its own (the line joining the means, one line per row)."""
+    gt = resolve(kind, style)
+    key = gt.key if gt is not None else ""
+    if kind == "parts_of_whole":
+        return None
+    if key == "col_before_after_bars":  # the means' bars, then one line per row
+        return [i if i < n else None for i in range(series)]
+    if key == "col_before_after":
+        return [None] * series
+    if key.startswith("grp_rep_lines"):  # one per replicate
+        shown: list[int | None] = [i // max(series // max(n, 1), 1) for i in range(series)]
+    elif key == "xy_bars" or key.startswith("col_means_line") or "_stacked" in key:
+        shown = places(style, kind, n)
+    else:
+        return None
+    last_first = not key.startswith("col_")
+    return [None if j is None else plots - 1 - j if last_first else j for j in shown]
+
+
+def moved(before: list[int | None], after: list[int | None], m: dict[int, int | None] | None = None) \
+        -> dict[int, int | None]:
+    """Where each series' format goes when a graph's series change from `before` to `after` (places); m: where the
+    data sets went. None: it has no place any more."""
+    out: dict[int, int | None] = {}
+    for i, j in enumerate(before):
+        k = j if j is None or m is None else m.get(j, j)
+        out[i] = after.index(k) if k in after and (j is None or k is not None) else None
+    return out
+
+
 def is_horizontal(gt: GraphType | None) -> bool:
     return gt is not None and gt.key.endswith("_h")
 
@@ -353,7 +396,7 @@ def summary(vals: list[float], plot: str | None) -> tuple[float | None, float | 
     sd = math.sqrt(sum((x - mean) ** 2 for x in v) / (n - 1))
     e = {"mean_sd": sd, "mean_sem": sd / math.sqrt(n)}.get(plot)
     if e is None:  # 95 % CI
-        from scipy import stats
+        from ..stats._scipy import stats
 
         e = float(stats.t.ppf(0.975, n - 1)) * sd / math.sqrt(n)
     return mean, mean - e, mean + e
@@ -461,6 +504,7 @@ COL_WIDTH = 0.6
 # Prism's stacked and separated graphs: bars 0.67 of the slot, the X axis 95.76 pt (stacked) or the grouped
 # graphs' 143.89 pt (separated) long whatever the number of slots (E-types, Prism's exports)
 TYPE_BAR_WIDTH = 0.67
+TYPE_BORDER = 1.44  # points: the borders of the bars in the same graphs (their 0x009C records and drawings)
 STACKED_LENGTH, SEPARATED_LENGTH = 95.76, 143.89
 WIDE_LENGTH = 215.87  # Prism's nested graphs and grouped replicates joined across rows: 3 in, as an XY graph's
 BOX_SYMBOL = 2.88  # the values over a box: Prism draws size 4 (its default) at 0.72 pt a step (E-compare)
@@ -578,7 +622,7 @@ def _grouped_series(g: Graph, rows, sets, vals, k: str, plot: str | None, offset
             means = [summary(vals[r][j], plot or "mean")[0] or 0.0 for r in range(n)]
             s_.base = [down[r] if v < 0 else up[r] for r, v in enumerate(means)]
             s_.ys = [b + v for b, v in zip(s_.base, means, strict=True)]
-            s_.border_width = 0.0  # Prism's stacked bars have no border (E-types)
+            s_.border_width = TYPE_BORDER
             for r, v in enumerate(means):
                 if v < 0:
                     down[r] = s_.ys[r]
@@ -609,6 +653,8 @@ def _separated(rows, sets, vals, k: str, plot: str | None, title: str) -> Graph:
             if s_.kind in ("bar",) or s_.box is not None:
                 s_.width = TYPE_BAR_WIDTH
         g.categories += rows + ([""] if j + 1 < len(sets) else [])
+        if j + 1 < len(sets):
+            g.gaps.append(len(g.categories) - 1)
     return g
 
 
@@ -717,7 +763,7 @@ def _contingency(t: DataTable, gt: GraphType, title: str) -> Graph:
                                width=0.6, base=list(base)))
         base = tops
     for s_ in g.series:
-        s_.border_width = 0.0  # Prism's stacked bars have no border (E-types)
+        s_.border_width = TYPE_BORDER
     g.legend_reverse = True  # Prism lists a stack's parts top down
     g.x_as_columns, g.x_columns_length = True, STACKED_LENGTH  # one bar per row (E-types)
     for s_ in g.series:
@@ -798,6 +844,22 @@ def _km_bounds(t: DataTable, j: int, error: str):
         else:
             out.append((u, *_ci_loglog(s, gw, 1.959963984540054)))
     return out
+
+
+def km_band(t: DataTable, j: int, error: str) -> dict[str, list[float]]:
+    """The limits of data set j's staircase in percent, as steps from its first death to
+    its last time (a drop to 0 has no limits: the last ones go on; E-axis-marks)."""
+    rows = [b for b in _km_bounds(t, j, error) if b[1] < b[2]]
+    xs, lo, hi = [], [], []
+    for u, a, b in rows:
+        if xs:
+            xs, lo, hi = [*xs, u], [*lo, lo[-1]], [*hi, hi[-1]]
+        xs, lo, hi = [*xs, u], [*lo, 100.0 * a], [*hi, 100.0 * b]
+    last = max((x for x, v in zip(t.x_values(), t.values(j, 0), strict=False)
+                if x is not None and v is not None), default=None)
+    if xs and last is not None and last > xs[-1]:
+        xs, lo, hi = [*xs, last], [*lo, lo[-1]], [*hi, hi[-1]]
+    return {"xs": xs, "lo": lo, "hi": hi}
 
 
 def _survival_error(t: DataTable, g: Graph, error: str, f: float, full: float, inverted: bool, shape: str) -> None:
@@ -1069,9 +1131,10 @@ def _multivariable(t: DataTable, gt: GraphType, options: dict, title: str, plot:
 
 
 # Prism's default fills of these types' first data set: black, not the interleaved bars' 50 % black (E-types)
-BLACK_FIRST = frozenset({"grp_bars_sep", "grp_bars_points_sep", "grp_stacked", "grp_bars_h", "cont_bars_sep",
+BLACK_FIRST = frozenset({"grp_bars_sep", "grp_stacked", "grp_bars_h", "cont_bars_sep",
                          "cont_stacked", "cont_percent", "cont_bars_h", "grp_stacked_h", "cont_stacked_h",
                          "grp_bars_sep_h"})
+THIN_BORDERS = BLACK_FIRST | {"grp_bars_points_sep", "nest_bars"}
 # the value axis of these horizontal types: Prism's own graphs of them are 3 in long (E-types round 2), not
 # the upright type's X length
 H_VALUE_LENGTH = {"col_floating_h": 216.0, "grp_stacked_h": 216.0, "cont_stacked_h": 216.0}
@@ -1081,6 +1144,10 @@ def make(t: DataTable, gt: GraphType, plot: str | None, title: str, options: dic
     """The graph of table t as type gt (its family may differ from the
     table's kind: an XY table drawn as columns, ...)."""
     g = _make(t, gt, plot, title, options)
+    if gt.key in THIN_BORDERS:
+        for s in g.series:
+            if s.kind == "bar":
+                s.border_width = TYPE_BORDER
     if gt.key in BLACK_FIRST:
         bars = [s for s in g.series if s.kind == "bar"]
         names = list(dict.fromkeys(s.title for s in bars))

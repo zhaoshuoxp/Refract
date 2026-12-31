@@ -83,8 +83,9 @@ def apply(fmt: dict | None, g: Graph, colors: list[str]) -> dict:
     if not colors:
         return out
     sets = out.setdefault("sets", {})
+    own = [s for s in g.series if s.kind != "line"]  # (the line joining a column graph's means takes the first's)
     for i, s in enumerate(g.series):
-        c = colors[i % len(colors)]
+        c = colors[(next(k for k, x in enumerate(own) if x is s) if s.kind != "line" else 0) % len(colors)]
         f = sets.setdefault(str(i), {})
         f["fill"] = c
         if s.kind != "bar":

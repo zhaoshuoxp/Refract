@@ -15,12 +15,14 @@ from itertools import islice, zip_longest
 from typing import Any
 
 from ..model.document import (
+    LIMITS,
     Analysis,
     DataSet,
     DataTable,
     Graph,
     InfoSheet,
     Project,
+    limits_of,
     subcolumns_for,
 )
 from . import cellmeta
@@ -179,7 +181,10 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
     datasets = []
     for uid in t["dataSets"]:
         j = load(uid)
-        ds = DataSet(_title(j), take(k), "Y", j.get("format"), uid, j.get("fenID"), raw=j, **_cell_meta(j))
+        subs = take(k)
+        if t["dataFormat"] == LIMITS:
+            subs = limits_of(subs)
+        ds = DataSet(_title(j), subs, "Y", j.get("format"), uid, j.get("fenID"), raw=j, **_cell_meta(j))
         vs = j.get("valuesStorageData")
         if isinstance(vs, dict):
             expr = vs.get("expression") or vs.get("formula") or json.dumps(vs)[:200]
@@ -190,7 +195,8 @@ def read_table(arc: ZipArchive, sheet_uid: str, warnings: list[str]) -> DataTabl
             for r, name in enumerate(names):
                 if name == f"{datasets[c].title or ''} {r + 1}":
                     names[r] = ""
-    if col != n_cols and arc.has(path):  # (a table without storage holds no columns)
+    # Prism leaves out the last data set's empty subcolumns; a table without storage holds no columns
+    if not (n_cols <= col < n_cols + k) and arc.has(path):
         warnings.append(f"{sheet.get('title')}: column mapping used {col} of {n_cols} columns")
     return DataTable(
         title=sheet.get("title", ""), kind=t["format"], data_format=t["dataFormat"], datasets=datasets,

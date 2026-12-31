@@ -127,7 +127,7 @@ python -m refract inspect FILE        # tables, analyses, graphs
 python -m refract export FILE OUTDIR  # every data table as CSV
 python -m refract export-scripts FILE OUTDIR  # every data table as CSV with scripts for its analyses and graphs
 python -m refract run SCRIPT          # run an exported script (the packaged app: Refract run SCRIPT)
-python -m refract anonymize FILE OUT  # clear account names and personal fields
+python -m refract anonymize FILE OUT  # clear account names, personal fields, notes and texts linked to them
 python -m refract gui [FILE]          # the desktop app
 ```
 

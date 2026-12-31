@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEventLoop, Qt, QThread, QTimer
 from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QVBoxLayout
+from shiboken6 import isValid
 
 
 class _Job(QThread):
@@ -47,6 +48,7 @@ def run_file_job(window, message, operation):
     delay.setSingleShot(True)
     delay.timeout.connect(progress.show)
     enabled = window.isEnabled()
+    focus = window.focusWidget()  # disabling the window takes it away
     window.setEnabled(False)
     try:
         delay.start(180)
@@ -58,6 +60,8 @@ def run_file_job(window, message, operation):
         progress.hide()
         progress.deleteLater()
         window.setEnabled(enabled)
+        if focus is not None and isValid(focus) and window.focusWidget() is not focus:
+            focus.setFocus()
     if job.error is not None:
         raise job.error
     return job.result

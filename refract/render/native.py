@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 from ..model.document import Analysis, DataTable, NativeGraph, Project
 from ..stats import report
-from . import build, formatting
+from . import build, formatting, letters, links, risk_table
 from .model import Graph
 
 STYLES = {"default": "Default for the table", "bars": "Bars: mean and error, with the points",
@@ -137,6 +137,7 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
     t = ng.table
     if t.kind not in KINDS:
         raise NotImplementedError(f"Refract cannot graph {t.kind} tables yet")
+    fmt = links.resolved(ng.format, project, t, results, project.name)
     gt = GT.resolve(t.kind, ng.style)
     if gt is None:
         raise NoGraphType("choose how to graph this table")
@@ -148,7 +149,7 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
             g = build.pie_defaults(build.pie_graph(t, ng.title), t)
             if gt.key == "donut" and g.series:
                 g.series[0].hole = DONUT_HOLE
-            formatting.apply(g, ng.format)
+            formatting.apply(g, fmt)
             return g
         error = {"mean_sd": "sd", "mean_sem": "sem"}.get(plot or "", "sd")
         g = build.from_table(t, error, title=ng.title)
@@ -159,10 +160,17 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
     else:
         g = GT.make(t, gt, plot, ng.title, ng.options)
     if g.family == "pie" or g.heatmap is not None:
-        formatting.apply(g, ng.format)
+        formatting.apply(g, fmt)
         return g
-    formatting.apply(g, ng.format)
-    if results is not None and source is not None:
+    formatting.apply(g, fmt)
+    risk_table.switch(g, t, fmt.get("risk"))
+    chosen = fmt.get("letters")
+    if isinstance(chosen, dict) and results is not None and source is not None and gt.key not in NO_BRACKETS:
+        found = letters.source(project, t, results, source, g)
+        if found is not None:
+            letters.add(g, t, found[1], found[2], chosen)
+            _own_edits(g, fmt)
+    elif results is not None and source is not None:
         found = star_source(project, ng, results, source)
         if found is not None:
             _a, r, sets = found
@@ -178,10 +186,14 @@ def graph(project: Project, ng: NativeGraph, results: Callable[[Analysis], dict]
             build.add_significance(g, pairs, build.BRACKET_LABEL_H if g.horizontal else build.BRACKET_LABEL)
             # the brackets exist only now: their own edits (moved, stretched, legs, colour, hidden,
             # label text) could not be applied with the rest of the format above
-            own = {k: v for k, v in ((ng.format or {}).get("texts") or {}).items() if k.startswith(("sig.", "bracket."))}
-            if own and g.significance:
-                formatting.apply(g, {"texts": own})
+            _own_edits(g, fmt)
     return g
+
+
+def _own_edits(g: Graph, fmt: dict) -> None:
+    own = {k: v for k, v in (fmt.get("texts") or {}).items() if k.startswith(("sig.", "bracket."))}
+    if own and g.significance:
+        formatting.apply(g, {"texts": own})
 
 
 def default_for(t: DataTable) -> NativeGraph | None:

@@ -4,7 +4,8 @@
   verify    FILE              lossless checks (ZIP, graph blobs, CSV rebuild, no-op save)
   export    FILE OUTDIR       every data table as CSV (+ info sheets as JSON)
   diff      A B               what differs between two documents (entries, cells)
-  anonymize FILE OUT          clear account names and info-sheet personal fields
+  anonymize FILE OUT          clear account names, info-sheet personal fields (also where a
+                              graph shows them) and the text of notes
   gui [FILE]                  open the desktop app
   selftest [--keep DIR]       check this installation (statistics, drawing, saving)
   export-scripts FILE OUTDIR [--table TITLE]
@@ -64,8 +65,9 @@ def cmd_verify(a) -> int:
     kind = sniff(data)
     failures = []
     if kind == "prism":
-        from .formats.prism_reader import read_prism
+        from .formats.prism_reader import read_csv, read_prism
         from .formats.prism_writer import save_project, table_grid, write_csv
+        from .formats.prism_writer import stored as stored_form
         from .formats.zipio import ZipArchive
         arc = ZipArchive.from_bytes(data)
         if arc.to_bytes() != data:
@@ -79,7 +81,10 @@ def cmd_verify(a) -> int:
         for t in p.tables:
             name = f"data/tables/{t.table_uid}/data.csv"
             stored = arc.read(name) if arc.has(name) else b""  # an empty table has no storage folder
-            if write_csv(table_grid(t)) != stored:
+            grid, width = table_grid(stored_form(t)), max((len(r) for r in read_csv(stored)), default=0)
+            if not any(v for r in grid for v in r[width:]):  # Prism leaves out the last data set's empty subcolumns
+                grid = [r[:width] for r in grid]
+            if write_csv(grid) != stored:
                 failures.append(f"table {t.title!r}: CSV does not rebuild identically")
         if save_project(data, read_prism(data))[0] != data:
             failures.append("saving without edits changes the file")
@@ -148,9 +153,17 @@ def _excluded_cells(t: DataTable) -> set[tuple[int, int]]:
     return cells
 
 
+def _opened(path: str, data: bytes):
+    try:
+        return open_document(data)
+    except Exception as e:
+        e.document = path  # which of the two (main)
+        raise
+
+
 def cmd_diff(a) -> int:
     da, db = _read(a.a), _read(a.b)
-    pa, pb = open_document(da), open_document(db)
+    pa, pb = _opened(a.a, da), _opened(a.b, db)
     changed = False
     if sniff(da) == sniff(db) == "prism":
         from .formats.zipio import ZipArchive
@@ -222,27 +235,11 @@ def cmd_anonymize(a) -> int:
     if sniff(data) != "prism":
         print("anonymize supports .prism bundles", file=sys.stderr)
         return 2
-    from .formats import bundle as B
+    from .anonymize import anonymize
     from .formats.zipio import ZipArchive
-    arc = ZipArchive.from_bytes(data)
 
-    def doc(d):
-        for k in ("createdBy", "modifiedBy"):
-            if isinstance(d.get(k), dict):
-                d[k]["user"] = ""
-    B.edit_json(arc, "document.json", doc)
-    personal = {"Experimenter", "Notebook ID", "Experiment ID", "Project"}
-    for n in arc.names():
-        if n.startswith("info/") and n.endswith("sheet.json"):
-            def info(j):
-                for c in j.get("constants", []):
-                    name = c.get("name")
-                    if isinstance(name, dict):  # rich text (Prism 11.1): {"string", "version", "formatting"}
-                        name = name.get("string")
-                    if name in personal:
-                        c["value"] = ""
-                j["notesText"] = ""
-            B.edit_json(arc, n, info)
+    arc = ZipArchive.from_bytes(data)
+    anonymize(arc)
     arc.save(a.out)
     print(a.out)
     return 0
@@ -314,6 +311,9 @@ def run_script(path: str, args=()) -> int:
 def cmd_run(a) -> int:
     """`refract run SCRIPT`: run an exported script with this Refract (the
     packaged app's Python, Qt and fonts)."""
+    if not os.path.isfile(a.script):
+        print(f"refract run: {a.script}: no such file", file=sys.stderr)
+        return 2
     log = None
     if sys.stdout is None:  # the windowed Windows app has no console: write run.log beside the script
         log = open(os.path.join(os.path.dirname(os.path.abspath(a.script)), "run.log"), "w",  # noqa: SIM115
@@ -352,7 +352,19 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("install-desktop", "uninstall-desktop"):
         sub.add_parser(name).set_defaults(fn=cmd_desktop)
     a = ap.parse_args(argv)
-    return a.fn(a)
+    if a.cmd in ("gui", "run", "selftest"):  # what they run says its own errors
+        return a.fn(a)
+    try:
+        return a.fn(a)
+    except BrokenPipeError:
+        raise
+    except OSError as e:
+        what = f"{e.filename}: {e.strerror}" if e.filename and e.strerror else str(e)
+    except Exception as e:  # noqa: BLE001 - a damaged or foreign file: said in one line
+        what = f"{getattr(e, 'document', None) or getattr(a, 'file', None) or getattr(a, 'a', '')}: " \
+            f"cannot be read ({type(e).__name__}: {e})"
+    print(f"refract {a.cmd}: {what}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

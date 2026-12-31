@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..model.dates import Clock
+
 RGBA = tuple[int, int, int, int]
 BLACK: RGBA = (0, 0, 0, 255)
 
@@ -23,6 +25,8 @@ class TextStyle:
     color: RGBA = BLACK
     family: str | None = None  # None: the graph's font
     underline: bool = False
+    align: str | None = None  # "left", "center", "right": lines in a text box, a title along its axis; None: as placed
+    spacing: float = 1.0  # line to line, on single spacing (the legend: entry to entry)
 
 
 @dataclass
@@ -32,6 +36,9 @@ class Axis:
     max: float | None = None
     tick: float | None = None
     log: bool = False
+    # a probability axis, evenly spaced in standard deviations of a normal distribution: what its whole is
+    # in the data's units (100: percentages, 1: fractions); 0: none
+    probability: float = 0.0
     minor: int = 0  # minor intervals per major tick (0: none)
     # minor ticks Prism chooses itself (refract.render.autoscale.auto_minor): no
     # minor setting, on a graph Refract made (a Prism graph's own choice is in `minor`)
@@ -47,6 +54,28 @@ class Axis:
     # the title's line takes space even when empty (Prism's placeholder titles do;
     # deleted or hidden ones do not)
     title_space: bool = True
+    title_angle: float | None = None  # Y titles: 0 reads left to right; None: along the axis
+    # the numbers' look (read from Prism files: refract.render.axis_marks)
+    base: int = 10  # of a log axis: a major tick per power of it
+    # where the other axis crosses this one (XY graphs); None: at 0 when a linear axis runs through it, as Prism's
+    # own choice, else at its start (E-axis-marks)
+    cross: float | None = None
+    gap: float = 0.0  # points between the axis and the plot
+    ticks: bool = True  # its ticks are drawn
+    numbers: bool = True  # its numbers (or category names) are written
+    reverse: bool = False  # runs from its maximum to its minimum
+    prefix: str = ""
+    suffix: str = ""
+    decimals: int | None = None  # None: as many as the tick needs
+    # "scientific", "power" (10 to the value), "antilog" (that number), "time" (h:mm), "date"
+    notation: str | None = None
+    clock: Clock | None = None  # X values that are dates or elapsed times: how a number becomes one again
+    clock_format: int | None = None  # dates: which of Prism's formats (0 to 12); times: the parts written (1 to 4)
+    origin: float = 0.0  # the regular ticks are counted from here: dates from the earliest one (set when drawn)
+    labels: list[tuple[float, str]] = field(default_factory=list)  # own texts at values
+    bare: list[float] = field(default_factory=list)  # values of `labels` without a tick of their own
+    only_labels: bool = False  # ticks at `labels` only
+    bare_zero: bool = False  # zero written "0" whatever the other numbers' decimals (Prism's MV graphs)
 
 
 @dataclass
@@ -74,12 +103,19 @@ class Series:
     line_width: float = 1.0
     connect: bool = False  # join points with a line
     line_color: tuple[int, int, int, int] | None = None  # the connecting line; None: color
-    symbol_border: tuple[int, int, int, int] | None = None  # outline (0.72 pt); None: none
+    symbol_border: tuple[int, int, int, int] | None = None  # outline; None: none
+    symbol_border_width: float = 0.72  # pt
     slice_fills: list[tuple[int, int, int, int]] | None = None  # pie: per slice (row)
+    slice_border: tuple[int, int, int, int] | None = None  # pie: the lines between slices; None: none
+    slice_border_width: float = 0.72  # pt
     hole: float = 0.0  # pie: inner radius / outer radius (donut)
     stacked_bar: bool = False  # pie: drawn as one bar of the parts, top down (Prism's stacked bar, E-types)
+    dots: bool = False  # pie: drawn as 100 dots, one per percent (Prism's percentage dot plot)
+    plot: int | None = None  # read from a Prism graph: its place among the graph's stored plots
+    uid: str | None = None  # and the data set it shows
     width: float = 0.0  # bars: width in X data units (category pitch = 1)
     spread_step: float = 0.0  # individual points: horizontal step between slots, in points
+    lined: bool = False  # individual points: on one line even where they overlap (Prism's "no nudging")
     marks: list[tuple[float, float]] = field(default_factory=list)  # steps: censored subjects (x, y)
     error_color: RGBA | None = None  # None: color
     point_color: RGBA | None = None  # individual points / symbols; None: color
@@ -92,13 +128,24 @@ class Series:
     box: list[dict | None] | None = None
     fill_area: bool = False  # points / line: the area under the line filled (fill colour)
     sizes: list[float] | None = None  # points: each symbol's own size (bubble plots)
+    step_width: float | None = None  # steps: the line's width (None: the style's)
     dash: bool = False  # steps / lines drawn dotted (survival confidence bands)
+    legend_curve: tuple | None = None  # legend: the line of the curve fitted to it, (colour, width), through the symbol
+    right: bool = False  # drawn on the right Y axis's scale
     in_legend: bool = True  # False: drawn, but not listed (three-way graphs list each pairing once)
     # bars and boxes: one of Prism's hatches over the fill (refract.render.formatting.PATTERNS)
     pattern: str | None = None
     pattern_color: RGBA | None = None  # None: black
     bar_styles: dict | None = None  # bar index -> its own fill, pattern, pattern_color, border, border_width
     error_width: float | None = None  # error bars' line (pt); None: Prism's default
+    # symbols with a look of their own: (position in xs, value in points or 0) -> {"color", "symbol"}
+    point_styles: dict | None = None
+    band: dict | None = None  # a fitted curve's confidence band: {"fill": RGBA | None, "dash": bool}
+    closed: bool = False  # line: a closed outline, filled (fill)
+    spokes: str | None = None  # points: a line from the axes' zero to each point: "line" | "arrow" (loadings)
+    labels: list[str] | None = None  # points: a text beside each symbol
+    label_size: float = 8.0
+    arrow: bool = False  # the connecting line ends in an arrow head (Prism's vector plots)
 
 
 @dataclass
@@ -109,6 +156,7 @@ class Graph:
     x_axis: Axis = field(default_factory=Axis)
     y_axis: Axis = field(default_factory=Axis)
     categories: list[str] = field(default_factory=list)  # column / grouped X labels
+    gaps: list[int] = field(default_factory=list)  # places of `categories` left empty between blocks: no tick there
     legend: bool = True
     font: str = "Arial"
     title_style: TextStyle = field(default_factory=TextStyle)
@@ -123,7 +171,8 @@ class Graph:
     legend_pos: list[tuple[float, float]] | None = None
     # free objects placed in Prism (points, relative to the plot's top-left corner):
     # {"kind": "bracket", "points": [(x, y), ...], "width", "color"} or
-    # {"kind": "text", "cx", "top", "text", "style"}
+    # {"kind": "text", "cx", "top", "text", "style"} or
+    # {"kind": "picture", "box" (x0, y0, x1, y1), "data" (an image file's bytes), "border" (width, colour) | None}
     annotations: list[dict] = field(default_factory=list)
     # legend entries' own texts and swatch colours (pies: one entry per slice,
     # text as Prism stored it, e.g. "46%  Democratic"; a None swatch: text only)
@@ -142,8 +191,8 @@ class Graph:
     # {"paired", "a", "b" (values), "pairs" [(a, b)], "diffs", "lo", "mean", "hi",
     #  "mean_a", "mean_b", "right_title", "color", "symbol_size", "line_width"}
     estimation: dict | None = None
-    # a second Y axis on the right, drawn with its own numbers; the values of its data sets are already on
-    # the left axis's scale (refract.render.from_prism). left_axis False: only the right one is drawn
+    # a second Y axis on the right, with a scale of its own for the data sets marked `right`.
+    # left_axis False: only the right one is drawn (y_axis has its range, every data set is on it)
     right_axis: Axis | None = None
     left_axis: bool = True
     # text objects moved on the canvas: id ("title", "x.title", "y.title",
@@ -153,9 +202,22 @@ class Graph:
     background: RGBA | None = None  # the graph's background; None: white
     plot_fill: RGBA | None = None  # inside the axes; None: none
     axis_color: RGBA | None = None  # axis lines and ticks; None: black
+    axis_width: float | None = None  # their line (pt); None: Prism's default
+    frame: bool = False  # the axes' box closed on top and on the right
+    # grid lines at the ticks: {"axis": "x" | "y", "minor", "width", "style": "solid" | "dash" | "dot", "color"}
+    grid: list[dict] = field(default_factory=list)
+    bar_gap: float | None = None  # column graphs: the gap between columns in bar widths; None: Prism's 0.5
+    # lines across the plot at a value: {"axis", "at", "width", "style", "color"}; "text", "text_style": written
+    # where the line leaves the plot (above it, or on its right)
+    lines: list[dict] = field(default_factory=list)
+    zones: list[dict] = field(default_factory=list)  # shaded between two values: {"axis", "lo", "hi", "color"}
     dividers: list[float] = field(default_factory=list)  # vertical lines between groups (data units) and a top frame
     # a heat map: {"values": [[row][col]], "rows": [...], "cols": [...], "cmap": name, "lo", "hi"}
     heatmap: dict | None = None
+    # a survival graph's "Number at risk" table: {"groups": [[(time, event)]], "size", "title_size"}
+    # (refract.render.risk_table)
+    risk: dict | None = None
+    cluster: dict | None = None  # a clustering's dendrogram or heat map (refract.render.cluster_graphs)
     horizontal: bool = False  # column / grouped graphs: categories down the left, values along the bottom
     # a waffle chart (parts of whole): {"parts": [(title, value, fill)], "rows": 10, "cols": 10}
     waffle: dict | None = None
@@ -173,15 +235,22 @@ class Graph:
     # the categories' legend of a graph coloured by a text variable, drawn as Prism's MV graphs draw it (titled,
     # first, the sizes after it): {"title", "entries": [(text, RGBA, diameter pt)]}
     category_legend: dict | None = None
+    # confidence ellipses: a second column of the categories' legend, [(text, fill, border)]
+    ellipse_legend: list[tuple] | None = None
     # objects drawn on the graph (refract.render.formatting "shapes"): {"kind": "line" | "arrow" | "rect" |
     # "ellipse", "x1", "y1", "x2", "y2" (points from the plot's top-left), "color", "width", "fill", "dash"}
     shapes: list[dict] = field(default_factory=list)
 
-    def extent(self) -> tuple[float, float, float, float] | None:
+    def extent(self, right: bool = False) -> tuple[float, float, float, float] | None:
         """(xmin, xmax, ymin, ymax) of everything plotted: bars, symbols,
-        individual points and error-bar ends (what Prism autoscales on)."""
+        individual points and error-bar ends (what Prism autoscales on). The
+        Y values are those on the left axis, or those on the right one."""
         xs, ys = [], []
         for s in self.series:
+            if s.right != right:
+                if not right:
+                    xs += s.xs
+                continue
             for i, x in enumerate(s.xs):
                 vals = [s.ys[i]] if i < len(s.ys) else []
                 vals += [v for e in (s.err_lo, s.err_hi) if i < len(e) for v in [e[i]]]
@@ -192,7 +261,7 @@ class Graph:
                 if vals:
                     xs.append(x)
                     ys.extend(vals)
-        ys += [b["top"] for b in self.significance]
-        if not ys:
+        ys += [b["top"] for b in self.significance] if not right else []
+        if not ys or not xs:
             return None
         return min(xs), max(xs), min(ys), max(ys)

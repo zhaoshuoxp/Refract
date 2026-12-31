@@ -27,8 +27,9 @@ import pprint
 from dataclasses import dataclass, field
 
 from . import about
+from .model import dates
 from .model.document import REPLICATE_FORMATS, DataSet, DataTable
-from .reproduce import ENCODING, canonical, report_text, slug
+from .reproduce import ENCODING, canonical, compute, report_text, slug
 
 # subcolumn labels of the entered-statistics formats (as the grid shows them)
 SUB_LABELS = {
@@ -55,10 +56,13 @@ def _attrs(d: DataSet) -> list:
 
 def _ds(d: DataSet, n: int) -> dict:
     out = {"title": d.title, "subcolumns": n}
-    for k in ("role", "format", "uid", "generated", "formula", "decimals", "variable"):
+    for k in ("role", "format", "uid", "generated", "formula", "decimals", "variable", "clock"):
         v = getattr(d, k)
         if v is not None and not (k == "role" and v == "Y"):
             out[k] = v
+    if "clock" not in out and d.raw and dates.kind_of(d.format, d.raw):  # a Prism file's dates or elapsed times
+        out["clock"] = {"units": "Milliseconds", "zeroDate": "1601-01-01 00:00:00",
+                        **(d.raw.get("dateTimeConversion") or {})}
     if d.cell_attributes:
         out["attributes"] = _attrs(d)
     return out
@@ -368,11 +372,12 @@ def table_analyses(project, table, source) -> list:
 
 
 def export_table(project, table: DataTable, out_dir: str, results, source, other_graphs=(),
-                 name: str | None = None) -> Exported:
+                 name: str | None = None, frozen=()) -> Exported:
     """Write the table's folder into out_dir (named after the table) and return
     what it holds. results/source: the app's (Document.results, .source_of);
     other_graphs: titles of graphs of the table the scripts cannot redraw
-    (graphs from a Prism file); name: the folder's name (default: the table's)."""
+    (graphs from a Prism file); name: the folder's name (default: the table's); frozen:
+    the titles of its frozen sheets (results: computed from the present data for those)."""
     from .render import native, qt
     from .stats import inputs
 
@@ -428,6 +433,8 @@ def export_table(project, table: DataTable, out_dir: str, results, source, other
         qt.to_png(g, os.path.join(folder, "expected", "graphs", name + ".png"), dpi=300)
         qt.to_svg(g, os.path.join(folder, "expected", "graphs", name + ".svg"))
         report.graphs.append(ng.title)
+    for title in frozen:
+        report.skipped.append(f'"{title}" is frozen in the app: the scripts make it from the table\'s present data')
     for title in other_graphs:
         report.skipped.append(f'graph "{title}": made in Prism (its drawing comes from the Prism file); '
                               "Refract graphs of the table are exported")
@@ -457,4 +464,14 @@ def export_document_table(doc, table: DataTable, out_dir: str, name: str | None 
                 others.append(g.title)
         except Exception:  # noqa: BLE001, S110 - an unreadable Prism graph is simply not listed
             pass
-    return export_table(doc.project, table, out_dir, doc.results, doc.source_of, others, name)
+    held = [a for a, _sets in table_analyses(doc.project, table, doc.source_of) if doc.marks(a).frozen]
+
+    def results(a):
+        if not any(a is x for x in held):
+            return doc.results(a)
+        return compute(table, [{"class": a.analysis_class, "content": (a.parameters or {}).get("content", {}),
+                                "sets": doc.source_of(a)[1]}])[0]
+
+    frozen = [a.title for a in held] + [g.title for g in doc.project.native_graphs
+                                        if g.table is table and doc.marks(g).frozen]
+    return export_table(doc.project, table, out_dir, results, doc.source_of, others, name, frozen)

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QFont
 
+from ..model import dates
 from ..model.document import REPLICATE_FORMATS, DataSet, DataTable
 from . import look
 
@@ -30,6 +31,7 @@ class Column:
     title: str  # the header's top row
     label: str  # the header's bottom row (subcolumn)
     editable: bool = True
+    dated: bool = False  # calendar dates, shown as Prism's tables show them
 
     @property
     def group(self) -> str:  # legacy two-line form
@@ -51,7 +53,8 @@ def columns(t: DataTable) -> list[Column]:
         out.append(Column(t.row_titles, 0, -1, "", "Row title"))
     if t.x is not None and t.x.generated is None:
         for k in range(len(t.x.subcolumns)):
-            out.append(Column(t.x, k, -2, t.x.title or "X", "X" if len(t.x.subcolumns) == 1 else f"X{k + 1}"))
+            out.append(Column(t.x, k, -2, t.x.title or "X", "X" if len(t.x.subcolumns) == 1 else f"X{k + 1}",
+                              dated=dates.kind_of(t.x.format, t.x.raw) == "date"))
     n = t.subcolumns_per_dataset
     for i, ds in enumerate(t.datasets):
         title = f"{_letters(i)}: {ds.title}" if ds.title else _letters(i)
@@ -69,17 +72,34 @@ class TableModel(QAbstractTableModel):
         super().__init__()
         self.doc, self.table, self.read_only = doc, table, read_only
         self.cols = columns(table)
+        self._rows = table.n_rows
         doc.tableEdited.connect(self._edited)
 
     def _edited(self, table) -> None:
-        if table is self.table:
-            self.beginResetModel()
-            self.cols = columns(self.table)  # data sets may have been added, removed or renamed
+        if table is not self.table:
+            return
+        cols, was, now = columns(self.table), self._rows, self.table.n_rows
+        same = [[(id(c.ds), c.sub, c.gid, c.title, c.label, c.editable, c.dated) for c in x] for x in (cols, self.cols)]
+        if same[0] != same[1]:
+            self.beginResetModel()  # data sets were added, removed or renamed
+            self.cols, self._rows = cols, now
             self.endResetModel()
+            return
+        extra = 0 if self.read_only else EXTRA_ROWS  # else the view keeps its place, and a cell that is being typed in
+        if now > was:
+            self.beginInsertRows(QModelIndex(), was + extra, now + extra - 1)
+            self._rows = now
+            self.endInsertRows()
+        elif now < was:
+            self.beginRemoveRows(QModelIndex(), now + extra, was + extra - 1)
+            self._rows = now
+            self.endRemoveRows()
+        if self.rowCount() and cols:
+            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, len(cols) - 1))
 
     # --------------------------------------------------------------- shape
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: B008 - Qt API
-        return 0 if parent.isValid() else self.table.n_rows + (0 if self.read_only else EXTRA_ROWS)
+        return 0 if parent.isValid() else self._rows + (0 if self.read_only else EXTRA_ROWS)
 
     def columnCount(self, parent=QModelIndex()) -> int:  # noqa: B008
         return 0 if parent.isValid() else len(self.cols)
@@ -98,7 +118,10 @@ class TableModel(QAbstractTableModel):
     def text(self, row: int, col: int) -> str:
         c = self.cols[col]
         cells = c.ds.subcolumns[c.sub] if c.sub < len(c.ds.subcolumns) else []
-        return cells[row] if row < len(cells) else ""
+        text = cells[row] if row < len(cells) else ""
+        if text and c.dated and (d := dates.parse_date(text)) is not None:
+            return dates.shown(d)
+        return text
 
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():

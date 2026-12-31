@@ -12,9 +12,9 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
 from . import multiple_comparisons as MC
+from ._scipy import stats
 from .numeric import (
     DERIVED_ULPS,
     differences_kind,

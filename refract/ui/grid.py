@@ -3,12 +3,17 @@ subcolumns), editing, block copy and paste, rows, exclusion."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QAction, QKeySequence, QPainter
+import csv
+import io
+
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QRect, QSize, Qt
+from PySide6.QtGui import QAction, QFontMetrics, QKeySequence, QPainter
 from PySide6.QtWidgets import (
+    QAbstractItemDelegate,
     QAbstractItemView,
     QApplication,
     QHeaderView,
+    QLineEdit,
     QMenu,
     QStyle,
     QStyleOptionHeader,
@@ -17,6 +22,8 @@ from PySide6.QtWidgets import (
 
 from ..model.document import DataTable
 from .table_model import GROUP_ROLE, TableModel
+
+MAX_TITLE = 220  # px: a longer title is cut
 
 
 class GroupHeader(QHeaderView):
@@ -31,6 +38,32 @@ class GroupHeader(QHeaderView):
     def sizeHint(self) -> QSize:
         s = super().sizeHint()
         return QSize(s.width(), 2 * self.fontMetrics().height() + 12)
+
+    def _bold(self) -> QFontMetrics:
+        f = self.font()
+        f.setBold(True)
+        return QFontMetrics(f)
+
+    def _groups(self) -> list[tuple[int, int, str]]:
+        """(first column, last column, title) of each data set."""
+        m, out = self.model(), []
+        k, n = 0, m.columnCount()
+        while k < n:
+            gid, title = m.headerData(k, Qt.Horizontal, GROUP_ROLE)
+            end = k
+            while end + 1 < n and m.headerData(end + 1, Qt.Horizontal, GROUP_ROLE)[0] == gid:
+                end += 1
+            out.append((k, end, title))
+            k = end + 1
+        return out
+
+    def fit_titles(self) -> None:
+        """Columns wide enough for their data set's title (up to MAX_TITLE)."""
+        fm = self._bold()
+        for k, end, title in self._groups():
+            width = min(fm.horizontalAdvance(title) + 16, MAX_TITLE)
+            for c in range(k, end + 1):
+                self.resizeSection(c, max(self.sectionSize(c), -(-width // (end - k + 1))))
 
     def _cell(self, p: QPainter, rect: QRect, text: str, section: int, bold: bool = False) -> None:
         opt = QStyleOptionHeader()
@@ -51,20 +84,38 @@ class GroupHeader(QHeaderView):
         h = self.viewport().height()
         top = h // 2
         n = m.columnCount()
-        k = 0
-        while k < n:  # top row: one cell per group
-            gid, title = m.headerData(k, Qt.Horizontal, GROUP_ROLE)
-            end = k
-            while end + 1 < n and m.headerData(end + 1, Qt.Horizontal, GROUP_ROLE)[0] == gid:
-                end += 1
+        bold = self._bold()
+        for k, end, title in self._groups():  # top row: one cell per group
             x0 = self.sectionViewportPosition(k)
             x1 = self.sectionViewportPosition(end) + self.sectionSize(end)
-            self._cell(p, QRect(x0, 0, x1 - x0, top), title, k, bold=True)
-            k = end + 1
+            self._cell(p, QRect(x0, 0, x1 - x0, top), bold.elidedText(title, Qt.ElideRight, x1 - x0 - 8), k, bold=True)
         for k in range(n):  # bottom row
             x = self.sectionViewportPosition(k)
             self._cell(p, QRect(x, top, self.sectionSize(k), h - top), str(m.headerData(k, Qt.Horizontal)), k)
         p.end()
+
+
+def block_of(text: str) -> list[list[str]]:
+    """A tab-separated block from the clipboard. Excel and others put a cell with a line break, a tab or a quotation
+    mark between quotation marks, those inside doubled."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    block = None
+    if '"' in text:
+        try:
+            block = [[" ".join(v.split("\n")) for v in line] or [""]
+                     for line in csv.reader(io.StringIO(text), delimiter="\t", strict=True)]
+        except csv.Error:  # a mark that is only a mark (inches)
+            block = None
+    if block is None:
+        block = [line.split("\t") for line in text.split("\n")]
+    while block and block[-1] == [""]:
+        block.pop()
+    return block
+
+
+def cell_text(v: str) -> str:
+    """A cell for the clipboard (see block_of)."""
+    return '"' + v.replace('"', '""') + '"' if "\n" in v or "\t" in v or v.startswith('"') else v
 
 
 GROUPS = (("cut", "copy", "paste", "clear"), ("row_above", "row_below", "delete_rows"), ("exclude", "include"),
@@ -80,6 +131,9 @@ class TableSheet(QTableView):
         self.model_ = TableModel(doc, table, read_only)
         self.setHorizontalHeader(GroupHeader(self))
         self.setModel(self.model_)
+        self._place = None  # the current cell and the selection, kept over an edit (the model starts anew)
+        self.model_.modelAboutToBeReset.connect(self._keep_place)
+        self.model_.modelReset.connect(self._restore_place)
         self.setSelectionMode(QAbstractItemView.ContiguousSelection)
         hh = self.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
@@ -90,6 +144,7 @@ class TableSheet(QTableView):
         vh.setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
         if table.row_titles is not None:
             self.setColumnWidth(0, 150)
+        hh.fit_titles()
         self.actions_: dict[str, QAction] = {}
         for key, text, keys, slot, editing in [
             ("cut", "Cut", QKeySequence.Cut, self.cut, True),
@@ -144,50 +199,103 @@ class TableSheet(QTableView):
         if b is None:
             return
         r0, r1, c0, c1 = b
-        text = "\n".join("\t".join(self.model_.text(r, c) for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+        text = "\n".join("\t".join(cell_text(self.model_.text(r, c)) for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
         QApplication.clipboard().setText(text + "\n")
 
     def cut(self) -> None:
         self.copy()
         self.clear()
 
+    def _keep_place(self) -> None:
+        cur = self.currentIndex()
+        if cur.isValid():
+            self._place = ((cur.row(), cur.column()), [(r.top(), r.left(), r.bottom(), r.right())
+                                                       for r in self.selectionModel().selection()],
+                           self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+
+    def _restore_place(self) -> None:
+        place, self._place = self._place, None
+        m = self.model_
+        if place is None or not m.rowCount() or not m.columnCount():
+            return
+        at = min(place[0][0], m.rowCount() - 1), min(place[0][1], m.columnCount() - 1)
+        chosen = QItemSelection()
+        for top, left, bottom, right in place[1]:
+            if top < m.rowCount() and left < m.columnCount():
+                chosen.select(m.index(top, left), m.index(min(bottom, m.rowCount() - 1), min(right, m.columnCount() - 1)))
+        self.selectionModel().setCurrentIndex(m.index(*at), QItemSelectionModel.NoUpdate)
+        self.selectionModel().select(chosen, QItemSelectionModel.ClearAndSelect)
+        self.horizontalScrollBar().setValue(place[2])
+        self.verticalScrollBar().setValue(place[3])
+
+    def settle(self) -> None:
+        """Take in what is being typed in a cell."""
+        if self.state() != QAbstractItemView.EditingState:
+            return
+        for ed in self.viewport().findChildren(QLineEdit):
+            if ed.isVisible():
+                self.commitData(ed)
+                self.closeEditor(ed, QAbstractItemDelegate.NoHint)
+
     def paste_clipboard(self) -> bool:
         """The Paste action's slot (a triggered action passes `checked`, so the
         slot takes no arguments)."""
         return self.paste(QApplication.clipboard().text())
 
-    def paste(self, text: str | None = None) -> bool:
-        """A tab-separated block from the clipboard, from the current cell on;
-        columns past the table's last one are dropped (reported in the status bar)."""
+    def paste(self, text: str | None = None, *, transpose: bool = False, blanks: bool = False,
+              titles: bool = False) -> bool:
+        """A tab-separated block from the clipboard, from the selection's top left cell on;
+        columns past the table's last one are dropped (reported in the status bar).
+        transpose: its rows become columns; blanks: its blank cells leave what is
+        there; titles: its first row names the data sets."""
         if self.read_only:
             return False
         text = QApplication.clipboard().text() if text is None else text
-        rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        while rows and rows[-1] == "":
-            rows.pop()
-        if not rows:
+        block = block_of(text)
+        if not block:
             return False
-        cur = self.currentIndex()
-        r0, c0 = (cur.row(), cur.column()) if cur.isValid() else (0, 0)
+        r0, _r1, c0, _c1 = self._bounds() or (0, 0, 0, 0)
         cols = self.model_.cols
+        if transpose:
+            n = max(map(len, block))
+            block = [[line[k] if k < len(line) else "" for line in block] for k in range(n)]
+        names = {}  # data set -> its title: the first word over its columns
+        if titles:
+            for j, v in enumerate(block.pop(0)):
+                if v.strip() and c0 + j < len(cols) and cols[c0 + j].ds.role == "Y":
+                    names.setdefault(id(cols[c0 + j].ds), (cols[c0 + j].ds, v.strip()))
         cells, dropped = [], 0
-        for i, line in enumerate(rows):
-            for j, v in enumerate(line.split("\t")):
+        for i, line in enumerate(block):
+            for j, v in enumerate(line):
+                if blanks and not v.strip():
+                    continue
                 c = c0 + j
                 if c >= len(cols):
                     dropped += 1
                     continue
                 if cols[c].editable:
                     cells.append((cols[c].ds, cols[c].sub, r0 + i, v.strip()))
-        done = self.doc.set_cells(self.table, cells, f"Paste {len(rows)} row(s)")
+        if names:
+            self.doc.undo.beginMacro("Paste with titles")
+            try:
+                for ds, title in names.values():
+                    self.doc.rename_dataset(self.table, ds, title)
+                self.doc.set_cells(self.table, cells, f"Paste {len(block)} row(s)")
+            finally:
+                self.doc.undo.endMacro()
+            done = True
+        else:
+            done = self.doc.set_cells(self.table, cells, f"Paste {len(block)} row(s)")
         if dropped:
             self._status(f"Pasted; {dropped} value(s) beyond the last column were left out")
         return done
 
     def clear(self) -> None:
         cols = self.model_.cols
-        cells = [(cols[c].ds, cols[c].sub, r, "") for r, c in self.selected_cells() if cols[c].editable]
-        self.doc.set_cells(self.table, cells, "Clear")
+        cells = [(cols[c].ds, cols[c].sub, r, "") for r, c in self.selected_cells()
+                 if cols[c].editable and self.model_.text(r, c)]
+        if cells:
+            self.doc.set_cells(self.table, cells, "Clear")
 
     # slots: bound methods, never lambdas holding self (they crash Qt's teardown)
     def insert_above(self) -> None:

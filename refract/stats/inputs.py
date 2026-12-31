@@ -14,7 +14,15 @@ import statistics
 from dataclasses import dataclass
 from typing import Any
 
-from ..model.document import REPLICATE_FORMATS, Analysis, DataSet, DataTable, Project
+from ..model.document import (
+    LIMITS,
+    REPLICATE_FORMATS,
+    Analysis,
+    DataSet,
+    DataTable,
+    Project,
+    limits_of,
+)
 from . import engine
 from .numeric import Summary
 
@@ -42,9 +50,14 @@ SUPPORTED = COLUMNS | REPLICATES | WHOLE_TABLE | XY_MEANS | NESTED | VARIABLES |
 # column tables of entered mean, SD or SEM, and N: the parametric tests depend on these alone
 SUMMARY_FORMATS = {"y_sd_n", "y_se_n"}
 SUMMARY_OK = {"T_TESTS_AND_NONPARAMETRIC", "ONE_WAY_ANOVA"}
+# grouped ones: each row's mean, SD and N is a cell of its own
+SUMMARY_CELLS = {"TWO_WAY_ANOVA", "MULTIPLE_TWO_SAMPLE_TESTS"}
 # ... and only these designs: paired, repeated-measures and rank tests need the values themselves
 SUMMARY_DESIGNS = {"T_TESTS_AND_NONPARAMETRIC": ("UNPAIRED_T_TEST", "WELCH_T_TEST"),
-                   "ONE_WAY_ANOVA": ("ORDINARY_ANOVA", "BROWN_FORSYTHE_ANOVA")}
+                   "ONE_WAY_ANOVA": ("ORDINARY_ANOVA", "BROWN_FORSYTHE_ANOVA"),
+                   "TWO_WAY_ANOVA": ("ORDINARY_ANOVA",),
+                   "MULTIPLE_TWO_SAMPLE_TESTS": ("MULTIPLE_UNPAIRED_TWO_SAMPLE_EQUAL_SD_TESTS",
+                                                 "MULTIPLE_UNPAIRED_TWO_SAMPLE_UNEQUAL_SD_TESTS")}
 
 
 @dataclass
@@ -133,6 +146,9 @@ def gather(analysis_class: str, t: DataTable, sets: list[int] | None = None) -> 
             columns = [_trim(c) for c in columns]
     elif t.data_format in REPLICATE_FORMATS:
         columns = [[col(i, k) for k in range(n)] for i in sets]
+    elif analysis_class in SUMMARY_CELLS and t.data_format in SUMMARY_FORMATS and \
+            any(v is not None for i in sets for v in col(i, 2)):
+        columns, summary = _summary_cells(t, sets, rows), True
     else:  # entered mean with SD/SEM/N...: the means, one value per row
         columns = [[col(i, 0)] for i in sets]
     row_titles = None
@@ -170,6 +186,16 @@ def _from_summary(t: DataTable, i: int, row: int = 0, frame: float = 0.0) -> lis
         return []
     sd = (e or 0.0) * (math.sqrt(k) if t.data_format == "y_se_n" else 1.0)
     return Summary(m, sd, k, frame)
+
+
+def _summary_cells(t: DataTable, sets: list[int], rows: int) -> list[list[list]]:
+    """Each data set's rows of entered mean, SD (or SEM) and N as replicates with those moments."""
+    out = []
+    for i in sets:
+        cells = [_from_summary(t, i, r) for r in range(rows)]
+        width = max((len(c) for c in cells), default=0) or 1
+        out.append([[c[k] if k < len(c) else None for c in cells] for k in range(width)])
+    return out
 
 
 def summary_variance_unknown(t: DataTable, sets: list[int]) -> bool:
@@ -260,7 +286,7 @@ def table_results(out: dict) -> dict[str, Any]:
         cols.append("X")
         colvals.append(list(out["x"]))
     for st in out["sets"]:
-        for k, sub in enumerate(st["subs"]):
+        for k, sub in enumerate(limits_of(st["subs"]) if out.get("format") == LIMITS else st["subs"]):
             label = st["title"] or "" if st["title"] is not None else ""
             if len(st["subs"]) > 1:
                 extra = names[k] if names and k < len(names) else f"{k + 1}"
@@ -529,7 +555,8 @@ def run(analysis_class: str, content: dict, t: DataTable, sets: list[int] | None
     i = gather(analysis_class, t, sets)
     if i.summary:
         allowed = SUMMARY_DESIGNS[analysis_class]
-        if content.get("experimentalDesign", allowed[0]) not in allowed:
+        key = "test" if analysis_class == "MULTIPLE_TWO_SAMPLE_TESTS" else "experimentalDesign"
+        if content.get(key, allowed[0]) not in allowed:
             raise ValueError("this test needs the individual values, and the table holds each group's mean, "
                              "SD or SEM, and N only (an unpaired t test or an ordinary one-way ANOVA can be "
                              "computed from those)")

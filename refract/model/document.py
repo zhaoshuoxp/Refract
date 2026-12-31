@@ -13,9 +13,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import dates
+
 # Bundle `table.dataFormat` -> subcolumns per data set (prismbinder §5)
 SUBCOLUMNS = {
-    "text": 1, "y_single": 1,
+    "text": 1, "y_single": 1, "date_se": 2, "startenddate": 2,
     "y_sd": 2, "y_se": 2, "y_cv": 2,
     "y_plus_minus": 3, "y_high_low": 3, "y_sd_n": 3, "y_se_n": 3, "y_cv_n": 3,
 }
@@ -30,10 +32,71 @@ KIND_TO_PZFX = {
 }
 
 
+LIMITS = "y_high_low"  # a value with its upper and lower limits
+
+
+class Limit(str):
+    """A limit's text that remembers the distance it was read from, and the
+    value that distance was measured from: written back unchanged unless
+    either was edited (the sum and difference of two doubles do not undo each
+    other)."""
+
+    distance: str = ""
+    value: str = ""
+
+
+def limits_of(subs: list[list]) -> list[list]:
+    """A value with the distances to its limits, as Prism's own files store the
+    LIMITS format (E-axis-marks: 1.3, 3, 0.6 is 1.3 with 4.3 and 0.7) -> the
+    value, its upper and its lower limit, as Prism shows them and its XML
+    files and its exports hold them. Cells of text or numbers, kept as they came."""
+    out = _shifted(subs, lambda m, up: float(f"{m + up:.15g}"), lambda m, lo: float(f"{m - lo:.15g}"))
+    for cells, stored in zip(out[1:], subs[1:], strict=True):
+        for r, (c, d) in enumerate(zip(cells, stored, strict=True)):
+            if isinstance(d, str) and r < len(subs[0]):
+                cells[r] = c = Limit(c)
+                c.distance, c.value = d, subs[0][r]
+    return out
+
+
+def distances_of(subs: list[list]) -> list[list]:
+    """The inverse of limits_of: the difference of the two doubles, as Prism
+    writes it; the stored text itself where nothing was edited."""
+    out = _shifted(subs, lambda m, up: up - m, lambda m, lo: m - lo)
+    for cells, limits in zip(out[1:], subs[1:], strict=True):
+        for r, c in enumerate(limits):
+            if isinstance(c, Limit) and r < len(subs[0]) and c.value == subs[0][r]:
+                cells[r] = c.distance
+    return out
+
+
+def _shifted(subs, high, low) -> list[list]:
+    if len(subs) != 3:
+        return [list(c) for c in subs]
+    out = [subs[0]]
+    for cells, f in ((subs[1], high), (subs[2], low)):
+        new = []
+        for r, c in enumerate(cells):
+            m = subs[0][r] if r < len(subs[0]) else None
+            a, b = ((to_number(v) if isinstance(v, str) else v) for v in (m, c))
+            if a is None or b is None:
+                new.append(c)
+                continue
+            v = f(a, b)
+            new.append((str(int(v)) if v.is_integer() and abs(v) < 1e15 else repr(v)) if isinstance(c, str) else v)
+        out.append(new)
+    return out
+
+
 def subcolumns_for(data_format: str, replicates: int = 1) -> int:
     if data_format in REPLICATE_FORMATS:
         return max(1, replicates)
     return SUBCOLUMNS.get(data_format, 1)
+
+
+def _between(clock: dates.Clock, start: str, end: str) -> float | None:
+    a, b = clock.number(start), clock.number(end)
+    return None if a is None or b is None else b - a
 
 
 def to_number(cell: str) -> float | None:
@@ -67,6 +130,7 @@ class DataSet:
     cell_text_formats: dict[tuple[int, int], Any] = field(default_factory=dict)
     generated: dict[str, float] | None = None  # series X: {"start":..., "interval":...}
     formula: str | None = None  # in-table formula column (values computed by Prism, not stored)
+    clock: dict[str, Any] | None = None  # dates or times: {"units", "zeroDate"} when raw does not tell (.pzfx)
     decimals: int | None = None  # display decimals from the source (.pzfx Decimals), for new bundles
     # a Multiple variables column's type from the source (.pzfx MVType), for new bundles:
     # {"type": "continuous" | "categorical" | "label", "manual": bool, "categories": [(id, name), ...]}
@@ -118,8 +182,26 @@ class DataTable:
         if self.x.generated is not None:
             g = self.x.generated
             return [g["start"] + i * g["interval"] for i in range(self.n_rows)]
-        return [None if (not include_excluded and self.x.is_excluded(0, r)) else to_number(c)
-                for r, c in enumerate(self.x.subcolumns[0])]
+        cells = self.x.subcolumns[0]
+        clock = self.x_clock()
+        if clock is not None:  # dates or elapsed times; a start and an end date: the time between them
+            ends = self.x.subcolumns[1] if clock.dates and len(self.x.subcolumns) > 1 else None
+            numbers = [clock.number(c) if ends is None or r >= len(ends) else _between(clock, c, ends[r])
+                       for r, c in enumerate(cells)]
+        else:
+            numbers = [to_number(c) for c in cells]
+        return [None if (not include_excluded and self.x.is_excluded(0, r)) else v for r, v in enumerate(numbers)]
+
+    def x_clock(self) -> dates.Clock | None:
+        """How the X column's dates or elapsed times become numbers; None: it holds numbers."""
+        if self.x is None or self.x.generated is not None or not self.x.subcolumns:
+            return None
+        kind = dates.kind_of(self.x.format, self.x.raw)
+        if kind is None:
+            return None
+        raw = self.x.raw or {}
+        return dates.clock(kind, self.x.clock or raw.get("dateTimeConversion"), self.x.subcolumns[0],
+                           stored_by_prism=self.x.clock is None and bool(raw))
 
     def value_at(self, ds: int, sub: int, row: int) -> float | None:
         """Read one plotted cell without converting the rest of its column."""
@@ -208,6 +290,8 @@ class LayoutItem:
     y: float
     w: float
     h: float
+    locked: bool = False  # not moved or resized
+    group: int = 0  # items with the same number (not 0) move together
 
 
 @dataclass
@@ -233,6 +317,7 @@ class Project:
     native_layouts: list[NativeLayout] = field(default_factory=list)
     created_by: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    name: str = ""  # the file's, without its extension (texts linked to it)
 
     def table(self, title: str) -> DataTable:
         return next(t for t in self.tables if t.title == title)

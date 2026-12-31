@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QFont, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSplitter,
     QStackedWidget,
-    QTreeWidget,
     QTreeWidgetItem,
 )
 
@@ -23,12 +22,19 @@ from ..formats.pzfx_writer import PzfxUnsupported
 from ..stats import catalog
 from . import look
 from .analyze import AnalyzeDialog, ParametersDialog, parameters_dialog
+from .arrange_commands import ArrangeCommands
+from .bottom_bar import BottomBar
+from .clipboard import SPECIAL, ClipboardCommands
 from .document import Document
 from .file_job import run_file_job
+from .gallery import Gallery
 from .layout_view import NativeLayoutView, PrismLayoutView
+from .navigator import NEW, SECTION, Families, SideBar
 from .new_table import NewTableDialog
-from .ribbon import Ribbon
+from .ribbon import Button, Ribbon
+from .sheet_commands import SheetCommands
 from .views import GraphView, InfoView, Message, NativeGraphView, ResultView, TableSheet
+from .write_commands import WriteCommands
 
 SECTIONS = [("tables", "Data Tables"), ("infos", "Info"), ("results", "Results"), ("graphs", "Graphs"),
             ("layouts", "Layouts")]
@@ -41,11 +47,15 @@ DRAWINGS = {"graphs", "ngraphs", "layouts", "nlayouts"}
 ROLE = Qt.UserRole
 NEW_ITEMS = {"Data Tables": "New Data Table…", "Results": "New Analysis…", "Graphs": "New Graph…",
              "Layouts": "New Layout…"}
-ICON_OF = {"tables": "tables", "infos": "infos", "results": "results", "graphs": "graphs", "ngraphs": "graphs",
-           "layouts": "layouts", "nlayouts": "layouts"}
+KIND_TEXT = {"tables": "Data table", "infos": "Info", "results": "Results", "graphs": "Graph",
+             "ngraphs": "Graph made in Refract", "layouts": "Layout (preview)", "nlayouts": "Layout made in Refract"}
+QUICK_FITS = [("linear", "fit_line"), ("spline", "fit_curve"), ("nonlinear", "fit_sigmoid"),
+              ("interpolate", "interpolate")]  # the analyses with a button of their own (XY tables)
+GREEK = "αβγδεζηθικλμνξοπρστυφχψω"
+SYMBOLS = ["ΔΣΩΦΨΘΛΠΓ", "±×÷≤≥≠≈∞√∫", "°′″µÅ‰†‡§•", "←→↑↓↔"]
 
 
-class MainWindow(QMainWindow):
+class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommands, QMainWindow):
     def __init__(self, doc: Document | None = None):
         super().__init__()
         self.doc: Document | None = None
@@ -53,31 +63,37 @@ class MainWindow(QMainWindow):
         self._pending_files: list[str] = []
         self.views: dict[tuple[str, int], object] = {}
         self.stale: set[tuple[str, int]] = set()
-        self.by_family = look.setting("navigator/families", False)  # group the navigator by data table
+        self._families: Families | None = None  # which sheets belong together, until the sheets change
+        self._gallery: Gallery | None = None
         self._select_after = None  # navigator entry to show after the sheets change
         self._last_item = None  # the last sheet shown from the navigator
         self.new_graph_style = ""  # new tables' graphs wait for their type ("default": Prism's; tests, scripts)
 
-        self.nav = QTreeWidget()
-        self.nav.setObjectName("navigator")
-        self.nav.setHeaderHidden(True)
-        self.nav.setMinimumWidth(190)
-        self.nav.setIndentation(14)
-        self.nav.setIconSize(QSize(18, 18))
+        self.side = SideBar()
+        self.nav = self.side.sheets
         self.nav.currentItemChanged.connect(self._show_item)
         self.nav.itemClicked.connect(self._nav_clicked)
+        self.nav.menuRequested.connect(self._section_menu)
+        self.side.family.itemClicked.connect(self._family_clicked)
+        self.side.familyClosed.connect(lambda: self.a_family.trigger())
         self.stack = QStackedWidget()
-        split = QSplitter()
-        split.addWidget(self.nav)
-        split.addWidget(self.stack)
-        split.setStretchFactor(1, 1)
-        split.setSizes([220, 900])
-        self.setCentralWidget(split)
+        self.split = QSplitter()
+        self.split.addWidget(self.side)
+        self.split.addWidget(self.stack)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([216, 984])
+        self.setCentralWidget(self.split)
         self._actions()
-        self.a_families.setChecked(self.by_family)
+        self.bottom = BottomBar(self.a_side, self.a_prev, self.a_next, self)
+        self.setStatusBar(self.bottom)
+        self.bottom.sectionChosen.connect(self.show_section)
+        self.bottom.sheetChosen.connect(self.show_sheet)
+        self.bottom.galleryChosen.connect(self.show_gallery)
+        self.bottom.zoomChosen.connect(self._zoom_chosen)
+        self.side.family_box.setVisible(self.a_family.isChecked())
         self.apply_theme()
         QGuiApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
-        self.resize(1200, 780)
+        self.resize(1360, 860)
         self.set_document(doc)
 
     # ------------------------------------------------------------- actions
@@ -92,13 +108,17 @@ class MainWindow(QMainWindow):
             kind = a.property("icon_kind")
             if kind:
                 a.setIcon(look.icon(kind))
+        self.side.refresh_theme()
+        self.bottom.refresh_theme()
         for i in range(self.nav.topLevelItemCount()):
             sec = self.nav.topLevelItem(i)
-            sec.setForeground(0, look.color("muted"))
             for k in range(sec.childCount()):
-                ref = sec.child(k).data(0, ROLE)
-                if ref:
-                    sec.child(k).setIcon(0, look.icon(ICON_OF[ref[0]]))
+                it = sec.child(k)
+                ref = it.data(0, ROLE)
+                it.setIcon(0, look.icon(look.SHEET_ICONS[ref[0]] if ref else "plus"))
+                if not ref:
+                    it.setForeground(0, look.color("muted"))
+        self._show_family()
         for k in range(self.stack.count()):
             w = self.stack.widget(k)
             if isinstance(w, look.StartPage):
@@ -129,7 +149,8 @@ class MainWindow(QMainWindow):
         self.a_close = self._action("Close", self.close_document, QKeySequence.Close)
         self.a_report = self._action("Prism Compatibility Report…", self.show_report)
         self.a_export = self._action("Export Graph…", self.export_dialog, "Ctrl+E", "export")
-        self.a_export_scripts = self._action("Export Table with Scripts…", lambda: self.export_scripts_dialog())
+        self.a_export_scripts = self._action("Export Table with Scripts…", lambda: self.export_scripts_dialog(), None,
+                                             "scripts")
         self.a_export_scripts.setStatusTip("The table as CSV, with Python scripts that reproduce its analyses and graphs")
         self.a_undo = self._action("Undo", self.undo, QKeySequence.Undo, "undo")
         self.a_redo = self._action("Redo", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"],
@@ -169,6 +190,17 @@ class MainWindow(QMainWindow):
         self.a_paste = self._action("Paste", lambda: self._clipboard("paste"), QKeySequence.Paste, "paste")
         for a in (self.a_cut, self.a_copy, self.a_paste):
             a.setShortcutContext(Qt.WidgetShortcut)  # the grid's own shortcuts stay in charge
+        self.a_paste_special = self._action("Paste Special", lambda: None, None, "paste_special")
+        self.special_menu = QMenu("Paste Special", self)
+        for how, label in SPECIAL.items():
+            self.special_menu.addAction(label, lambda how=how: self.paste_special(how))
+        self.a_paste_special.setMenu(self.special_menu)
+        QGuiApplication.clipboard().dataChanged.connect(self._update_clipboard)
+        QApplication.instance().focusChanged.connect(self._focus_moved)
+        self.a_highlight = self._action("Highlight the Sheet", lambda: None, None, "highlight")
+        self.a_freeze = self._action("Freeze", self.freeze_sheet, None, "frozen")
+        self.a_freeze.setCheckable(True)
+        self.a_note = self._action("Floating Note", lambda: self.add_note(), None, "note")
         self.a_copy_graph = self._action("Copy Graph", self.copy_graph, None, "copy_graph")
         self.a_print = self._action("Print…", self.print_sheet, QKeySequence.Print, "print")
         self.a_bold = self._action("Bold", lambda: self._text_style(bold=self.a_bold.isChecked()), "Ctrl+B", "bold")
@@ -180,11 +212,59 @@ class MainWindow(QMainWindow):
             a.setCheckable(True)
         self.a_bigger = self._action("Larger Text", lambda: self._text_size(+1), "Ctrl+Shift+.", "bigger")
         self.a_smaller = self._action("Smaller Text", lambda: self._text_size(-1), "Ctrl+Shift+,", "smaller")
-        self.a_families = self._action("Group Sheets by Family", self.toggle_families)
-        self.a_families.setCheckable(True)
+        self.a_family = self._action("Family of the Selected Sheet", self.toggle_family)
+        self.a_family.setCheckable(True)
+        self.a_family.setChecked(look.setting("navigator/family", True))
+        self.a_side = self._action("Navigator", self.toggle_side, "Ctrl+Alt+S", "sidebar")
+        self.a_side.setCheckable(True)
+        self.a_side.setChecked(True)
+        self.a_zoom_in = self._action("Zoom In", lambda: self._zoom_by(1.25), QKeySequence.ZoomIn, "zoom_in")
+        self.a_zoom_out = self._action("Zoom Out", lambda: self._zoom_by(0.8), QKeySequence.ZoomOut, "zoom_out")
+        self.a_zoom_fit = self._action("Fit the Page to the Window", lambda: self._zoom_chosen(0.0), "Ctrl+0")
+        self.a_delete_sheet = self._action("Delete Sheet", self.delete_sheet, None, "delete")
+        self.a_delete_sheet.setStatusTip("Graphs, layouts and analyses made in Refract")
+        self.a_add = self._action("New Sheet", lambda: None, None, "add")
+        self.new_menu = QMenu("New Sheet", self)
+        self.a_add.setMenu(self.new_menu)
+        self.a_fits = {}
+        for key, ic in QUICK_FITS:
+            c = catalog.by_key(key)
+            self.a_fits[key] = self._action(f"{c.short or c.label}…", lambda _c=False, k=key: self.quick_analysis(k),
+                                            None, ic)
+        self.a_background = self._action("Background Color…", lambda: self.pick_color("background"), None,
+                                         "background")
+        self.a_front = self._action("Bring to Front", lambda: self._layout_order(front=True), None, "to_front")
+        self.a_back = self._action("Send to Back", lambda: self._layout_order(front=False), None, "to_back")
+        self.a_grid = self._action("Arrange in a Grid", lambda: self._arrange_columns(None), None, "arrange_grid")
+        self.a_page = self._action("Page Size", lambda: None, None, "page_size")
+        self.a_align = self._action("Align", lambda: None, None, "align")
+        self.a_spread = self._action("Distribute", lambda: None, None, "distribute")
+        self.a_lock = self._action("Lock", self.lock_chosen, None, "lock")
+        self.a_lock.setCheckable(True)
+        self.a_group = self._action("Group", lambda: self.group_chosen(True), None, "group")
+        self.a_ungroup = self._action("Ungroup", lambda: self.group_chosen(False), None, "ungroup")
+        self.a_resize = self._action("Resize", lambda: None, None, "resize")
+        self.a_letters = self._action("Compact Letter Display", self.toggle_letters, None, "letters")
+        self.a_risk = self._action("Number at Risk", self.toggle_risk, None, "risk")
+        self.a_risk.setCheckable(True)
+        self.a_info = self._action("Insert Info", lambda: None, None, "insert_info")
+        self.a_left = self._action("Rotate Text Left", lambda: self.rotate_text(1), None, "rotate_left")
+        self.a_right = self._action("Rotate Text Right", lambda: self.rotate_text(-1), None, "rotate_right")
+        self.a_text_align = self._action("Align Text", lambda: None, None, "text_align")
+        self.a_spacing = self._action("Line Spacing", lambda: None, None, "line_spacing")
+        self.a_add_graph = self._action("Add a Graph", lambda: None, None, "add_graph")
+        self.a_edit_layout = self._action("Copy as Refract Layout", self.edit_layout, None, "edit_layout")
+        self.a_edit_layout.setToolTip("An editable Refract layout with these graphs in the same places")
+        self.a_symbols = self._action("Insert Symbol", lambda: None, None, "symbols")
+        self.a_boxed = self._action("Rectangle and Text", self.add_boxed_text, None, "boxed_text")
+        self.a_super = self._action("Superscript", lambda: self._script("superscript"), None, "superscript")
+        self.a_sub = self._action("Subscript", lambda: self._script("subscript"), None, "subscript")
+        for a in (self.a_super, self.a_sub):
+            a.setCheckable(True)
+        self.a_text_color = self._action("Text Color", lambda: None, None, "text_color")
         self.a_prev = self._action("Previous Sheet", self.previous_sheet, "Ctrl+PgUp", "prev")
         self.a_next = self._action("Next Sheet", self.next_sheet, "Ctrl+PgDown", "next")
-        self.a_about = self._action(f"About {APP_NAME}", self.show_about)
+        self.a_about = self._action(f"About {APP_NAME}", self.show_about, None, "about")
         self.a_about.setMenuRole(QAction.MenuRole.AboutRole)  # macOS: in the application menu
         self.a_guide = self._action(f"{APP_NAME} User Guide", self.show_guide, QKeySequence.HelpContents, "guide")
         m = self.menuBar().addMenu("&File")
@@ -203,7 +283,8 @@ class MainWindow(QMainWindow):
             m.addSeparator()
             m.addAction(self.a_quit)
         m = self.menuBar().addMenu("&Edit")
-        for a in (self.a_undo, self.a_redo, None, self.a_cut, self.a_copy, self.a_paste, None, self.a_copy_graph):
+        for a in (self.a_undo, self.a_redo, None, self.a_cut, self.a_copy, self.a_paste, self.a_paste_special, None,
+                  self.a_copy_graph, None, self.a_highlight, self.a_freeze, self.a_note):
             m.addSeparator() if a is None else m.addAction(a)
         self.table_menu = self.menuBar().addMenu("&Table")  # the shown grid's own actions
         m = self.menuBar().addMenu("&Analysis")
@@ -218,20 +299,31 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_colors)
         m.addAction(self.a_magic)
         m.addAction(self.a_template)
+        m.addAction(self.a_resize)
         m.addSeparator()
-        for a in (self.a_bold, self.a_italic, self.a_underline, self.a_bigger, self.a_smaller):
+        for a in (self.a_bold, self.a_italic, self.a_underline, self.a_bigger, self.a_smaller,
+                  self.a_super, self.a_sub, self.a_left, self.a_right, self.a_text_align, self.a_spacing):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.a_new_layout)
+        m.addAction(self.a_edit_layout)
         m.addSeparator()
         m.addAction(self.a_export)
         self.draw_menu = self.menuBar().addMenu("&Draw")
         self._fill_draw_menu(self.draw_menu)
+        m = self.menuBar().addMenu("A&rrange")
+        for a in (self.a_front, self.a_back, None, self.a_align, self.a_spread, self.a_grid, None, self.a_lock, self.a_group,
+                  self.a_ungroup):
+            m.addSeparator() if a is None else m.addAction(a)
         m = self.menuBar().addMenu("&View")
-        m.addAction(self.a_families)
+        m.addAction(self.a_side)
+        m.addAction(self.a_family)
         m.addSeparator()
         m.addAction(self.a_prev)
         m.addAction(self.a_next)
+        m.addSeparator()
+        for a in (self.a_zoom_in, self.a_zoom_out, self.a_zoom_fit):
+            m.addAction(a)
         m = self.menuBar().addMenu("&Help")
         m.addAction(self.a_guide)
         m.addAction(self.a_about)
@@ -245,36 +337,55 @@ class MainWindow(QMainWindow):
         self.font_box = QComboBox()
         self.font_box.setEditable(True)
         self.font_box.addItems(formatting.FONTS)
-        self.font_box.setMinimumWidth(110)
+        self.font_box.setFixedWidth(104)
         self.font_box.setToolTip("Font of the selected text")
         self.font_box.textActivated.connect(lambda f: self._text_style(family=f))
         self.size_box = QComboBox()
         self.size_box.setEditable(True)
         self.size_box.addItems([str(s) for s in (6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36)])
-        self.size_box.setFixedWidth(58)
+        self.size_box.setFixedWidth(50)
         self.size_box.setToolTip("Size of the selected text (points)")
         self.size_box.textActivated.connect(self._size_chosen)
-        # each group two rows deep, the groups side by side (as Prism's toolbar): one row across the window
-        rb.add_group("File", [[self.a_new, self.a_open], [self.a_save]])
-        rb.add_group("Sheet", [[self.a_new_table, self.a_new_graph, self.a_new_layout], [self.a_prev, self.a_next]])
-        rb.add_group("Undo", [[self.a_undo], [self.a_redo]])
-        rb.add_group("Clipboard", [[self.a_cut, self.a_copy], [self.a_paste, self.a_copy_graph]])
-        rb.add_group("Analysis", [[self.a_analyze], [self.a_params]])
-        rb.add_group("Change", [[self.a_graph_type, self.a_format_graph, self.a_format_axes],
-                                [self.a_colors, self.a_magic]])
-        self.font_box.setProperty("span", 3)
-        self.size_box.setProperty("span", 2)
-        rb.add_group("Text", [[self.font_box, self.size_box],
-                              [self.a_bold, self.a_italic, self.a_underline, self.a_bigger, self.a_smaller]])
-        self.a_shapes = self._action("More Shapes and Lines", lambda: None, None, None)
         from . import color_menu
 
-        self.a_shapes.setIcon(color_menu.shape_icon("ellipse"))
+        for a in (self.a_new_table, self.a_analyze, self.a_new_graph, self.a_new_layout):
+            self.new_menu.addAction(a)
+        self.a_shapes = self._action("Shapes and Lines", lambda: None, None, "draw_rect")
         self.a_shapes.setMenu(self._palette_menu())
-        rb.add_group("Draw", [[self.a_add_text, self.a_tools["line"], self.a_tools["arrow"]],
-                              [self.a_tools["bracket:text"], self.a_tools["rect"], self.a_shapes]])
-        rb.add_group("Export", [[self.a_export], [self.a_print]])
-        rb.add_group("Help", [[self.a_guide]])
+        self.a_stars = self._action("Significance Bracket", lambda: self._choose_tool("bracket:text"), None, "significance")
+        self._layout_menus()
+        self._arrange_menus()
+        self._sheet_menus()
+        self._write_menus()
+        self._symbol_menu()
+        self.text_colors = QMenu("Text Color", self)
+        self.text_colors.aboutToShow.connect(self._fill_text_colors)
+        self.a_text_color.setMenu(self.text_colors)
+        self.a_line = self.a_tools["line"]
+        self.a_arrow = self.a_tools["arrow"]
+        self.recent_button_menu = QMenu("Open Recent", self)
+        self.recent_button_menu.aboutToShow.connect(lambda: self._fill_recent(self.recent_button_menu))
+        # the groups, their order and their two rows as Prism's toolbar has them
+        rb.add_group("File", [[self.a_new, Button(self.a_open, self.recent_button_menu)], [self.a_save, self.a_save_as]])
+        rb.add_group("Sheet", [[self.a_highlight, self.a_freeze, Button(self.a_note, self.note_menu), self.a_new_table],
+                                [self.a_delete_sheet, self.a_add, self.a_new_graph, self.a_new_layout]])
+        rb.add_group("Undo", [[self.a_redo], [self.a_undo]])
+        rb.add_group("Clipboard", [[self.a_cut, self.a_copy, self.a_copy_graph], [self.a_paste, self.a_paste_special]])
+        rb.add_group("Analysis", [[*self.a_fits.values()], [Button(self.a_analyze, text="Analyze"), self.a_params]])
+        rb.add_group("Change", [[self.a_graph_type, self.a_format_graph, self.a_format_axes, self.a_resize],
+                                [self.a_colors, self.a_background, self.a_magic]])
+        rb.add_group("Arrange", [[self.a_front, self.a_back, self.a_lock, self.a_grid, self.a_page, self.a_edit_layout],
+                                 [self.a_align, self.a_spread, self.a_group, self.a_ungroup, self.a_add_graph]])
+        rb.add_group("Draw", [[self.a_stars, Button(self.a_letters, self.letters_menu), self.a_line],
+                              [self.a_shapes, self.a_risk, self.a_arrow]])
+        rb.add_group("Write", [[self.a_info, self.a_symbols], [self.a_add_text, self.a_boxed]])
+        rb.add_group("Text", [[self.size_box, self.font_box, self.a_text_color, self.a_text_align, self.a_spacing],
+                              [self.a_bigger, self.a_smaller, self.a_bold, self.a_italic, self.a_underline, self.a_super,
+                               self.a_sub, self.a_left, self.a_right]])
+        rb.add_group("Export", [[Button(self.a_export, big=True)]])
+        rb.add_group("Send", [[self.a_print], [self.a_export_scripts]])
+        rb.add_group("Help", [[self.a_guide], [self.a_about]])
+        self.a_line.setIcon(color_menu.shape_icon("line"))
         self.addToolBar(rb)
         self.ribbon = rb
         self._text_controls(None)
@@ -282,14 +393,17 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ document
     def set_document(self, doc: Document | None) -> None:
         if self.doc is not None:
+            self.doc.undo.settler = None
             self.doc.deleteLater()
-        self.doc = doc
+        self.doc, self._shown_sheet = doc, None
         self.views.clear()
         while self.stack.count():
             w = self.stack.widget(0)
             self.stack.removeWidget(w)
             w.deleteLater()
         self.stale.clear()
+        self._gallery, self._families, self._last_item = None, None, None
+        self.side.search.clear()
         self.nav.clear()
         if doc is None:
             self.statusBar().clearMessage()
@@ -306,6 +420,9 @@ class MainWindow(QMainWindow):
             doc.analysisChanged.connect(self._analysis_changed)
             doc.nativeGraphChanged.connect(self._native_changed)
             doc.prismGraphChanged.connect(self._prism_graph_changed)
+            doc.marksChanged.connect(self._marks_changed)
+            doc.undo.settler = self.settle
+            doc.undo.indexChanged.connect(self._gallery_changed)
             doc.undo.canUndoChanged.connect(self.a_undo.setEnabled)
             doc.undo.canRedoChanged.connect(self.a_redo.setEnabled)
             self._fill_table_menu(None)
@@ -317,6 +434,8 @@ class MainWindow(QMainWindow):
         self.a_redo.setEnabled(False)
         for a in (self.a_save, self.a_save_as, self.a_close):
             a.setEnabled(doc is not None)
+        self.a_new_layout.setEnabled(doc is not None)
+        self.bottom.kinds_enabled(doc is not None)
         if doc is None:
             self.a_analyze.setEnabled(False)
             self.a_export_scripts.setEnabled(False)
@@ -327,40 +446,43 @@ class MainWindow(QMainWindow):
         if doc is None:
             self.a_export.setEnabled(False)
             self._fill_table_menu(None)
-        self.nav.setVisible(doc is not None)
+        if doc is None:
+            self._sheet_actions_off()
+        self.toggle_side()
         self._update_title()
 
     def _fill_navigator(self, select=None) -> None:
-        """The sheets by kind (Data Tables, Info, Results, Graphs, Layouts), or
-        by family: each data table with the analyses and graphs that use it."""
+        """The sheets by kind: Data Tables, Info, Results, Graphs, Layouts."""
+        folded = {self.nav.topLevelItem(i).data(0, SECTION) for i in range(self.nav.topLevelItemCount())
+                  if not self.nav.topLevelItem(i).isExpanded()}
+        self._families = None
         self.nav.clear()
-        bold = QFont()
-        bold.setBold(True)
         first = wanted = None
-        for label, entries in (self._families() if self.by_family else self._sections()):
-            sec = QTreeWidgetItem(self.nav, [f"{label}  ({len(entries)})"])
-            sec.setFont(0, bold)
-            sec.setForeground(0, look.color("muted"))
+        for label, entries in self._sections():
+            sec = QTreeWidgetItem(self.nav, [label])
             sec.setFlags(Qt.ItemIsEnabled)
-            sec.setData(0, ROLE + 1, label)
+            sec.setData(0, SECTION, label)
+            sec.setToolTip(0, f"{label}: {len(entries)}")
             for k, i, title in entries:
                 it = QTreeWidgetItem(sec, [title or "(untitled)"])
-                it.setIcon(0, look.icon(ICON_OF[k]))
+                it.setIcon(0, look.icon(look.SHEET_ICONS[k]))
                 it.setToolTip(0, (title or "") + ("  (made in Refract)" if k in ("ngraphs", "nlayouts") else ""))
                 it.setData(0, ROLE, (k, i))
                 first = first or it
                 if select == (k, i):
                     first = wanted = it
             new = NEW_ITEMS.get(label)
-            if new is not None and not self.by_family:
+            if new is not None:
                 it = QTreeWidgetItem(sec, [new])
-                it.setData(0, ROLE + 2, label)
+                it.setData(0, NEW, label)
                 it.setForeground(0, look.color("muted"))
                 f = it.font(0)
                 f.setItalic(True)
                 it.setFont(0, f)
                 it.setIcon(0, look.icon("plus"))
-            sec.setExpanded(True)
+            sec.setExpanded(label not in folded)
+        self._color_sheets()
+        self.nav.filter(self.side.search.text())
         if first is not None:
             self.nav.setCurrentItem(wanted or first)
 
@@ -382,39 +504,224 @@ class MainWindow(QMainWindow):
         e = self._entries()
         return [(label, e[key]) for key, label in SECTIONS]
 
-    def _families(self):
-        """One family per data table; Info first, then the families, sheets
-        that belong to no table, and the layouts (they mix families)."""
-        from ..render import from_prism
+    # ------------------------------------------- side bar and bottom bar
+    def _current_ref(self):
+        it = self.nav.currentItem()
+        return it.data(0, ROLE) if it is not None else None
 
-        p = self.doc.project
-        e = self._entries()
-        out = [("Info", e["infos"])]
-        used: set[tuple[str, int]] = set()
-        for _k, ti, title in e["tables"]:
-            t = p.tables[ti]
-            members = [("tables", ti, title)]
-            for _k2, ai, at in e["results"]:
-                src = self.doc.source_of(p.analyses[ai])
-                if src is not None and src[0] is t:
-                    members.append(("results", ai, at))
-            for k2, gi, gt in e["graphs"]:
-                if k2 == "graphs":
-                    try:
-                        mine = any(x is t for x in from_prism.source_tables(p, gi, self.doc.archive))
-                    except Exception:  # noqa: BLE001 - a graph Refract cannot read belongs to no family
-                        mine = False
+    def _show_family(self) -> None:
+        ref = self._current_ref() if self.doc is not None else None
+        rows = []
+        if ref is not None:
+            if self._families is None:
+                self._families = Families(self.doc, self._entries())
+            rows = self._families.of(ref)
+        self.nav.bold({r[:2] for r in rows})
+        self.side.show_family(rows, ref)
+        if self.doc is not None:
+            self._color_sheets()
+
+    def _family_clicked(self, item, _col=0) -> None:
+        self.show_sheet(item.data(0, ROLE))
+
+    def show_sheet(self, ref) -> None:
+        """Show the sheet (kind, index), as a click in the navigator does."""
+        for it in self.sheet_items():
+            if it.data(0, ROLE) == ref:
+                if it is self.nav.currentItem():
+                    self._show_item(it)  # shown again after the gallery
                 else:
-                    mine = p.native_graphs[gi].table is t
-                if mine:
-                    members.append((k2, gi, gt))
-            used.update((k, i) for k, i, _ in members)
-            out.append((title or "(untitled)", members))
-        rest = [x for key in ("results", "graphs") for x in e[key] if (x[0], x[1]) not in used]
-        if rest:
-            out.append(("Other sheets", rest))
-        out.append(("Layouts", e["layouts"]))
-        return out
+                    self.nav.setCurrentItem(it)
+                return
+
+    def show_section(self, label: str) -> None:
+        """The last sheet of that kind to be shown, else its first one."""
+        if self.doc is None:
+            return
+        entries = dict(self._sections())[label]
+        if not entries:
+            self.show_gallery(True, label)
+            return
+        refs = [e[:2] for e in entries]
+        seen = [r for r in self.views if r in refs]
+        self.show_sheet(seen[-1] if seen else refs[0])
+
+    def show_gallery(self, on: bool = True, label: str | None = None) -> None:
+        """Every sheet of a section side by side; off: back to the selected sheet."""
+        if self.doc is None:
+            return
+        ref = self._current_ref()
+        if not on:
+            if ref is not None:
+                self.show_sheet(ref)
+            return
+        if label is None:
+            kind = look.SHEET_ICONS[ref[0]] if ref else "tables"
+            label = next(t for k, t in SECTIONS if k == kind)
+        self._close_gallery()
+        entries = dict(self._sections())[label]
+        self._gallery = Gallery(self.doc, label, entries)
+        self._gallery.sheetChosen.connect(self.show_sheet)
+        self.stack.addWidget(self._gallery)
+        self.stack.setCurrentWidget(self._gallery)
+        self._update_actions(self._gallery)
+        self._show_notes()
+        self.bottom.show_sheet(next(k for k, t in SECTIONS if t == label), entries, None, gallery=True)
+        self.bottom.stand(f"{label}: {len(entries)}")
+        self.bottom.show_zoom(None)
+
+    def _close_gallery(self) -> None:
+        if self._gallery is not None:
+            self.stack.removeWidget(self._gallery)
+            self._gallery.deleteLater()
+            self._gallery = None
+
+    def _section_menu(self, label: str, pos) -> None:
+        """The menu mark of a section's heading."""
+        m = QMenu(self)
+        if label in NEW_ITEMS:
+            new = m.addAction(NEW_ITEMS[label])
+            new.triggered.connect(lambda: self._new_in(label))
+            m.addSeparator()
+        m.addAction("Show All in the Gallery", lambda: self.show_gallery(True, label))
+        m.addSeparator()
+        m.addAction("Show Only This Section", lambda: self._fold(lambda t: t == label))
+        m.addAction("Show Every Section", lambda: self._fold(lambda _t: True))
+        self._popup(m, pos)
+
+    def _popup(self, menu, pos) -> None:
+        menu.exec(pos)
+
+    def _fold(self, keep) -> None:
+        for i in range(self.nav.topLevelItemCount()):
+            sec = self.nav.topLevelItem(i)
+            sec.setExpanded(keep(sec.data(0, SECTION)))
+
+    def toggle_family(self, *_a) -> None:
+        look.set_setting("navigator/family", self.a_family.isChecked())
+        self.side.family_box.setVisible(self.a_family.isChecked())
+
+    def toggle_side(self, *_a) -> None:
+        self.side.setVisible(self.a_side.isChecked() and self.doc is not None)
+
+    def _zoom_chosen(self, k: float) -> None:
+        """0: fit the page to the window."""
+        v = self.current_view()
+        if hasattr(v, "set_zoom"):
+            v.set_zoom(k or None)
+
+    def _zoom_by(self, f: float) -> None:
+        v = self.current_view()
+        k = v.zoom_scale() if hasattr(v, "zoom_scale") else None
+        if k:
+            v.set_zoom(max(0.1, min(8.0, k * f)))
+
+    def _zoom_changed(self) -> None:
+        v = self.current_view()
+        k = v.zoom_scale() if hasattr(v, "zoom_scale") else None
+        self.bottom.show_zoom(k)
+        for a in (self.a_zoom_in, self.a_zoom_out, self.a_zoom_fit):
+            a.setEnabled(k is not None)
+
+    # ------------------------------------------------ toolbar commands
+    def quick_analysis(self, key: str) -> None:
+        """One of the analyses with a button of its own: straight to its parameters."""
+        table = self._analyzed_table()
+        choice = catalog.by_key(key)
+        if table is None or table.kind not in choice.kinds:
+            return
+        sets = list(range(len(table.datasets)))
+        d = ParametersDialog(choice, table, sets, parent=self)
+        if self._exec(d):
+            try:
+                self.analyze(table, key, d.values(), sets)
+            except ValueError as e:
+                self._select_after = None
+                QMessageBox.warning(self, APP_NAME, f"The analysis was not created: {e}")
+
+    def delete_sheet(self) -> bool:
+        """Delete the shown graph, layout or analysis made in Refract (Undo brings it back)."""
+        ref = self._current_ref() if self.doc is not None else None
+        return bool(ref) and self.doc.delete_sheet(*ref)
+
+    def _layout_menus(self) -> None:
+        from .layout_view import PAGES
+
+        m = QMenu("Page Size", self)
+        for name, size in PAGES.items():
+            m.addAction(name, lambda s=size: self._layout_page(s))
+        self.a_page.setMenu(m)
+        self.add_graph_menu = QMenu("Add a Graph", self)
+        self.add_graph_menu.aboutToShow.connect(self._fill_add_graph)
+        self.a_add_graph.setMenu(self.add_graph_menu)
+
+    def _layout_view(self) -> NativeLayoutView | None:
+        v = self.current_view()
+        return v if isinstance(v, NativeLayoutView) else None
+
+    def _fill_add_graph(self) -> None:
+        self.add_graph_menu.clear()
+        v = self._layout_view()
+        for ref, title in self.doc.graph_refs() if v is not None else []:
+            self.add_graph_menu.addAction(title or "(untitled)", lambda r=ref: v.add_graph(r))
+
+    def _layout_page(self, size) -> None:
+        v = self._layout_view()
+        if v is not None:
+            self.doc.set_layout(v.nl, "Page size", width=size[0], height=size[1])
+
+    def _arrange_columns(self, n: int | None) -> None:
+        v = self._layout_view()
+        if v is not None:
+            self.doc.arrange_layout(v.nl, n or v.cols.value())
+
+    def _symbol_menu(self) -> None:
+        m = QMenu("Insert Symbol", self)
+        g = m.addMenu("Greek")
+        for ch in GREEK:
+            g.addAction(ch, lambda c=ch: self.insert_symbol(c))
+        for title, chars in zip(("Capital Greek", "Mathematics", "Units and Marks", "Arrows"), SYMBOLS, strict=True):
+            sub = m.addMenu(title)
+            for ch in chars:
+                sub.addAction(ch, lambda c=ch: self.insert_symbol(c))
+        self.a_symbols.setMenu(m)
+
+    def insert_symbol(self, ch: str) -> bool:
+        """Into the text being edited; else after the selected text; else as a new text."""
+        v = self._graph_view()
+        if v is None:
+            return False
+        if v.canvas.editor is not None:
+            v.canvas.editor.insert(ch)
+            return True
+        key = v.selected_text()
+        item = v.canvas.item(key) if key and v.text_state() is not None else None
+        if item is not None and key != "legend":
+            return v.change_text(key, text=(item.text or "") + ch)
+        return v.add_text(ch) is not None
+
+    def add_boxed_text(self) -> bool:
+        """A rectangle in the middle of the plot with a text in it, opened for typing."""
+        from ..render import formatting
+
+        v = self._graph_view()
+        if v is None:
+            return False
+        left, top, right, bottom = v.canvas.lay.plot
+        x, y = (right - left) / 2, (bottom - top) / 2
+        fmt, _key = formatting.add_shape(v.current_format(), "rect", x - 30, y - 10, x + 30, y + 10)
+        fmt, key = formatting.add_note(fmt, x, y - 8, "Text")
+        v._edit_next = key
+        return v.set_format(fmt)
+
+    def _fill_text_colors(self) -> None:
+        from . import color_menu
+
+        self.text_colors.clear()
+        v = self._graph_view()
+        key = v.selected_text() if v is not None else None
+        if key is not None:
+            color_menu.build(self.text_colors, None, lambda c: v.change_text(key, color=c))
 
     def _modified_changed(self, _modified: bool) -> None:
         self._update_title()
@@ -432,6 +739,16 @@ class MainWindow(QMainWindow):
         return out
 
     # slots: bound methods, never lambdas holding self (they crash Qt's teardown)
+    def settle(self) -> None:
+        """Take in what is being typed: in a cell, on a graph, in the Format panel, in a floating note. Before a save,
+        before the project is closed, and before any change (refract.ui.document.UndoStack)."""
+        if self.doc is None:
+            return
+        v = self.current_view()
+        if hasattr(v, "settle"):
+            v.settle()
+        self.keep_notes()
+
     def undo(self) -> None:
         if self.doc is not None:
             self.doc.undo.undo()
@@ -451,7 +768,8 @@ class MainWindow(QMainWindow):
         if items:
             cur = self.nav.currentItem()
             k = items.index(cur) if cur in items else -1
-            self.nav.setCurrentItem(items[max(0, min(len(items) - 1, k + d))])
+            to = items[max(0, min(len(items) - 1, k + d))]
+            self._show_item(to) if to is cur else self.nav.setCurrentItem(to)
 
     # --------------------------------------------------------------- views
     def _view(self, key: str, i: int):
@@ -476,6 +794,8 @@ class MainWindow(QMainWindow):
                 v = Message(f"Unknown sheet {key}")
             self.views[(key, i)] = v
             self.stack.addWidget(v)
+            if hasattr(v, "zoomChanged"):
+                v.zoomChanged.connect(self._zoom_changed)
         ref = key, i
         if ref in self.stale:
             v.refresh()
@@ -505,49 +825,108 @@ class MainWindow(QMainWindow):
         else:
             self.stale.add(ref)
 
+    def _new_in(self, label: str) -> None:
+        {"Data Tables": self.new_table_dialog, "Results": self.analyze_dialog, "Graphs": self.new_graph,
+         "Layouts": self.new_layout}[label]()
+
     def _nav_clicked(self, item, _col=0) -> None:
-        """The navigator's "New …" entries, and its Results heading: with the
-        table shown and no analysis of it yet, Analyze opens by itself."""
+        """A sheet, a "New …" entry, or a heading: all sheets of that kind side
+        by side. The Results heading, with a table shown that has no analysis
+        yet, opens Analyze."""
         if self.doc is None or item is None:
             return
-        new = item.data(0, ROLE + 2)
+        new = item.data(0, NEW)
         if new:
             back = self._last_item
-            {"Data Tables": self.new_table_dialog, "Results": self.analyze_dialog, "Graphs": self.new_graph,
-             "Layouts": self.new_layout}[new]()
+            self._new_in(new)
             if self.nav.currentItem() is item and back is not None:
                 self.nav.setCurrentItem(back)
             return
-        if item.data(0, ROLE + 1) == "Results":
+        if item.data(0, ROLE):
+            if self._gallery is not None and item is self.nav.currentItem():
+                self._show_item(item)
+            return
+        label = item.data(0, SECTION)
+        if label == "Results":
             t = self._analyzed_table()
             if t is not None and not any((self.doc.source_of(a) or (None,))[0] is t for a in self.doc.project.analyses):
                 self.analyze_dialog()
+                return
+        if label:
+            self.show_gallery(True, label)
 
     def _show_item(self, item, _prev=None) -> None:
-        if item is not None and item.data(0, ROLE + 2):
+        if item is not None and item.data(0, NEW):
             return  # a "New …" entry: handled on click
-        if item is not None and item.data(0, ROLE):
-            self._last_item = item
         ref = item.data(0, ROLE) if item is not None else None
         if not ref or self.doc is None:
             return
+        self.settle()
+        self._last_item = item
+        self._shown_sheet = self.doc.sheet(*ref)
         v = self._view(*ref)
         self.stack.setCurrentWidget(v)
+        self._close_gallery()
         self._update_actions(v)
-        kind = {"tables": "Data table", "infos": "Info", "results": "Results", "graphs": "Graph",
-                "ngraphs": "Graph made in Refract", "layouts": "Layout (preview)", "nlayouts": "Layout made in Refract"}
-        self.statusBar().showMessage(f"{self.doc.name} · {kind[ref[0]]}")
+        self._show_family()
+        self._show_notes()
+        kind = look.SHEET_ICONS[ref[0]]
+        self.bottom.show_sheet(kind, dict(self._sections())[dict(SECTIONS)[kind]], ref)
+        self.statusBar().clearMessage()
+
+    def _sheet_actions_off(self) -> None:
+        """No project: nothing to analyze, arrange, draw on or zoom."""
+        for a in (*self.a_fits.values(), self.a_delete_sheet, self.a_front, self.a_back, self.a_grid, self.a_page,
+                  self.a_align, self.a_spread, self.a_add_graph, self.a_edit_layout, self.a_background, self.a_shapes, self.a_stars,
+                  self.a_symbols, self.a_boxed, self.a_magic, self.a_colors, self.a_graph_type, self.a_add_text,
+                  self.a_copy_graph, self.a_print, self.a_template, self.a_highlight, self.a_freeze, self.a_note, self.a_lock,
+                  self.a_group, self.a_ungroup, self.a_resize, self.a_letters, self.a_risk, self.a_info,
+                  *self.a_tools.values()):
+            a.setEnabled(False)
+        self._update_clipboard()
+        self._show_notes()
+        self._text_controls(None)
+        self._show_family()
+        self.bottom.show_sheet("", [], None)
+        self.bottom.stand("")
+        self._zoom_changed()
 
     def _update_actions(self, v) -> None:
         """The commands that depend on the shown sheet: run when a sheet is
         shown and whenever the shown graph is redrawn (its type chosen, ...)."""
         if v is not self.current_view():
             return
+        ref = self._current_ref()
+        if ref is not None and self._gallery is None:
+            self.bottom.stand(getattr(v, "status", "") or KIND_TEXT[ref[0]])
+        self._zoom_changed()
+        table = self._analyzed_table()
+        for key, a in self.a_fits.items():
+            a.setEnabled(table is not None and table.kind in catalog.by_key(key).kinds)
+        self.a_delete_sheet.setEnabled(ref is not None and self.doc is not None and self.doc.can_delete(*ref))
+        layout = self._layout_view() is not None
+        for a in (self.a_page, self.a_add_graph):
+            a.setEnabled(layout)
+        self._update_arrange(v)
+        self._update_clipboard()
+        self._update_sheet_marks()
+        self.a_edit_layout.setEnabled(isinstance(v, PrismLayoutView) and v.graph is not None)
         self.a_export.setEnabled(hasattr(v, "export") and getattr(v, "graph", None) is not None)
         self.a_new_graph.setEnabled(self._analyzed_table() is not None)
         for a in (self.a_format_graph, self.a_format_axes, self.a_magic, self.a_template, self.a_colors,
-                  self.a_add_text, self.a_copy_graph, self.a_print, *self.a_tools.values()):
+                  self.a_background, self.a_stars):
             a.setEnabled(self._shown_native() is not None)
+        for a in (self.a_add_text, self.a_copy_graph, self.a_info, self.a_shapes, self.a_symbols, self.a_boxed,
+                  *self.a_tools.values()):  # on a pie too
+            a.setEnabled(self._graph_view() is not None)
+        shown = self._shown_native()
+        family = shown.graph.family if shown is not None else ""
+        self.a_letters.setEnabled(family in ("column", "grouped"))
+        self.a_risk.setEnabled(family == "survival")
+        self.a_risk.setChecked(family == "survival" and shown.graph.risk is not None)
+        from . import printing
+
+        self.a_print.setEnabled(printing.printable(v))
         self._tool_changed(getattr(v, "tool", None))
         self._text_controls(v if isinstance(v, GraphView) else None)
         self.a_graph_type.setEnabled(isinstance(v, NativeGraphView))
@@ -621,6 +1000,25 @@ class MainWindow(QMainWindow):
             except ValueError as e:
                 QMessageBox.warning(self, APP_NAME, f"The parameters were not changed: {e}")
 
+    def _where_now(self, ref):
+        """The shown sheet's place after sheets were added or taken away before it."""
+        sheet = self._shown_sheet
+        if ref is None or sheet is None:
+            return ref
+        p = self.doc.project
+        sheets = {"tables": p.tables, "infos": p.infos, "results": p.analyses, "graphs": p.graphs,
+                  "ngraphs": p.native_graphs, "layouts": p.layouts, "nlayouts": p.native_layouts}[ref[0]]
+        return next(((ref[0], i) for i, s in enumerate(sheets) if s is sheet), ref)
+
+    def _gallery_changed(self, _index: int) -> None:
+        """A change or an undo while all sheets of a section are shown: show them as they are now."""
+        if self._gallery is not None and self.doc is not None:
+            QTimer.singleShot(0, self._redraw_gallery)
+
+    def _redraw_gallery(self) -> None:
+        if self._gallery is not None and self.doc is not None:
+            self.show_gallery(True, self._gallery.section)
+
     def _sheets_changed(self) -> None:
         cur = self.nav.currentItem()
         ref = cur.data(0, ROLE) if cur is not None else None
@@ -630,7 +1028,7 @@ class MainWindow(QMainWindow):
             self._drop_view(key)
         for key in [k for k in self.views if k[0] in ("results", "ngraphs", "nlayouts")]:  # indices may have moved
             self._drop_view(key)
-        want, self._select_after = self._select_after or ref, None
+        want, self._select_after = self._select_after or self._where_now(ref), None
         for key, lst in (("results", self.doc.project.analyses), ("ngraphs", self.doc.project.native_graphs),
                          ("nlayouts", self.doc.project.native_layouts)):
             n = len(lst)
@@ -684,6 +1082,8 @@ class MainWindow(QMainWindow):
 
     def format_object(self, kind: str, index: int | None = None) -> bool:
         """Double-click on a graph object: the dialog and page that format it."""
+        if kind == "letters":
+            return self.letters_dialog()
         if kind in ("x", "y"):
             return self.format_axes_dialog(kind)
         if kind == "set":
@@ -697,11 +1097,16 @@ class MainWindow(QMainWindow):
 
     def _text_controls(self, view) -> None:
         """The Text group follows the selected text object of the shown graph."""
-        state = view.text_state() if view is not None and view is self._graph_view() else None
+        shown = view is not None and view is self._graph_view()
+        state = view.text_state() if shown else None
         on = state is not None
+        self._update_text_commands(view if shown else None, state)
+        if shown:  # what is chosen on the graph changed
+            self._update_arrange(view)
+            self._update_clipboard()
         for w in (self.font_box, self.size_box):
             w.setEnabled(on)
-        for a in (self.a_bold, self.a_italic, self.a_underline, self.a_bigger, self.a_smaller):
+        for a in (self.a_bold, self.a_italic, self.a_underline, self.a_bigger, self.a_smaller, self.a_text_color):
             a.setEnabled(on)
         if not on:
             for a in (self.a_bold, self.a_italic, self.a_underline):
@@ -716,7 +1121,13 @@ class MainWindow(QMainWindow):
         v = self._graph_view()
         if v is None or v.selected_text() is None:
             return False
-        return v.change_text(v.selected_text(), **values)
+        key = v.selected_text()
+        if v.canvas.editor is not None:  # the text being typed: what was typed is kept, and typing goes on
+            v.canvas.finish_edit(True)
+            v._edit_next = key
+        done = v.change_text(key, **values)
+        v._edit_next = None
+        return done
 
     def _size_chosen(self, text: str) -> None:
         try:
@@ -768,7 +1179,6 @@ class MainWindow(QMainWindow):
 
     def _palette_menu(self):
         """The toolbar's palette: every drawing tool as an icon, in Shapes, Lines and Lines with text."""
-        from PySide6.QtCore import QSize
         from PySide6.QtWidgets import (
             QGridLayout,
             QLabel,
@@ -970,7 +1380,7 @@ class MainWindow(QMainWindow):
 
     def _magic_examples(self, target_view) -> list[tuple[str, object, dict]]:
         """The project's other graphs that can be drawn, with their styles."""
-        from ..render import magic, native
+        from ..render import magic
         from ..render import qt as Q
 
         out = []
@@ -991,7 +1401,7 @@ class MainWindow(QMainWindow):
             if isinstance(target_view, NativeGraphView) and target_view.ng is ng:
                 continue
             try:
-                gr = native.graph(p, ng, self.doc.results, self.doc.source_of)
+                gr = self.doc.native_graph(ng)
             except Exception:  # noqa: BLE001, S112
                 continue
             if gr.family == "pie":
@@ -1051,13 +1461,6 @@ class MainWindow(QMainWindow):
             if isinstance(v, GraphView):
                 yield v
 
-    def _clipboard(self, what: str) -> None:
-        v = self.current_view()
-        if isinstance(v, TableSheet):
-            v.actions_[what].trigger()
-        elif isinstance(v, GraphView) and what == "copy":
-            self.copy_graph()
-
     def copy_graph(self) -> bool:
         """The shown graph on the clipboard as a picture (300 dpi)."""
         from PySide6.QtWidgets import QApplication
@@ -1075,28 +1478,10 @@ class MainWindow(QMainWindow):
         return True
 
     def print_sheet(self) -> bool:
-        """Print the shown graph on its page (as the sheet shows it)."""
-        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+        """Print the shown sheet (refract.ui.printing)."""
+        from . import printing
 
-        from ..render import qt as Q
-
-        v = self.current_view()
-        if not isinstance(v, GraphView) or v.graph is None:
-            return False
-        printer = QPrinter(QPrinter.HighResolution)
-        if QPrintDialog(printer, self).exec() != QPrintDialog.Accepted:
-            return False
-        from PySide6.QtGui import QPainter
-
-        p = QPainter(printer)
-        r = printer.pageRect(QPrinter.DevicePixel)
-        lay = v.canvas.lay
-        k = min(r.width() / lay.width, r.height() / lay.height, printer.resolution() / 72)
-        p.translate(r.x() + (r.width() - lay.width * k) / 2, r.y() + (r.height() - lay.height * k) / 2)
-        p.scale(k, k)
-        Q.draw(p, v.graph, lay)
-        p.end()
-        return True
+        return printing.run(self, self.current_view())
 
     def _native_changed(self, ng) -> None:
         for ref, view in list(self.views.items()):
@@ -1122,6 +1507,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ layouts
     def new_layout(self) -> None:
         """A Refract layout, with the shown graph on it when one is shown."""
+        if self.doc is None:
+            return
         v = self.current_view()
         refs = []
         if isinstance(v, NativeGraphView):
@@ -1131,22 +1518,25 @@ class MainWindow(QMainWindow):
         self._select_after = ("nlayouts", len(self.doc.project.native_layouts))
         self.doc.add_layout(refs=refs)
 
+    def edit_layout(self) -> None:
+        """The shown Prism layout as an editable Refract layout beside it."""
+        v = self.current_view()
+        if isinstance(v, PrismLayoutView):
+            self.copy_prism_layout(v.index)
+
     def copy_prism_layout(self, index: int) -> None:
         self._select_after = ("nlayouts", len(self.doc.project.native_layouts))
         self.doc.copy_prism_layout(index)
 
-    def toggle_families(self, on: bool | None = None) -> None:
-        """Group the navigator by family (the checkable action passes its new state)."""
-        self.by_family = self.a_families.isChecked() if on is None else bool(on)
-        self.a_families.setChecked(self.by_family)
-        look.set_setting("navigator/families", self.by_family)
-        if self.doc is not None:
-            cur = self.nav.currentItem()
-            self._fill_navigator(select=cur.data(0, ROLE) if cur is not None else None)
-
     def _analysis_changed(self, a) -> None:
+        from ..render import from_prism
+
         src = self.doc.source_of(a) if self.doc is not None else None
         self._refresh_native(src[0] if src else None)
+        for ref in list(self.views):  # the file's graphs of its results
+            if self.doc is not None and ref[0] == "graphs" and any(x is a for x in from_prism.source_analyses(
+                    self.doc.project, ref[1], self.doc.archive)):
+                self._invalidate(ref)
 
     def _table_edited(self, table) -> None:
         from ..render import from_prism
@@ -1178,6 +1568,7 @@ class MainWindow(QMainWindow):
         """True when it is fine to drop the current document."""
         if self._busy:
             return False
+        self.settle()
         if self.doc is None or not self.doc.modified:
             return True
         r = QMessageBox.question(self, APP_NAME, f"Save changes to {self.doc.name}?",
@@ -1209,16 +1600,17 @@ class MainWindow(QMainWindow):
         if self.maybe_save():
             self.set_document(None)
 
-    def _fill_recent(self) -> None:
-        self.recent_menu.clear()
+    def _fill_recent(self, menu=None) -> None:
+        menu = menu if isinstance(menu, QMenu) else self.recent_menu
+        menu.clear()
         files = look.recent_files()
         for f in files:
-            a = self.recent_menu.addAction(os.path.basename(f))
+            a = menu.addAction(os.path.basename(f))
             a.setData(f)
             a.setToolTip(f)
             a.triggered.connect(self._recent_chosen)
         if not files:
-            self.recent_menu.addAction("(none)").setEnabled(False)
+            menu.addAction("(none)").setEnabled(False)
 
     def _recent_chosen(self) -> None:
         a = self.sender()
@@ -1313,6 +1705,7 @@ class MainWindow(QMainWindow):
     def save(self) -> bool:
         if self.doc is None:
             return False
+        self.settle()
         if self.doc.path is None:
             return self.save_as_dialog()
         if not self.doc.can_save():
@@ -1335,6 +1728,7 @@ class MainWindow(QMainWindow):
         self._saved_message(touched)
         if path:
             look.add_recent(path)
+            self._refresh_native(None)  # texts linked to the project's name
         self._update_title()
         return True
 
@@ -1365,6 +1759,7 @@ class MainWindow(QMainWindow):
     def save_as_dialog(self, prism_only: bool = False) -> bool:
         if self.doc is None or not self.doc.can_save():
             return False if self.doc is None else self.save()
+        self.settle()
         base = os.path.splitext(self.doc.path)[0] if self.doc.path else ""
         if self.doc.is_pzfx and not prism_only:
             filters = f"{PZFX_FILTER};;{PRISM_FILTER}"

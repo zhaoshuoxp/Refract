@@ -113,7 +113,9 @@ def read_layouts(arc: ZipArchive, project: Project) -> list[NativeLayout]:
                 box = [float(i[k]) for k in ("x", "y", "w", "h")]
                 if not all(math.isfinite(v) for v in box) or box[2] <= 0 or box[3] <= 0:
                     raise ValueError
-                items.append(LayoutItem(str(i["graph"]), *box))
+                group = i.get("group")
+                items.append(LayoutItem(str(i["graph"]), *box, i.get("locked") is True,
+                                        group if isinstance(group, int) and group > 0 else 0))
             except (KeyError, TypeError, ValueError):
                 bad += 1
         nl = NativeLayout(lay["title"] if isinstance(lay.get("title"), str) else "Layout", size(lay.get("width", 612), 612.0),
@@ -129,7 +131,8 @@ def read_layouts(arc: ZipArchive, project: Project) -> list[NativeLayout]:
 def dumps_layouts(layouts: list[NativeLayout]) -> bytes:
     body = {"version": VERSION, "layouts": [
         {"title": lay.title, "width": lay.width, "height": lay.height, "uid": lay.uid,
-         "items": [{"graph": i.graph, "x": round(i.x, 3), "y": round(i.y, 3), "w": round(i.w, 3), "h": round(i.h, 3)}
+         "items": [{"graph": i.graph, "x": round(i.x, 3), "y": round(i.y, 3), "w": round(i.w, 3), "h": round(i.h, 3),
+                    **({"locked": True} if i.locked else {}), **({"group": i.group} if i.group else {})}
                    for i in lay.items]} for lay in layouts]}
     return (json.dumps(body, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
 

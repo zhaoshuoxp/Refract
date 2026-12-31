@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize, special, stats
 
+from ._scipy import optimize, special, stats
 from .numeric import no_spread, reference
 
 

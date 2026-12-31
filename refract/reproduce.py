@@ -43,7 +43,8 @@ def _dataset(d: dict, subcolumns: list[list[str]], moved: dict[int, int] | None 
         attrs = {(s, moved.get(r, r)): v for (s, r), v in attrs.items()}
     return DataSet(d["title"], subcolumns, role=d.get("role", "Y"), format=d.get("format"), uid=d.get("uid"),
                    cell_attributes=attrs, generated=d.get("generated"),
-                   formula=d.get("formula"), decimals=d.get("decimals"), variable=d.get("variable"))
+                   formula=d.get("formula"), decimals=d.get("decimals"), variable=d.get("variable"),
+                   clock=d.get("clock"))
 
 
 def _same_cell(a: str, b: str) -> bool:
@@ -141,14 +142,14 @@ def load_table(spec: dict, csv_path: str) -> DataTable:
 def compute(table: DataTable, analyses: list[dict]) -> list[dict]:
     """Each analysis' results, as the app computes them (Document.results)."""
     from .stats import inputs
+    from .stats.errors import message
 
     out = []
     for a in analyses:
         try:
             r = inputs.run(a["class"], a["content"], table, a["sets"])
         except Exception as e:  # noqa: BLE001 - written as the app shows it
-            r = {"error": f"{type(e).__name__}: {e}" if not isinstance(e, NotImplementedError)
-                 else f"not computed by Refract yet ({e})"}
+            r = {"error": message(e)}
         out.append(r)
     return out
 

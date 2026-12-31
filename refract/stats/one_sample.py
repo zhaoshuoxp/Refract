@@ -9,8 +9,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .descriptive import describe
 from .numeric import entered_differences, moments, reference
 from .two_sample import WILCOXON_EXACT_MAX, no_spread
@@ -85,6 +85,9 @@ def wilcoxon_signed_rank(x, mu: float, alpha: float = 0.05, pratt: bool = True) 
     desc = {k: desc_all[k] for k in ("n", "minimum", "firstQuartile", "median", "thirdQuartile", "maximum") if k in desc_all}
     if n < 3:
         return {"wilcoxonTestModel": {"status": "VALID", "wilcoxonTest": {"status": "TOO_FEW_POINTS"}},
+                "descriptiveStatistics": desc}
+    if zeros == n:  # as Prism stores it: no test when every value is the hypothetical one
+        return {"wilcoxonTestModel": {"status": "VALID", "wilcoxonTest": {"status": "EQUAL_VALUES"}},
                 "descriptiveStatistics": desc}
     if pratt:
         r = stats.rankdata(np.abs(d))

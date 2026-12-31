@@ -1,2 +1,3 @@
 entry,variant,path,kind,old,new,evidence
 # example: t_test,default,/unpairedTTestModel/*,numeric,,,"H09 fix abc1234: sufficient statistics (docs/testing.md)"
+row_stats,stat=ME*_WITH_*,/_tables/Result/rows*,numeric,,,"0.9: a table of a value with its limits holds the limits, as Prism shows and exports them (docs/format/findings.md, E-limits); the file keeps the distances"

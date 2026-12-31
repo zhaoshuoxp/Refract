@@ -8,8 +8,8 @@ import itertools
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .contingency import clopper_pearson, wilson, wilson_brown
 from .logistic import roc_area_groups
 

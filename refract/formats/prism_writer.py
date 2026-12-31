@@ -17,9 +17,19 @@ import copy
 import csv
 import io
 import json
+from dataclasses import replace
 from itertools import islice, zip_longest
 
-from ..model.document import DataSet, DataTable, Project, subcolumns_for, to_number
+from ..model import dates
+from ..model.document import (
+    LIMITS,
+    DataSet,
+    DataTable,
+    Project,
+    distances_of,
+    subcolumns_for,
+    to_number,
+)
 from . import bundle as B
 from . import bundle_builder as BB
 from . import cellmeta
@@ -38,6 +48,32 @@ def _columns(t: DataTable) -> list[list[str]]:
     for d in t.datasets:
         cols.extend(d.subcolumns)
     return cols
+
+
+def stored(t: DataTable) -> DataTable:
+    """The table with the values the file holds (limits as their distances from the value, dates and times in
+    Prism's own form)."""
+    t = _with_stored_dates(t)
+    if t.data_format != LIMITS:
+        return t
+    return replace(t, datasets=[replace(d, subcolumns=distances_of(d.subcolumns)) for d in t.datasets])
+
+
+def _with_stored_dates(t: DataTable) -> DataTable:
+    kind = dates.kind_of(t.x.format, t.x.raw) if t.x is not None and t.x.generated is None else None
+    if kind is None:
+        return t
+    return replace(t, x=replace(t.x, subcolumns=[[dates.stored_cell(kind, c) for c in col] for col in t.x.subcolumns]))
+
+
+def settle_dates(t: DataTable) -> None:
+    """A table of another origin whose X are dates or times, about to be written: its cells and how they become
+    numbers in the form a .prism file has them, so the numbers stay the same."""
+    clock = t.x_clock()
+    if clock is not None:
+        t.x.subcolumns = _with_stored_dates(t).x.subcolumns
+        t.x.format = "timeSpan" if not clock.dates else "date" if len(t.x.subcolumns) < 2 else "date_se"
+        t.x.clock = clock.settings(t.x.subcolumns[0])
 
 
 def _rows(t: DataTable):
@@ -138,7 +174,7 @@ def _shape(t: DataTable) -> tuple:
 
 
 def table_changed(arc: ZipArchive, t: DataTable) -> bool:
-    current = read_table(arc, t.sheet_uid, [])
+    current, t = read_table(arc, t.sheet_uid, []), _with_stored_dates(t)
     if current.n_rows != t.n_rows or _meta(current) != _meta(t) or _shape(current) != _shape(t):
         return True
     if _columns(current) == _columns(t):
@@ -196,9 +232,13 @@ def _structure(arc: ZipArchive, t: DataTable) -> list[str]:
         if d.uid is None or not arc.has(f"data/sets/{d.uid}.json"):  # new (or redone after a save removed it)
             d.uid = d.uid or BB.new_uid()
             cells = [[_cell(c) for c in (sc + [""] * t.n_rows)[: t.n_rows]] for sc in d.subcolumns]
-            j = BB.dataset_json(t.kind, t.data_format, k, BB.DataSet(d.title or "", cells), t.n_rows, d.uid, fen)
-            d.fen, d.raw = fen, j
-            fen += 1
+            if d.raw and d.raw.get("uid") == d.uid and d.fen is not None and d.fen not in BB.set_fens(arc):
+                j = d.raw  # removed by a save and brought back: the one it was (graphs name it by its fen id)
+                fen = max(fen, d.fen + 1)
+            else:
+                j = BB.dataset_json(t.kind, t.data_format, k, BB.DataSet(d.title or "", cells), t.n_rows, d.uid, fen)
+                d.fen, d.raw = fen, j
+                fen += 1
             BB._put(arc, f"data/sets/{d.uid}.json", BB.prismjson.dumps(j))
             touched.append(f"data/sets/{d.uid}.json")
     new = [d.uid for d in t.datasets]
@@ -229,7 +269,7 @@ def write_table(arc: ZipArchive, t: DataTable) -> list[str]:
             raise ValueError(f"{t.title}: X column count does not match the saved table format")
     touched = _structure(arc, t)
     base = f"data/tables/{t.table_uid}"
-    BB._put(arc, f"{base}/data.csv", write_csv(_rows(t)))
+    BB._put(arc, f"{base}/data.csv", write_csv(_rows(stored(t))))
     touched.append(f"{base}/data.csv")
     ncols = len(_columns(t)) if t.n_rows else t.column_count()
     if arc.has(f"{base}/content.json"):
@@ -271,7 +311,7 @@ def save_project(src: str | bytes, project: Project, out_path: str | None = None
     return out, touched
 
 
-def update_project(arc: ZipArchive, project: Project) -> list[str]:
+def update_project(arc: ZipArchive, project: Project, keep=()) -> list[str]:
     from . import analysis_writer as AW
 
     touched: list[str] = []
@@ -281,7 +321,7 @@ def update_project(arc: ZipArchive, project: Project) -> list[str]:
             touched += write_table(arc, t)
             changed.add(t.sheet_uid)
     if changed:
-        stale, more = AW.empty_stale(arc, AW.readers_of(arc, changed))
+        stale, more = AW.empty_stale(arc, AW.readers_of(arc, changed), keep)
         touched += more
         for a in project.analyses:
             if a.uid in stale and "content" in a.results:
@@ -309,8 +349,16 @@ def spec_of(t: DataTable) -> BB.TableSpec:
         cells = t.row_titles.subcolumns[0] if t.row_titles.subcolumns else []
         rows = [(cells[r] if r < len(cells) and cells[r].strip() else None) for r in range(n)]
     x = col(t.x.subcolumns[0]) if t.x is not None and t.x.subcolumns else None
-    return BB.TableSpec(t.title, t.kind, t.data_format, sets, rows, t.x.title if t.x is not None else None,
+    spec = BB.TableSpec(t.title, t.kind, t.data_format, sets, rows, t.x.title if t.x is not None else None,
                         x, t.replicates, t.x.decimals if t.x is not None else None)
+    clock = t.x_clock()
+    if clock is not None:
+        columns = [[c or None for c in (*x_col, *[""] * n)][:n] for x_col in _with_stored_dates(t).x.subcolumns]
+        spec.x_values = columns[0]
+        spec.x_format = "timeSpan" if not clock.dates else "date" if len(columns) < 2 else "date_se"
+        spec.x_ends = columns[1] if spec.x_format == "date_se" else None
+        spec.x_clock = clock.settings(t.x.subcolumns[0])
+    return spec
 
 
 def adopt(t: DataTable, arc: ZipArchive, sheet_uid: str) -> None:
@@ -336,7 +384,7 @@ def forget(t: DataTable) -> None:
 def x_error_dropped(t: DataTable) -> bool:
     """True for a table whose X holds error values next to the X values (a
     .pzfx XFormat="error" table): a bundle written here holds X values only."""
-    return t.x is not None and t.x.generated is None and len(t.x.subcolumns) > 1
+    return t.x is not None and t.x.generated is None and len(t.x.subcolumns) > 1 and t.x_clock() is None
 
 
 def insert_new_table(arc: ZipArchive, t: DataTable, notes: list[str] | None = None) -> str:

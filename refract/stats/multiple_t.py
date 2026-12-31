@@ -14,9 +14,9 @@ import math
 from fractions import Fraction
 
 import numpy as np
-from scipy import stats
 
 from . import two_sample as T2
+from ._scipy import stats
 from .multiple_comparisons import _bky_qvalues, _holm_sidak, sidak
 from .numeric import differences_no_spread, moments, reference
 
@@ -170,6 +170,10 @@ def wilcoxon(a, b, sign: int) -> dict:
         return {"key": "wilcoxonTestModel", "test": "wilcoxonTest", "status": "TOO_FEW_POINTS", "p": None,
                 "fields": {"signedRanksSum": U, "positiveRanksSum": U, "negativeRanksSum": U, "n": len(d),
                            "tieCount": 0}}  # Prism reports 0 here
+    if not d.any():  # Prism: no P value, and the row is left out of the correction for multiple comparisons
+        return {"key": "wilcoxonTestModel", "test": "wilcoxonTest", "status": "EQUAL_VALUES", "p": None,
+                "fields": {"signedRanksSum": U, "positiveRanksSum": U, "negativeRanksSum": U, "n": len(d),
+                           "tieCount": len(d)}}
     m = T2.wilcoxon(list(x), list(y), swap=sign < 0)["wilcoxonTestModel"]["wilcoxonTest"]
     p = m["pValue"]["value"]
     if isinstance(m["pValueExact"]["value"], float):  # exact: count / 2^n

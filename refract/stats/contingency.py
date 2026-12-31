@@ -11,7 +11,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize, stats
+
+from ._scipy import optimize, special, stats
 
 
 def _p(value: float, alpha: float) -> dict:
@@ -149,7 +150,7 @@ def asymptotic_difference(x1, n1, x2, n2, z):
 
 def _nchg_pmf(a_vals, m1, n1, m2, psi):
     """Fisher's noncentral hypergeometric pmf over the support a_vals."""
-    from scipy.special import gammaln
+    gammaln = special.gammaln
 
     logc = (gammaln(m1 + 1) - gammaln(a_vals + 1) - gammaln(m1 - a_vals + 1)
             + gammaln(m2 + 1) - gammaln(n1 - a_vals + 1) - gammaln(m2 - n1 + a_vals + 1))
@@ -203,7 +204,7 @@ def fisher_rxc(table) -> float:
     Network-style enumeration column by column; prefixes with the same
     remaining row totals and probability are merged, and a node is closed
     when bounds show that all, or none, of its completions count."""
-    from scipy.special import gammaln
+    gammaln = special.gammaln
 
     t = np.asarray(table, dtype=np.int64)
     if t.shape[0] > t.shape[1]:

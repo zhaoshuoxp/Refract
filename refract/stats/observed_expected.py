@@ -23,8 +23,7 @@ from __future__ import annotations
 
 import math
 
-from scipy import stats
-
+from ._scipy import stats
 from .roc import _prop_ci
 
 
@@ -32,11 +31,23 @@ def _p(v: float, alpha: float = 0.05) -> dict:
     return {"value": float(v), "level": alpha, "isSignificant": bool(v < alpha), "state": "P_VALUE_EQUAL"}
 
 
+def _outcomes(outs: list[dict], rows: list[int]) -> list[dict]:
+    """The outcome of each row with a count: the one that names the row (rowIdx, from 1), so that a row left out
+    takes its expected value along; in order where rows were inserted or the outcomes name none."""
+    named = {o["rowIdx"] - 1: o for o in outs if isinstance(o.get("rowIdx"), int)}
+    if len(named) == len(outs) and all(r in named for r in rows):
+        return [named[r] for r in rows]
+    if len(outs) == len(rows):
+        return outs
+    return [named.get(r, {}) for r in rows] if named else outs
+
+
 def observed_expected(params: dict, columns: list) -> dict:
     data, calc = params.get("data", {}), params.get("calc", {})
     i = (data.get("datasetID") or {}).get("col", {}).get("idx", 0)
     col = columns[i] if 0 <= i < len(columns) else (columns[0] if columns else [])
-    obs = [float(v) for v in col if v is not None and math.isfinite(v)]
+    at = [r for r, v in enumerate(col) if v is not None and math.isfinite(v)]
+    obs = [float(col[r]) for r in at]
     # counts: whole numbers of zero or more, not all zero (verified, Prism 11.1, E-audit4: -1 and 1.5 are
     # INVALID_INPUT_DATA_DS_INVALID_VALUES, 0 and 0 INVALID_INPUT_DATA_DS_VALUES_SUM_TO_ZERO)
     if any(o < 0 or o != math.floor(o) for o in obs):
@@ -45,7 +56,7 @@ def observed_expected(params: dict, columns: list) -> dict:
         return {"status": {"error": "INVALID_INPUT_DATA_DS_ONE_VALUE", "warning": []}}
     if not any(obs):
         return {"status": {"error": "INVALID_INPUT_DATA_DS_VALUES_SUM_TO_ZERO", "warning": []}}
-    outs = calc.get("outcomes") or []
+    outs = _outcomes(calc.get("outcomes") or [], at)
     n = sum(obs)
     pct = data.get("expectedValuesType", "COUNTS") == "PERCENTAGES"
     exp = []
@@ -69,7 +80,7 @@ def observed_expected(params: dict, columns: list) -> dict:
     out: dict = {"status": {"error": status, "warning": []}}
     rows = {}
     for k, (o, e) in enumerate(zip(obs, exp, strict=True)):
-        rows[f"row{k}"] = {"id": {"row": {"idx": k}},
+        rows[f"row{at[k]}"] = {"id": {"row": {"idx": at[k]}},
                            "value": {"observedCount": o, "expectedCount": e, "observedPercentage": 100 * o / n,
                                      "expectedPercentage": 100 * e / n}}
     if test == "CHI_SQUARE_TEST":
@@ -90,7 +101,7 @@ def observed_expected(params: dict, columns: list) -> dict:
         z = stats.norm.ppf(0.975)
         for k, o in enumerate(obs):
             lo, hi = _prop_ci(method, round(o), m, z, 0.05)
-            rows[f"row{k}"]["value"]["ciOfObserved"] = {"lower": 100 * lo, "upper": 100 * hi, "level": 0.05}
+            rows[f"row{at[k]}"]["value"]["ciOfObserved"] = {"lower": 100 * lo, "upper": 100 * hi, "level": 0.05}
     else:
         raise NotImplementedError(f"test {test}")
     out["outcomes"] = rows

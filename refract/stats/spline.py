@@ -26,7 +26,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import interpolate
+
+from ._scipy import interpolate
 
 WINDOW = {"FINE": 1 / 20, "MEDIUM": 1 / 10, "COARSE": 1 / 5}
 

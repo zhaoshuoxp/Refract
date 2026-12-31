@@ -30,7 +30,7 @@ def _half_width(sd: float, n: int, error: str) -> float:
     if error == "sem":
         return sd / math.sqrt(n)
     if error == "ci":
-        from scipy import stats
+        from ..stats._scipy import stats
 
         return float(stats.t.ppf(0.975, n - 1)) * sd / math.sqrt(n)
     return sd
@@ -198,7 +198,11 @@ def from_table(t: DataTable, error: str = "sd", st: Style = DEFAULT, title: str 
     elif t.kind == "xy":
         g.family = "xy"
         xs = t.x_values()
-        g.x_axis = Axis(title=t.x.title if t.x is not None and t.x.title else "")
+        clock = t.x_clock()  # (start and end dates: the time between them, plain numbers of its unit)
+        g.x_axis = Axis(title=t.x.title if t.x is not None and t.x.title else "",
+                        clock=clock if t.x is not None and len(t.x.subcolumns) < 2 else None)
+        if g.x_axis.clock is not None:
+            g.x_axis.notation = "date" if g.x_axis.clock.dates else "time"
         for j, ds in enumerate(t.datasets):
             s = Series(ds.title or "", "points", [], [], symbol=SYMBOLS[j % len(SYMBOLS)])
             for r, x in enumerate(xs):
@@ -272,6 +276,9 @@ def _top_near(g: Graph, x1: float, x2: float) -> float | None:
                 vals += [v for v in ([s.ys[i]] if i < len(s.ys) else []) if v is not None]
                 vals += [v for e in (s.err_hi,) if i < len(e) for v in [e[i]] if v is not None]
                 vals += list(s.points[i]) if i < len(s.points) else []
+                if s.box and i < len(s.box) and s.box[i]:
+                    b = s.box[i]
+                    vals += [v for v in (b.get("hi"), *(y for y, _d in b.get("kde") or [])) if v is not None]
     return max(vals) if vals else None
 
 
@@ -378,9 +385,8 @@ def estimation_graph(view: DataTable, paired: bool, title: str = "", level: floa
     a right axis whose zero is group A's mean (refract.render.qt)."""
     from statistics import mean, stdev
 
-    from scipy import stats
-
     from ..model.document import to_number
+    from ..stats._scipy import stats
 
     a, b, d = view.datasets[:3]
 

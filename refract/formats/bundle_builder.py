@@ -17,6 +17,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 
+from ..model.document import LIMITS, distances_of
 from . import prismjson
 from .zipio import ZipArchive
 
@@ -104,6 +105,9 @@ class TableSpec:
     x_values: list[Value] | None = None
     replicates: int = 1
     x_decimals: int | None = None  # as DataSet.decimals
+    x_format: str = "y_single"  # or "date", "date_se" (start and end dates), "timeSpan": x_values as Prism stores them
+    x_ends: list[Value] | None = None  # date_se: the end dates
+    x_clock: dict | None = None  # their dateTimeConversion
 
     @property
     def n_rows(self) -> int:
@@ -334,15 +338,28 @@ def table_entries(t: TableSpec, sheet_fen: int, fen: int) -> tuple[str, tuple[di
     if t.kind in ("xy", "survival"):
         x_uid = new_uid()
         xs = list(t.x_values or [])
-        xset = {"@class": "DataSet", "$id": DS_SCHEMA, "uid": x_uid, "fenID": fen, "format": "y_single"}
+        xset = {"@class": "DataSet", "$id": DS_SCHEMA, "uid": x_uid, "fenID": fen, "format": t.x_format}
         if t.x_title:
             xset["title"] = t.x_title
         xset["attributes"] = ["DS_ATTR_X"]
-        xdec = t.x_decimals if t.x_decimals is not None else decimals_of(xs)
-        xset["replicates"] = [_replicate(xs, "real", ["NUMERIC", "NOTCONV"], xdec)]
+        if t.x_format == "y_single":
+            xdec = t.x_decimals if t.x_decimals is not None else decimals_of(xs)
+            xset["replicates"] = [_replicate(xs, "real", ["NUMERIC", "NOTCONV"], xdec)]
+        elif t.x_format == "timeSpan":
+            xset["replicates"] = [_replicate(xs, "timespan", ["NOTCONV"])]
+        else:
+            xset["replicates"] = [_replicate(xs, "date", ["NOTCONV"], 15)]
+            if t.x_format == "date_se":
+                end = _replicate(list(t.x_ends or []), "date", None, 15)
+                end.pop("commonAttributes")
+                xset["replicates"].append(end)
+        if t.x_clock and t.x_format != "y_single":
+            xset["dateTimeConversion"] = dict(t.x_clock)
         set_files[f"data/sets/{x_uid}.json"] = prismjson.dumps(xset)
         fen += 1
         csv_cols.append(xs)
+        if t.x_format == "date_se":
+            csv_cols.append(list(t.x_ends or []))
     ds_uids = []
     k = t.subcols_per_dataset()
     for d in t.datasets:
@@ -353,7 +370,7 @@ def table_entries(t: TableSpec, sheet_fen: int, fen: int) -> tuple[str, tuple[di
         ds = dataset_json(t.kind, t.data_format, k, d, n_rows, uid, fen)
         fen += 1
         set_files[f"data/sets/{uid}.json"] = prismjson.dumps(ds)
-        csv_cols.extend(d.subcolumns)
+        csv_cols.extend(distances_of(d.subcolumns) if t.data_format == LIMITS else d.subcolumns)
     table["dataSets"] = ds_uids
     if t.kind == "nested":  # subcolumn titles (Prism writes one per nested subcolumn)
         st_uid = new_uid()
@@ -367,7 +384,7 @@ def table_entries(t: TableSpec, sheet_fen: int, fen: int) -> tuple[str, tuple[di
         table = {**{k: v for k, v in table.items() if k != "dataSets"}, "subcolumnTitlesDataSet": st_uid,
                  "dataSets": ds_uids}
     if x_uid:
-        table["xDataSetFormat"] = "y_single"
+        table["xDataSetFormat"] = t.x_format
         table["xDataSet"] = x_uid
 
     sheet = {
@@ -423,7 +440,7 @@ def dataset_json(kind: str, data_format: str, k: int, d: DataSet, n_rows: int, u
         mean, err = d.subcolumns
         ds["replicates"] = [_replicate(mean, decimals=dec(mean)),
                             _replicate(err, "real", ["POSITIVE", "NUMERIC"], dec(err))]
-    elif data_format == "y_high_low":  # mean, plus (high), minus (low) as Prism writes them
+    elif data_format == "y_high_low":  # the value and its limits (stored as distances)
         ds["replicates"] = [_replicate(d.subcolumns[0], decimals=dec(d.subcolumns[0])),
                             _replicate(d.subcolumns[1], "real", ["NUMERIC", "USER"], dec(d.subcolumns[1])),
                             _replicate(d.subcolumns[2], decimals=dec(d.subcolumns[2]))]
@@ -434,11 +451,16 @@ def dataset_json(kind: str, data_format: str, k: int, d: DataSet, n_rows: int, u
     return ds
 
 
-def next_set_fen(arc: ZipArchive) -> int:
+def set_fens(arc: ZipArchive) -> set[int]:
+    """The fen ids of the bundle's data sets."""
     import json as _json
 
-    return max((_json.loads(arc.read(n)).get("fenID", -1) for n in arc.names()
-                if n.startswith("data/sets/") and n.endswith(".json")), default=-1) + 1
+    return {_json.loads(arc.read(n)).get("fenID", -1) for n in arc.names()
+            if n.startswith("data/sets/") and n.endswith(".json")}
+
+
+def next_set_fen(arc: ZipArchive) -> int:
+    return max(set_fens(arc), default=-1) + 1
 
 
 # ------------------------------------------------- tables in an existing bundle

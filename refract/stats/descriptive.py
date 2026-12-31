@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .numeric import Summary, moments, reference
 
 
@@ -129,7 +129,7 @@ def extras(values, level: float, calc: dict) -> dict:
     reported at that level), the harmonic mean (positive values; CI: the t interval of the
     reciprocals, inverted) and the quadratic mean (CI: the square root of the t interval of
     the squares, its lower end at least 0)."""
-    from scipy import stats
+    from ._scipy import stats
 
     x = np.asarray([v for v in values if v is not None and math.isfinite(v)], dtype=float)
     n = len(x)

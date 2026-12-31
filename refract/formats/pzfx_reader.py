@@ -15,7 +15,8 @@ import re
 import xml.etree.ElementTree as ET
 import zlib
 
-from ..model.document import DataSet, DataTable, Graph, InfoSheet, Project
+from ..model import dates
+from ..model.document import DataSet, DataTable, Graph, InfoSheet, Project, to_number
 
 YFORMAT = {
     "replicates": "y_replicates", "SD": "y_sd", "SE": "y_se", "CV": "y_cv",
@@ -151,6 +152,19 @@ def read_table(t: ET.Element) -> DataTable:
     row_titles = DataSet(None, _pad(rt_subs[:1] or [[]], n_rows), "RT", "text") if rt is not None else None
     x = DataSet(_text(_kid(xc, "Title")), _pad(x_subs, n_rows), "X", t.get("XFormat"), cell_attributes=x_attrs,
                 decimals=_decimals(xc, kind)) if xc is not None else None
+    dated = _kid(t, "XAdvancedColumn")
+    kind_x = dates.kind_of(t.get("XFormat"))
+    if x is not None and dated is not None and kind_x is not None:  # the dates or times, beside their numbers
+        cells = _subcolumns(dated)[0]
+        if kind_x == "time":  # (Prism's tables show 9:00:00 for the file's 9:00:00.000)
+            cells = [[c.removesuffix(".000") for c in col] for col in cells]
+        if cells and any(c.strip() for c in cells[0]):
+            n_rows = max(n_rows, *(len(c) for c in cells))
+            if len(cells) == 1 and _kid(t, "XColumn") is not None:
+                x.clock = dates.fitted(kind_x, cells[0], [to_number(c) for c in x_subs[0]] if x_subs else [])
+            x.subcolumns = _pad(cells, n_rows)
+            for d in [*datasets, *([row_titles] if row_titles is not None else [])]:
+                d.subcolumns = _pad(d.subcolumns, n_rows)
     del parts
     return DataTable(title=_text(_kid(t, "Title")) or "", kind=kind, data_format=data_format, datasets=datasets,
                      n_rows=n_rows, replicates=replicates, row_titles=row_titles, x=x, table_uid=t.get("ID"))

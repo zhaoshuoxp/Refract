@@ -22,6 +22,8 @@ def test_p_values_and_stars():
     assert [R.stars(p, S) for p in (0.2, 0.04, 0.009, 0.0009, 0.00009)] == ["ns", "*", "**", "***", "****"]
     apa = R.Style(p_style="P_VALUE_STYLE_APA")
     assert R.p_text(0.0123, apa) == ".012" and R.p_text(0.0002, apa) == "<.001" and R.stars(0.00009, apa) == "***"
+    full = R.Style(p_style="P_VALUE_STYLE_FULL")
+    assert R.stars(0.00009, full) == "****" and R.stars(0.0009, full) == "***"
 
 
 def test_labels():

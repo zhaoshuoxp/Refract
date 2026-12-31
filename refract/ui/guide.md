@@ -4,7 +4,7 @@ Refract makes scientific graphs and runs the statistics behind them. It opens an
 
 ## Projects and sheets
 
-A project holds **data tables**, **info sheets**, **results** (one sheet per analysis), **graphs** and **layouts**. The navigator on the left lists them by section. Click a sheet to show it. View ▸ Group Sheets by Family lists each data table with the analyses and graphs that use it.
+A project holds **data tables**, **info sheets**, **results** (one sheet per analysis), **graphs** and **layouts**. The side bar on the left lists them by section; type in its search box to find one. Click a sheet to show it. Below the list, **Family** shows the sheets that belong with the selected one: its data tables, their results, the graphs that plot them and the layouts that show those graphs. The bar at the bottom steps through the sheets, shows a whole section as pictures, and zooms.
 
 - **New project** (Ctrl+N) starts with a data table of the kind you choose.
 - **Open** (Ctrl+O) reads `.prism` and `.pzfx` files. Anything Refract could not read is reported in the status bar.
@@ -13,6 +13,14 @@ A project holds **data tables**, **info sheets**, **results** (one sheet per ana
 - **Open Recent** lists the last eight files.
 
 On macOS you can also open a project from Finder with **Open With ▸ Refract** (on Windows, from Explorer; on Linux, from the file manager once `Refract install-desktop` has been run). Installing Refract does not change which application opens these files by default.
+
+### Colours, notes and freezing
+
+The toolbar's **Sheet** group marks the shown sheet:
+
+- **Highlight the Sheet** gives it a colour in the side bar.
+- **Floating Note** puts a note over it. Drag it by its top strip, resize it at its corner, fold it with the arrow, delete it with the cross.
+- **Freeze** keeps a results sheet or a graph as it is when the data change; a snowflake marks it in the side bar. Click again to let it follow the data. In Prism a graph frozen in Refract still follows the data.
 
 ## Data tables
 
@@ -45,7 +53,10 @@ Every new table comes with a graph sheet. The first time you open it, Refract as
 - **Format Axes** (Ctrl+Shift+X) sets the range, ticks, log scale, titles and label angle of each axis.
 - Double-click a part of a graph to format that part.
 - Significance stars come from the table's first analysis with pairwise comparisons.
-- **Export** (Ctrl+E) saves the shown graph as PDF, SVG or PNG (300 dpi). Edit ▸ Copy Graph puts it on the clipboard as a picture; File ▸ Print prints it.
+- **Export** (Ctrl+E) saves the shown graph as PDF, SVG or PNG (300 dpi). Edit ▸ Copy Graph puts it on the clipboard as a picture; File ▸ Print prints the shown sheet: a graph, a layout, a data table, results or an info sheet.
+- **Resize** (the Change group) makes the graph larger or smaller, or sets its width and height.
+- **Compact Letter Display** (the Draw group) shows letters over the groups in place of brackets and stars: groups that share a letter do not differ. It needs an analysis that compares every mean with every other. Click again for the options.
+- **Number at Risk** (the Draw group) shows or hides the table under a survival graph.
 
 A graph sheet shows the graph on a Letter page, as it will print. Pinch on the trackpad (or hold Ctrl/Cmd and scroll) to zoom; scroll to move around; hold Option (Alt on Windows) and drag, or drag with the middle button, to move the page. Click the graph, or drag a box around it, to select it whole and drag it to another place on the page; the arrow keys nudge what is selected.
 
@@ -56,9 +67,11 @@ Every text on a graph is an object you can work with directly: the title, the ax
 - **Click** a text to select it (a dashed box appears). **Drag** it to move it; you see it move as you drag.
 - The first click on the legend selects the whole legend; click again to select one entry.
 - **Double-click** it, or press Return, to type over it. Return keeps the new text; Escape leaves it as it was.
-- With a text selected, the **Text** group of the toolbar changes its font, size, bold, italic and underline (or use Ctrl+B, Ctrl+I, Ctrl+U).
+- With a text selected, the **Text** group of the toolbar changes its font, size, colour, bold, italic and underline (or use Ctrl+B, Ctrl+I, Ctrl+U), raises or lowers characters, turns it, aligns its lines and sets their spacing. To raise or lower a part of a text, double-click the text and select that part first.
 - **Delete** removes a text box, or empties a title.
 - **Graph ▸ Add Text** (the Draw group) adds a text box in the middle of the plot.
+- **Insert Info** (the Write group) adds a value from the info sheet, the table or an analysis; it follows that value when it changes.
+- **Shift-click** selects several objects. The **Arrange** group aligns and distributes them, groups them so they move together, and locks them in place.
 
 Clicking the tick labels selects all of them, to change their size and style.
 
@@ -83,7 +96,7 @@ Every change is one undo step. When the project is saved as a .prism file, Prism
 
 ## Layouts
 
-Graph ▸ New Layout (Ctrl+L) places graphs on a Letter or A4 page. Drag a graph to move it and drag its corner to resize it. Layouts export like graphs.
+Graph ▸ New Layout (Ctrl+L) places graphs on a Letter or A4 page. Drag a graph to move it and drag its corner to resize it. Layouts export like graphs. The toolbar's **Arrange** group moves the selected graph to the front or back, aligns and distributes the graphs, groups or locks them, and sets the page. Shift-click, or drag a box around them, to select several. A layout from a Prism file is shown as it is; **Copy as Refract Layout** makes a copy you can edit.
 
 ## Reproducing results outside Refract
 
@@ -102,7 +115,7 @@ Graphs that came from a Prism file are not redrawn by the scripts. The README li
 
 When you save, Refract writes its own graphs of Column, Grouped, XY, Survival and Parts-of-whole tables as real Prism graphs. Your colleagues can open and edit them in Prism. File ▸ Prism Compatibility Report lists anything Prism will show differently, for example significance stars, which Prism does not add by itself.
 
-Graphs that came from a Prism file keep their own formatting. Formatting you change in Refract is written back into them where that is supported, and the report lists the rest.
+Graphs that came from a Prism file keep their own formatting. Formatting you change in Refract is written back into them where that is supported, and the report lists the rest. Refract keeps that rest in the file and shows it when you open the file again, until Prism saves the graph.
 
 ### .pzfx files
 

@@ -12,8 +12,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .numeric import (  # shared rules (refract.stats.numeric); also importable from here
     DERIVED_ULPS,
     differences_no_spread,
@@ -411,7 +411,9 @@ def mann_whitney(a, b, swap=True, alpha=0.05) -> dict:
                                 "actualDifference": float(np.median(g1) - np.median(g2)), "hodgesLehmannDifference": hl}}}
 
 
-def wilcoxon(a, b, swap=True, alpha=0.05) -> dict:
+def wilcoxon(a, b, swap=True, alpha=0.05, pratt=False) -> dict:
+    """pratt: the zero differences are ranked with the others and then dropped (Pratt); otherwise they are
+    dropped first (Wilcoxon). Both as Prism computes them."""
     a, b = _pairs(a, b)
     # equal differences of entered values tie, though their binary subtractions differ in the last bit
     # (verified: Prism's rank sums and P values); distinct ones keep their order on any baseline
@@ -419,13 +421,17 @@ def wilcoxon(a, b, swap=True, alpha=0.05) -> dict:
     if not len(d):
         raise ValueError("the Wilcoxon test needs pairs of values")
     nz = d[d != 0]
-    ranks = stats.rankdata(np.abs(nz))
+    if not len(nz):  # as Prism stores it: no test when no pair differs
+        return {"wilcoxonTestModel": {"status": "VALID", "wilcoxonTest": {"status": "EQUAL_VALUES"}}}
+    ranks = stats.rankdata(np.abs(d))[d != 0] if pratt else stats.rankdata(np.abs(nz))
     pos, neg = float(ranks[nz > 0].sum()), float(-ranks[nz < 0].sum())
-    exact = _exact_signed_rank_p(ranks, pos) if len(nz) <= WILCOXON_EXACT_MAX else None
+    exact = _exact_signed_rank_p(ranks, pos) if len(d if pratt else nz) <= WILCOXON_EXACT_MAX else None
     m = len(nz)
     _, tc = np.unique(np.abs(nz), return_counts=True)
     sigma = math.sqrt(m * (m + 1) * (2 * m + 1) / 24 - float((tc ** 3 - tc).sum()) / 48)
-    approx = _normal_cc_p(pos, m * (m + 1) / 4, sigma)  # zeros dropped (Wilcoxon's method)
+    if pratt:
+        sigma = math.sqrt(float((ranks ** 2).sum()) / 4)
+    approx = _normal_cc_p(pos, float(ranks.sum()) / 2, sigma)
     return {"wilcoxonTestModel": {
         "status": "VALID",
         "wilcoxonTest": {"status": "VALID", "zeroesStatus": "WITH_ZEROES" if len(nz) < len(d) else "NO_ZEROES",
@@ -466,10 +472,10 @@ DESIGNS = {
     "PAIRED_T_TEST": lambda a, b, o: paired_t(a, b, o["swap"], o["alpha"], o["level"]),
     "RATIO_PAIRED_T_TEST": lambda a, b, o: ratio_paired_t(a, b, o["swap"], o["alpha"], o["level"]),
     "MANN_WHITNEY_TEST": lambda a, b, o: mann_whitney(a, b, o["swap"], o["alpha"]),
-    "WILCOXON_TEST": lambda a, b, o: wilcoxon(a, b, o["swap"], o["alpha"]),
+    "WILCOXON_TEST": lambda a, b, o: wilcoxon(a, b, o["swap"], o["alpha"], o["pratt"]),
     "KOLMOGOROV_SMIRNOV_TEST": lambda a, b, o: kolmogorov_smirnov(a, b, o["alpha"]),
 }
 
 
-def two_sample(design: str, a, b, swap=True, alpha=0.05, level=95.0) -> dict:
-    return DESIGNS[design](a, b, {"swap": swap, "alpha": alpha, "level": level})
+def two_sample(design: str, a, b, swap=True, alpha=0.05, level=95.0, pratt=False) -> dict:
+    return DESIGNS[design](a, b, {"swap": swap, "alpha": alpha, "level": level, "pratt": pratt})

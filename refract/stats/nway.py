@@ -13,8 +13,8 @@ import itertools
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .numeric import reference
 
 

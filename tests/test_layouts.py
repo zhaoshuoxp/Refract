@@ -155,14 +155,28 @@ def test_families():
     w.new_project(T.make("column", "Data 1", sample=True))
     w.analyze(w.doc.project.tables[0], "one_way", {})
     w.new_table(T.make("grouped", "Data 2", sample=True))
-    w.toggle_families(True)
-    secs = {w.nav.topLevelItem(i).text(0): w.nav.topLevelItem(i) for i in range(w.nav.topLevelItemCount())}
-    assert list(secs) == ["Info  (1)", "Data 1  (3)", "Data 2  (2)", "Layouts  (0)"]
-    kinds = [secs["Data 1  (3)"].child(k).data(0, 0x0100)[0] for k in range(3)]
-    assert kinds == ["tables", "results", "ngraphs"]
-    assert look.setting("navigator/families", False) is True
-    w.toggle_families(False)
-    assert w.nav.topLevelItem(0).text(0).startswith("Data Tables")
+    rows = [(it.data(0, 0x0100), it.parent() is not None) for it in _family(w)]
+    assert rows == [(("tables", 1), False), (("ngraphs", 1), False)]  # the shown table's own sheets
+    w.show_sheet(("results", 0))  # its table above it, its result set in, their graph
+    rows = [(it.data(0, 0x0100), it.parent() is not None) for it in _family(w)]
+    assert rows == [(("tables", 0), False), (("results", 0), True), (("ngraphs", 0), False)]
+    assert w.side.family.currentItem().data(0, 0x0100) == ("results", 0)
+    bold = {it.data(0, 0x0100) for it in w.sheet_items() if it.font(0).bold()}
+    assert bold == {("tables", 0), ("results", 0), ("ngraphs", 0)}
+    w._family_clicked(_family(w)[2])
+    assert w._current_ref() == ("ngraphs", 0)
+    w.a_family.trigger()  # hidden, and remembered
+    assert not w.side.family_box.isVisibleTo(w) and look.setting("navigator/family", True) is False
+    w.a_family.trigger()
+    assert w.side.family_box.isVisibleTo(w) and look.setting("navigator/family", False) is True
+
+
+def _family(w):
+    out = []
+    for i in range(w.side.family.topLevelItemCount()):
+        top = w.side.family.topLevelItem(i)
+        out += [top, *(top.child(k) for k in range(top.childCount()))]
+    return out
 
 
 def test_prism_layout_preview_and_copy():

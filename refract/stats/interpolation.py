@@ -13,9 +13,9 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize
 
 from . import nonlinear as NL
+from ._scipy import optimize
 from .equation import Model
 from .xy_basic import runs_test
 
@@ -33,7 +33,7 @@ def limits(known: list[float]) -> tuple[float, float]:
 def replicates_test(xs: np.ndarray, ys: np.ndarray, fitted: np.ndarray, k: int, alpha: float = 0.05) -> dict:
     """The replicates (lack-of-fit) test: scatter of the replicates about their means against the
     scatter of those means about the curve (an F test; Prism's names)."""
-    from scipy import stats
+    from ._scipy import stats
 
     groups: dict[float, list[int]] = {}
     for i, x in enumerate(xs.tolist()):

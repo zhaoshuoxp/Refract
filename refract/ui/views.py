@@ -4,8 +4,16 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPainter
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QContextMenuEvent,
+    QFont,
+    QKeySequence,
+    QMouseEvent,
+    QPainter,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -28,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..model.document import Analysis, InfoSheet
-from ..render import native, qt
+from ..render import qt, rich
 from ..render.model import TextStyle
 from ..stats import catalog, report
 from ..stats import inputs as INP
@@ -36,9 +44,23 @@ from . import look
 from .grid import TableSheet
 
 
+def characters(text: str, units_: int) -> int:
+    """How many characters of text its first UTF-16 units are (Qt counts those)."""
+    return len(text.encode("utf-16-le", "surrogatepass")[:2 * units_].decode("utf-16-le", "ignore"))
+
+
+def units(text: str, chars: int) -> int:
+    """How many UTF-16 units its first characters are."""
+    return len(text[:max(chars, 0)].encode("utf-16-le", "surrogatepass")) // 2
+
+
+BREAK = "\u2028"  # a line break in the one-line editor that takes the keys
+
+
 class InfoView(QSplitter):
     def __init__(self, info: InfoSheet):
         super().__init__(Qt.Vertical)
+        self.info = info
         grid = QTableWidget(len(info.constants), 2)
         grid.setHorizontalHeaderLabels(["Name", "Value"])
         grid.horizontalHeader().setStretchLastSection(True)
@@ -324,7 +346,11 @@ class ResultView(QWidget):
         if has_both and computed is None:
             state += " Showing Prism's stored results."
         self.info.setText(f"{what}<br><span style='color:{look.colors()['muted']}'>{state}</span>")
-        self.params_button.setEnabled(catalog.for_class(a.analysis_class) is not None and src is not None)
+        frozen = doc.marks(a).frozen
+        if frozen:
+            self.info.setText(self.info.text() + f"<br><span style='color:{look.colors()['accent']}'>Frozen: these results "
+                              "stay as they are when the data change.</span>")
+        self.params_button.setEnabled(catalog.for_class(a.analysis_class) is not None and src is not None and not frozen)
         shown = stored if show_stored else computed
         self.comparison = None
         if shown is None:
@@ -380,7 +406,6 @@ class Message(QLabel):
         self.setObjectName("message")
 
 
-ZOOMS = [("Fit", None), ("50%", 0.5), ("75%", 0.75), ("100%", 1.0), ("150%", 1.5), ("200%", 2.0)]
 
 
 LETTER = (612.0, 792.0)  # the page a graph sheet shows (points), portrait
@@ -406,10 +431,12 @@ class GraphCanvas(QWidget):
     activated = Signal(str, int)  # "title" | "x" | "y" | "set" | "graph", data-set index or -1
     textSelected = Signal(str)  # a text object's id ("" when none)
     textMoved = Signal(str, float, float)  # id, dx, dy (points)
-    textEdited = Signal(str, str)  # id, new text
+    textEdited = Signal(str, object)  # id, new text (rich: with raised and lowered characters)
+    typing = Signal()  # the cursor or the selection moved in the text being typed
     textDeleted = Signal(str)
     # other graph objects (refract.render.qt.object_at): "set.<i>", "bracket.<j>", "shape.<n>"
     objectMoved = Signal(str, float, float)  # id, dx, dy (points)
+    objectsMoved = Signal(list, float, float)  # several objects chosen together
     shapeEndMoved = Signal(str, int, float, float)  # id, end 1 or 2, dx, dy
     shapeDrawn = Signal(str, float, float, float, float)  # kind, x1, y1, x2, y2 (points from the plot's top-left)
 
@@ -418,8 +445,10 @@ class GraphCanvas(QWidget):
     zoomRequested = Signal(float, QPointF)  # new scale, the widget point to keep in place
 
     def __init__(self, graph, zoom: float | None = None, selected: str | None = None,
-                 page_offset: tuple[float, float] = (0.0, 0.0)):
+                 page_offset: tuple[float, float] = (0.0, 0.0), locked=(), groups=()):
         super().__init__()
+        self.locked = set(locked)  # objects that are not moved or resized
+        self.groups = [list(g) for g in groups]  # objects chosen and moved together
         self.graph = graph
         self.lay = qt.layout(graph)
         self.items = qt.text_items(graph, self.lay)
@@ -429,8 +458,14 @@ class GraphCanvas(QWidget):
         self._draw: tuple | None = None  # drawing: start and current page points
         self._end: int | None = None  # dragging a drawn object's end (1, 2)
         self.selected = selected if selected == "graph" or self._known(selected) else None
-        self.group: list[str] = [self.selected] if (self.selected or "").startswith("set.") else []  # sets chosen
+        # chosen together: data sets, or objects that can be moved (texts, brackets, drawn objects)
+        self.group: list[str] = self._with_group(self.selected)
         self.editor = None
+        self.successor: GraphCanvas | None = None  # the canvas that took this one's place (the graph was redrawn)
+        self._typed: str = ""  # the text being typed, with its raised and lowered characters
+        self._script_next: int | None = None  # raised (1) or lowered (-1): what is typed next
+        self._typed_map = None  # where its characters are drawn
+        self._typed_from: int | None = None  # selecting its characters with the mouse: where that started
         self._drag, self._delta = None, (0.0, 0.0)
         self._band = None  # rubber band (widget points): start, current
         self._pan = None  # panning: last widget point
@@ -466,14 +501,22 @@ class GraphCanvas(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(int(self.page[0]) + 40, int(self.page[1]) + 40)
 
+    def _settle_place(self) -> tuple[float, float, float]:
+        """Where the page and the graph lie on the widget now: the page's corner, and the scale."""
+        k = self.scale()
+        w, h = self.page[0] * k, self.page[1] * k
+        x, y = max(20, (self.width() - w) / 2), max(20, (self.height() - h) / 2)
+        self._page_origin, self._k = (x, y), k
+        self._origin = (x + self.graph_at[0] * k, y + self.graph_at[1] * k)
+        return x, y, k
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), look.color("canvas"))
-        k = self.scale()
-        if k <= 0:
+        if self.scale() <= 0:
             return
+        x, y, k = self._settle_place()
         w, h = self.page[0] * k, self.page[1] * k
-        x, y = max(20, (self.width() - w) / 2), max(20, (self.height() - h) / 2)
         for d, alpha in ((4, 25), (2, 45)):  # soft shadow
             p.fillRect(QRectF(x + d, y + d, w, h), QColor(0, 0, 0, alpha))
         p.fillRect(QRectF(x, y, w, h), QColor(255, 255, 255))
@@ -482,8 +525,7 @@ class GraphCanvas(QWidget):
             self._image = qt.to_image(self.graph, k * dpr, lay=self.lay, margins=self.margins)
             self._image_k = k * dpr
             self._image.setDevicePixelRatio(dpr)
-        gx, gy = x + self.graph_at[0] * k, y + self.graph_at[1] * k
-        self._page_origin, self._origin, self._k = (x, y), (gx, gy), k
+        gx, gy = self._origin
         ml, mt = self.margins[0], self.margins[1]  # the image starts this far left of and above the graph
         if self.selected == "graph" and self._drag is not None:
             p.drawImage(QPointF(gx + (self._delta[0] - ml) * k, gy + (self._delta[1] - mt) * k), self._image)
@@ -532,24 +574,45 @@ class GraphCanvas(QWidget):
     def select(self, key: str | None) -> None:
         if key is not None and key != "graph" and not self._known(key):
             key = None
-        self.group = [key] if (key or "").startswith("set.") else []
+        self.group = self._with_group(key)
         if key != self.selected:
             self.selected = key
             self.textSelected.emit(key or "")
         self.update()
 
+    @staticmethod
+    def can_move(key: str | None) -> bool:
+        """Titles, legends, free texts, brackets and drawn objects (not data sets, tick labels or the graph)."""
+        return bool(key) and key != "graph" and not key.startswith("set.") and not key.endswith(".labels")
+
+    def _with_group(self, key: str | None) -> list[str]:
+        """What is chosen with `key`: itself, and the objects it is grouped with."""
+        if (key or "").startswith("set."):
+            return [key]
+        if not self.can_move(key):
+            return []
+        mates = next((g for g in self.groups if key in g), [])
+        return [key, *(k for k in mates if k != key and self._known(k))]
+
+    def movable(self) -> list[str]:
+        """The chosen objects a drag or an arrow key moves: those not locked."""
+        return [k for k in self.group if self.can_move(k) and k not in self.locked]
+
     def toggle_set(self, key: str) -> None:
-        """Shift / Cmd-click on a data set: added to the chosen data sets, or taken out of them."""
-        if not (self.selected or "").startswith("set."):
+        """Shift / Cmd-click on a data set or an object: added to what is chosen, or taken out of it."""
+        sets = key.startswith("set.")
+        if not self.group or self.group[0].startswith("set.") != sets:
             self.select(key)
             return
+        own = self._with_group(key)
         if key in self.group:
-            if len(self.group) > 1:
-                self.group.remove(key)
-                if self.selected == key:
-                    self.selected = self.group[0]
+            left = [k for k in self.group if k not in own]
+            if left:
+                self.group = left
+                if self.selected not in left:
+                    self.selected = left[0]
         else:
-            self.group.append(key)
+            self.group += [k for k in own if k not in self.group]
         self.textSelected.emit(self.selected or "")
         self.update()
 
@@ -567,11 +630,37 @@ class GraphCanvas(QWidget):
         """The graph's box in widget coordinates."""
         return QRectF(self._origin[0], self._origin[1], self.lay.width * self._k, self.lay.height * self._k)
 
+    def _forward(self, e, handler: str) -> bool:
+        """This canvas was replaced while the mouse is used on it (a click that ends typing changes the graph): the
+        new one takes the event."""
+        now = self
+        while now.successor is not None:
+            now = now.successor
+        if now is self:
+            return False
+        now._settle_place()  # it may not be painted yet
+        at = QPointF(now.mapFromGlobal(e.globalPosition()))
+        getattr(now, handler)(QMouseEvent(e.type(), at, e.globalPosition(), e.button(), e.buttons(), e.modifiers()))
+        return True
+
     def mousePressEvent(self, e) -> None:
-        self.setFocus()
-        if self.editor is not None:
-            self.finish_edit(True)
+        if self._forward(e, "mousePressEvent"):  # a field of the panel lost the focus to this click
+            return
         pos = e.position()
+        if self.editor is not None:
+            at = self._typed_index(pos) if e.button() == Qt.LeftButton else None
+            if at is not None:  # inside the text being typed: put the cursor there, drag to select
+                if e.modifiers() & Qt.ShiftModifier and self._typed_from is not None:
+                    self._mark(self._typed_from, at)
+                else:
+                    self._typed_from = at
+                    self.editor.setCursorPosition(units(self.editor.text(), at))
+                self._typed_drag = True
+                return
+            self.finish_edit(True)
+        self.setFocus()
+        if self._forward(e, "mousePressEvent"):
+            return
         if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier):
             self._pan = (pos.x(), pos.y())  # Option-drag or the middle button pans
             self.setCursor(Qt.ClosedHandCursor)
@@ -585,19 +674,26 @@ class GraphCanvas(QWidget):
         pt = self.page_point(pos.x(), pos.y())
         near = [(math.hypot(pt[0] - hx, pt[1] - hy), k) for k, hx, hy in self._ends(self.selected)]
         near = [x for x in near if x[0] <= 5 / max(self._k, 0.1) + 2]
-        if near:  # a selected object's handle (the nearest): move that end or leg
+        if near and self.selected not in self.locked:  # a selected object's handle (the nearest): move that end or leg
             self._end, self._drag, self._delta = min(near)[1], (pos.x(), pos.y()), (0.0, 0.0)
             return
         obj = qt.object_at(self.graph, self.lay, *pt)
-        if obj is not None and obj.startswith("set.") and e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier |
-                                                                             Qt.MetaModifier):
-            self.toggle_set(obj)  # several data sets chosen together
+        t = self.text_at(pos.x(), pos.y())
+        if e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier):
+            one = obj if obj is not None and (t is None or obj.startswith("shape.")) else t.id if t is not None else None
+            if one is not None and one.startswith("legend."):
+                one = "legend"
+            if one is not None and (one.startswith("set.") or self.can_move(one)):
+                self.toggle_set(one)  # several chosen together
+                return
+        over = obj if obj is not None and obj.startswith("shape.") else t.id if t is not None else obj
+        if len(self.group) > 1 and over in self.group:  # one of several chosen: they stay chosen, a drag moves them
+            self._drag, self._delta = (pos.x(), pos.y()), (0.0, 0.0)
             return
         if obj is not None and obj.startswith("shape."):  # drawn objects lie on top of everything
             self.select(obj)
             self._drag, self._delta = (pos.x(), pos.y()), (0.0, 0.0)
             return
-        t = self.text_at(pos.x(), pos.y())
         if t is not None and t.id.startswith("legend.") and self.selected not in ("legend",) + tuple(
                 x.id for x in self.items if x.id.startswith("legend.")):
             t = self.item("legend")  # a first click takes the whole legend, the next one the entry
@@ -605,9 +701,10 @@ class GraphCanvas(QWidget):
             self.select(t.id)
         elif obj is not None:
             self.select(obj)
-        elif self.graph_rect().contains(pos):
+        elif self.graph_rect().contains(pos) and not e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier |
+                                                                      Qt.MetaModifier):
             self.select("graph")
-        else:
+        else:  # beside the graph, or with Shift held on it: a rubber band
             self.select(None)
             self._band = (pos, pos)
             return
@@ -615,7 +712,14 @@ class GraphCanvas(QWidget):
         self._delta = (0.0, 0.0)
 
     def mouseMoveEvent(self, e) -> None:
+        if self._forward(e, "mouseMoveEvent"):
+            return
         pos = e.position()
+        if self.editor is not None and getattr(self, "_typed_drag", False):
+            at = self._typed_index(pos, near=True)
+            if at is not None and self._typed_from is not None:
+                self._mark(self._typed_from, at)
+            return
         if self._pan is not None:
             self.panRequested.emit(pos.x() - self._pan[0], pos.y() - self._pan[1])
             self._pan = (pos.x(), pos.y())
@@ -634,14 +738,18 @@ class GraphCanvas(QWidget):
         if self._drag is None or self.selected is None:
             return
         self._delta = ((pos.x() - self._drag[0]) / self._k, (pos.y() - self._drag[1]) / self._k)
-        if self.selected.startswith("set."):  # data sets are formatted, not moved
+        keys = [self.selected] if self._end is not None else self.movable()
+        if self.selected != "graph" and not keys:  # data sets are formatted, not moved; locked objects stay
             self._delta = (0.0, 0.0)
             return
         if self.selected != "graph":
-            self._preview = self._moved_preview(self.selected, *self._delta, end=self._end)
+            self._preview = self._moved_preview(keys, *self._delta, end=self._end)
         self.update()
 
     def mouseReleaseEvent(self, e) -> None:
+        if self._forward(e, "mouseReleaseEvent"):
+            return
+        self._typed_drag = False
         if self._pan is not None:
             self._pan = None
             self.unsetCursor()
@@ -650,7 +758,13 @@ class GraphCanvas(QWidget):
             a, b = self._band
             self._band = None
             band = QRectF(a, b).normalized()
-            if band.width() > 3 and band.intersects(self.graph_rect()):
+            inside = self.inside(band) if band.width() > 3 and band.height() > 3 else []
+            if inside:  # the objects wholly inside it
+                self.select(inside[0])
+                for k in inside:  # each with those it is grouped with
+                    self.group += [m for m in self._with_group(k) if m not in self.group]
+                self.textSelected.emit(self.selected or "")
+            elif band.width() > 3 and band.intersects(self.graph_rect()):
                 self.select("graph")
             self.update()
             return
@@ -672,18 +786,50 @@ class GraphCanvas(QWidget):
             self.graphMoved.emit(round(dx, 2), round(dy, 2))
         elif moved and end is not None:
             self.shapeEndMoved.emit(self.selected, end, round(dx, 2), round(dy, 2))
-        elif moved and self.selected.startswith(("shape.", "bracket.", "abr.")):
-            self.objectMoved.emit(self.selected, round(dx, 2), round(dy, 2))
         elif moved:
-            self.textMoved.emit(self.selected, round(dx, 2), round(dy, 2))
+            self._move(self.movable(), round(dx, 2), round(dy, 2))
 
-    def _moved_preview(self, key: str, dx: float, dy: float, end: int | None = None):
-        """The graph drawn with object `key` moved (dx, dy) - a drawn object's
+    def _move(self, keys: list[str], dx: float, dy: float) -> None:
+        if len(keys) > 1:
+            self.objectsMoved.emit(keys, dx, dy)
+        elif keys and keys[0].startswith(("shape.", "bracket.", "abr.")):
+            self.objectMoved.emit(keys[0], dx, dy)
+        elif keys:
+            self.textMoved.emit(keys[0], dx, dy)
+
+    def inside(self, band: QRectF) -> list[str]:
+        """The objects that can be moved and lie wholly inside a widget rectangle."""
+        keys = [f"shape.{n}" for n in range(len(self.graph.shapes))] + \
+            [f"abr.{n}" for n in range(len(self.graph.annotations))] + \
+            [f"bracket.{n}" for n in range(len(self.graph.significance))]
+        boxes = [(k, self.object_box(k)) for k in keys]
+        boxes += [(t.id, t.rect) for t in self.items
+                  if self.can_move(t.id) and not t.id.startswith(("legend.", "sig.")) and not t.placeholder]
+        return [k for k, b in boxes if b is not None and band.contains(self.widget_rect(b))]
+
+    def box_of(self, key: str) -> tuple[float, float, float, float] | None:
+        """An object's box in graph points."""
+        t = self.item(key)
+        return t.rect if t is not None else self.object_box(key)
+
+    def _moved_preview(self, keys: list[str], dx: float, dy: float, end: int | None = None):
+        """The graph drawn with these objects moved (dx, dy) - a drawn object's
         `end` only, when given - and where to put it so that its plot stays in
         place: what a drag shows."""
         import copy
 
         g = copy.deepcopy(self.graph)
+        for key in keys:
+            self._move_in(g, key, dx, dy, end)
+        lay = qt.layout(g)
+        k = self._k * self.devicePixelRatioF()
+        m = qt.overflow(g, lay)
+        img = qt.to_image(g, k, lay=lay, margins=m)
+        img.setDevicePixelRatio(self.devicePixelRatioF())
+        return img, self.lay.plot[0] - lay.plot[0] - m[0], self.lay.plot[1] - lay.plot[1] - m[1]
+
+    @staticmethod
+    def _move_in(g, key: str, dx: float, dy: float, end: int | None) -> None:
         kind, _, rest = key.partition(".")
         if kind == "shape":
             sh = g.shapes[int(rest)]
@@ -709,17 +855,12 @@ class GraphCanvas(QWidget):
             for k, a in enumerate(g.annotations):
                 if a["kind"] == "text" and (a.get("note") == int(rest) if kind == "note" else k == int(rest)
                                             and "note" not in a):
-                    a["cx"] += dx
-                    a["top"] += dy
+                    from ..render import formatting as FM
+
+                    FM.move_text(a, dx, dy)
         else:
             ox, oy = g.offsets.get(key, (0.0, 0.0))
             g.offsets[key] = (ox + dx, oy + dy)
-        lay = qt.layout(g)
-        k = self._k * self.devicePixelRatioF()
-        m = qt.overflow(g, lay)
-        img = qt.to_image(g, k, lay=lay, margins=m)
-        img.setDevicePixelRatio(self.devicePixelRatioF())
-        return img, self.lay.plot[0] - lay.plot[0] - m[0], self.lay.plot[1] - lay.plot[1] - m[1]
 
     panRequested = Signal(float, float)
     toolDone = Signal()  # Escape: leave the drawing tool
@@ -746,6 +887,14 @@ class GraphCanvas(QWidget):
         """Right-click: the object under the pointer is selected and its menu asked for."""
         if self.editor is not None:
             self.finish_edit(True)
+        now = self
+        while now.successor is not None:
+            now = now.successor
+        if now is not self:  # the typed text changed the graph: the canvas that replaced this one takes the click
+            now._settle_place()
+            now.contextMenuEvent(QContextMenuEvent(e.reason(), now.mapFromGlobal(e.globalPos()), e.globalPos(),
+                                                   e.modifiers()))
+            return
         pos = e.pos()
         x, y = self.page_point(pos.x(), pos.y())
         obj = qt.object_at(self.graph, self.lay, x, y)
@@ -758,8 +907,25 @@ class GraphCanvas(QWidget):
         self.contextRequested.emit(key or "", e.globalPos(), x, y)
 
     def mouseDoubleClickEvent(self, e) -> None:
+        if self._forward(e, "mouseDoubleClickEvent"):
+            return
+        if self.editor is not None:  # in the text being typed: the word
+            at = self._typed_index(e.position())
+            if at is not None:
+                text = str(self._typed)
+                a = b = at
+                while a > 0 and text[a - 1].isalnum():
+                    a -= 1
+                while b < len(text) and text[b].isalnum():
+                    b += 1
+                self._mark(a, b)
+            return
         t = self.text_at(e.position().x(), e.position().y())
         if t is not None and t.editable:
+            if t.id.startswith("sig.") and int(t.id[4:]) < len(self.graph.significance) and \
+                    self.graph.significance[int(t.id[4:])].get("letters"):
+                self.activated.emit("letters", -1)  # the letters come from the comparisons: their options
+                return
             self.select(t.id)
             self.edit(t.id)
             return
@@ -767,16 +933,16 @@ class GraphCanvas(QWidget):
         self.activated.emit(kind, -1 if i is None else i)
 
     def keyPressEvent(self, e) -> None:
+        if clipboard_key(self, e):
+            return
         arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
         if self.selected and e.key() in arrows:  # nudge: 1 pt, 10 with Shift
             dx, dy = arrows[e.key()]
             step = 10.0 if e.modifiers() & Qt.ShiftModifier else 1.0
             if self.selected == "graph":
                 self.graphMoved.emit(dx * step, dy * step)
-            elif self.selected.startswith(("shape.", "bracket.", "abr.")):
-                self.objectMoved.emit(self.selected, dx * step, dy * step)
-            elif not self.selected.startswith("set."):
-                self.textMoved.emit(self.selected, dx * step, dy * step)
+            else:
+                self._move(self.movable(), dx * step, dy * step)
             return
         if (self.selected == "graph" or (self.selected or "").startswith("set.")) and \
                 e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
@@ -810,7 +976,8 @@ class GraphCanvas(QWidget):
         from PySide6.QtWidgets import QLineEdit
 
         self.finish_edit(False)
-        ed = QLineEdit(t.text.replace("\n", " / ") if "\n" in t.text else t.text, self)
+        self._typed, self._script_next, self._typed_from = t.text, None, None
+        ed = QLineEdit(str(t.text).replace("\n", BREAK), self)  # one character for one: places in it are the text's
         ed.setObjectName("textEditor")
         ed.setProperty("key", key)
         ed.setFrame(False)
@@ -818,22 +985,103 @@ class GraphCanvas(QWidget):
                          " selection-color: transparent; border: none;")
         ed.setGeometry(0, 0, 2, 2)  # takes the keys; the canvas draws the text
         ed.returnPressed.connect(lambda: self.finish_edit(True))
-        for sig in (ed.textChanged, ed.cursorPositionChanged, ed.selectionChanged):
+        ed.textChanged.connect(self._typed_changed)
+        for sig in (ed.cursorPositionChanged, ed.selectionChanged):
             sig.connect(self.update)
+            sig.connect(self.typing)
         ed.installEventFilter(self)
+        self.setFocusProxy(ed)  # a click in the text being typed leaves the keys with it
         ed.show()
         ed.setFocus()
         ed.selectAll()
         self.editor = ed
         self.update()
+        self.typing.emit()
+
+    # places in the editor count UTF-16 units, those in the text characters (an emoji: two, and one)
+    def _cursor(self) -> int:
+        return characters(self.editor.text(), self.editor.cursorPosition())
+
+    def _marked(self) -> tuple[int, int]:
+        """The selected characters of the text being typed: from, to."""
+        a = characters(self.editor.text(), max(self.editor.selectionStart(), 0))
+        return a, a + len(self.editor.selectedText())
+
+    def _mark(self, a: int, b: int) -> None:
+        text = self.editor.text()
+        self.editor.setSelection(units(text, a), units(text, b) - units(text, a))
+
+    def clip(self, what: str) -> None:
+        """Cut, copy or paste in the text being typed; its line breaks are line breaks elsewhere too."""
+        from PySide6.QtWidgets import QApplication
+
+        ed, board = self.editor, QApplication.clipboard()
+        if what == "paste":
+            ed.insert(board.text().strip("\r\n").replace("\r\n", "\n").replace("\r", "\n").replace("\n", BREAK))
+        elif ed.hasSelectedText():
+            board.setText(ed.selectedText().replace(BREAK, "\n"))
+            if what == "cut":
+                ed.del_()
+
+    def _typed_changed(self, text: str) -> None:
+        """Keep the raised and lowered characters of the text while it is typed over."""
+        old, new = self._typed, text.replace(BREAK, "\n")
+        out = rich.retext(old, new)
+        if self._script_next is not None and len(new) > len(old):  # what was just typed
+            end = self._cursor()
+            looks = list(rich.looks_of(out))
+            for i in range(max(0, end - (len(new) - len(old))), min(end, len(looks))):
+                looks[i] = looks[i]._replace(script=self._script_next)
+            out = rich.make(new, looks)
+        self._typed = out
+        self.update()
+
+    def script(self, way: int) -> bool:
+        """Raise (1) or lower (-1) the selected characters of the text being typed, or put them back; none
+        selected: what is typed next."""
+        ed = self.editor
+        if ed is None:
+            return False
+        if not ed.hasSelectedText():
+            self._script_next = 0 if self.script_state() == way else way
+            self.typing.emit()
+            return True
+        self._typed = scripted(self._typed, *self._marked(), way)
+        self.update()
+        self.typing.emit()
+        return True
+
+    def script_state(self) -> int:
+        """1 or -1 when the selected characters of the text being typed (or what is typed next) are raised or
+        lowered."""
+        ed = self.editor
+        looks = rich.looks_of(self._typed)
+        if ed is None or not looks:
+            return self._script_next or 0
+        if ed.hasSelectedText():
+            a, b = self._marked()
+            some = {x.script for x in looks[a:b]}
+            return some.pop() if len(some) == 1 else 0
+        if self._script_next is not None:
+            return self._script_next
+        k = self._cursor()
+        return looks[k - 1].script if 0 < k < len(looks) and looks[k - 1].script == looks[k].script else 0
 
     def eventFilter(self, obj, ev) -> bool:
         from PySide6.QtCore import QEvent
 
-        if obj is self.editor and ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
-            self.finish_edit(False)
-            return True
-        if obj is self.editor and ev.type() == QEvent.FocusOut:
+        if obj is self.editor and ev.type() == QEvent.KeyPress:
+            if ev.key() == Qt.Key_Escape:
+                self.finish_edit(False)
+                return True
+            if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and ev.modifiers() & Qt.ShiftModifier:  # another line
+                obj.insert(BREAK)
+                return True
+            for keys, what in ((QKeySequence.Copy, "copy"), (QKeySequence.Cut, "cut"), (QKeySequence.Paste, "paste")):
+                if ev.matches(keys):
+                    self.clip(what)
+                    return True
+        if obj is self.editor and ev.type() == QEvent.FocusOut and ev.reason() != Qt.PopupFocusReason:  # (a menu: Insert Symbol)
             self.finish_edit(True)
         return False
 
@@ -841,16 +1089,32 @@ class GraphCanvas(QWidget):
         ed, self.editor = self.editor, None
         if ed is None:
             return
-        key, text = ed.property("key"), ed.text()
+        key, text = ed.property("key"), self._typed
+        had = ed.hasFocus()
+        self.setFocusProxy(None)
+        ed.removeEventFilter(self)
+        if had:
+            self.setFocus()
         ed.hide()
         ed.deleteLater()
+        self._typed_map = None
         self.update()
         t = self.item(key)
-        if keep and t is not None:
-            if "\n" in t.text:
-                text = text.replace(" / ", "\n")
-            if text != t.text:
-                self.textEdited.emit(key, text)
+        if keep and t is not None and (str(text) != str(t.text) or rich.scripts(text) != rich.scripts(t.text)):
+            self.textEdited.emit(key, text)
+        else:
+            self.typing.emit()
+
+    def _typed_index(self, pos, near: bool = False) -> int | None:
+        """The character of the text being typed under a widget point (None: outside; near: the nearest)."""
+        if self._typed_map is None:
+            return None
+        back, box, lines = self._typed_map
+        q = back.map(QPointF(pos))
+        if not near and not box.adjusted(-4, -3, 4, 3).contains(q):
+            return None
+        _top, start, edges = min(lines, key=lambda ln: abs(q.y() - ln[0]))
+        return start + min(range(len(edges)), key=lambda i: abs(q.x() - edges[i]))
 
     def _paint_editor(self, p) -> None:
         """The text being typed, drawn in place on white, with its cursor."""
@@ -860,11 +1124,12 @@ class GraphCanvas(QWidget):
         t = self.item(ed.property("key"))
         if t is None:
             return
-        text = ed.text()
+        text = self._typed
         font = qt._sfont(self.graph, t.style or TextStyle(), t.size, t.bold)
         m = qt._metrics(font)
-        w = qt.text_width(m, text, qt.TRACK_TEXT)
-        cur = qt.text_width(m, text[:ed.cursorPosition()], qt.TRACK_TEXT)
+        lines, w, _h = qt._text_lines(m, text)
+        _, was, _h = qt._text_lines(m, t.text)
+        pitch = qt._pitch(m)
         p.save()
         p.translate(self._origin[0], self._origin[1])
         p.scale(self._k, self._k)
@@ -875,24 +1140,40 @@ class GraphCanvas(QWidget):
             p.translate(ox, oy)
             p.rotate(t.angle)
             ox = oy = 0.0
-        if t.id in ("title", "x.title"):  # centred texts grow both ways
-            ox -= (w - (x1 - x0)) / 2
-        box = QRectF(ox - 3, oy - m.ascent() - 2, max(w, 8) + 6, m.ascent() + m.descent() + 4)
+        how = getattr(t.style, "align", None)
+        if t.id in ("title", "x.title", "y.title") or t.id.startswith("note."):  # centred texts grow both ways
+            ox -= (w - was) / 2
+        box = QRectF(ox - 3, oy - m.ascent() - 2, max(w, 8) + 6,
+                     m.ascent() + m.descent() + 4 + pitch * (len(lines) - 1))
         p.fillRect(box, QColor(255, 255, 255))
         p.setPen(QPen(look.color("accent"), 0.8))
         p.setBrush(Qt.NoBrush)
         p.drawRect(box)
+        at, places = 0, []  # each line: its baseline, first character and the characters' left edges
+        for i, line in enumerate(lines):
+            gap = w - qt.text_width(m, line, qt.TRACK_TEXT)
+            left = ox + (0.0 if how == "left" else gap if how == "right" else gap / 2)
+            edges = [left + qt.text_width(m, line[:k], qt.TRACK_TEXT) for k in range(len(line) + 1)]
+            places.append((oy + i * pitch, at, edges))
+            at += len(line) + 1
         if ed.hasSelectedText():
-            a = qt.text_width(m, text[:ed.selectionStart()], qt.TRACK_TEXT)
-            b = qt.text_width(m, text[:ed.selectionStart() + len(ed.selectedText())], qt.TRACK_TEXT)
+            a, b = self._marked()
             sel = QColor(look.color("accent"))
             sel.setAlpha(70)
-            p.fillRect(QRectF(ox + a, oy - m.ascent(), b - a, m.ascent() + m.descent()), sel)
+            for y, start, edges in places:
+                i, j = max(a - start, 0), min(b - start, len(edges) - 1)
+                if i < j:
+                    p.fillRect(QRectF(edges[i], y - m.ascent(), edges[j] - edges[i], m.ascent() + m.descent()), sel)
         p.setFont(font)
-        p.setPen(qt._qcolor(t.style.color if t.style is not None else (0, 0, 0, 255)))
-        qt.draw_text(p, ox, oy, text, qt.TRACK_TEXT)
+        for (y, _start, edges), line in zip(places, lines, strict=True):
+            p.setPen(qt._qcolor(t.style.color if t.style is not None else (0, 0, 0, 255)))
+            qt.draw_text(p, edges[0], y, line, qt.TRACK_TEXT)
+        cur = self._cursor()
+        y, start, edges = next(x for x in reversed(places) if x[1] <= cur)
+        x = edges[min(cur - start, len(edges) - 1)]
         p.setPen(QPen(QColor(0, 0, 0), 1.0))
-        p.drawLine(QPointF(ox + cur, oy - m.ascent()), QPointF(ox + cur, oy + m.descent()))
+        p.drawLine(QPointF(x, y - m.ascent()), QPointF(x, y + m.descent()))
+        self._typed_map = (p.transform().inverted()[0], box, [(y - m.ascent() / 2, s0, e0) for y, s0, e0 in places])
         p.restore()
 
     def _paint_placeholders(self, p) -> None:
@@ -944,8 +1225,10 @@ class GraphCanvas(QWidget):
             p.restore()
             return
         for other in self.group[1:] if len(self.group) > 1 else []:  # the other chosen data sets
-            ob = self.object_box(other)
+            ob = self.box_of(other)
             if ob is not None:
+                if other in self.movable():
+                    ob = (ob[0] + self._delta[0], ob[1] + self._delta[1], ob[2] + self._delta[0], ob[3] + self._delta[1])
                 p.setPen(QPen(look.color("accent"), 1.2, Qt.DashLine))
                 p.setBrush(Qt.NoBrush)
                 p.drawRect(self.widget_rect(ob).adjusted(-3, -3, 3, 3))
@@ -953,14 +1236,14 @@ class GraphCanvas(QWidget):
             self.selected != "graph" else None
         if box is not None:  # a data set, a bracket or a drawn object
             dx, dy = self._delta if self._end is None else (0.0, 0.0)
-            if self.selected.startswith("set."):
+            if self.selected not in self.movable():
                 dx = dy = 0.0
             r = self.widget_rect((box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)).adjusted(-3, -3, 3, 3)
             p.setPen(QPen(look.color("accent"), 1.2, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
             if self._preview is None or not self.selected.startswith("shape.") or self._end is None:
                 p.drawRect(r)
-            p.setBrush(look.color("accent"))
+            p.setBrush(look.color("faint" if self.selected in self.locked else "accent"))  # gray: locked
             for k_, hx, hy in self._ends(self.selected):
                 ex, ey = (self._delta if self._end in (None, k_) else (0.0, 0.0))
                 w = self.widget_rect((hx + ex, hy + ey, hx + ex, hy + ey))
@@ -989,9 +1272,27 @@ class GraphCanvas(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawRect(r)
         if t.editable:  # corner handles
-            p.setBrush(look.color("accent"))
+            p.setBrush(look.color("faint" if t.id in self.locked else "accent"))
             for cx, cy in ((r.left(), r.top()), (r.right(), r.top()), (r.left(), r.bottom()), (r.right(), r.bottom())):
                 p.drawRect(QRectF(cx - 2, cy - 2, 4, 4))
+
+
+def clipboard_key(widget, e) -> bool:
+    """Cut, Copy and Paste on a canvas: the window's commands."""
+    w = widget.window()
+    for keys, what in ((QKeySequence.Cut, "cut"), (QKeySequence.Copy, "copy"), (QKeySequence.Paste, "paste")):
+        if e.matches(keys) and hasattr(w, "_clipboard"):
+            w._clipboard(what)
+            return True
+    return False
+
+
+def scripted(text: str, a: int, b: int, way: int) -> str:
+    """The text with characters a to b raised (1) or lowered (-1); put back when they all are already."""
+    looks = list(rich.looks_of(text))
+    new = 0 if looks[a:b] and all(x.script == way for x in looks[a:b]) else way
+    looks[a:b] = [x._replace(script=new) for x in looks[a:b]]
+    return rich.make(str(text), looks)
 
 
 def _constrained(a: tuple[float, float], b: tuple[float, float], tool: str | None) -> tuple[float, float]:
@@ -1007,8 +1308,10 @@ def _constrained(a: tuple[float, float], b: tuple[float, float], tool: str | Non
 
 class GraphView(QWidget):
     """A graph sheet: rebuilt from the project on refresh(); graphs of edited
-    tables autoscale instead of using the ranges cached in the file. A zoom
-    bar on top."""
+    tables autoscale instead of using the ranges cached in the file. The
+    window's bottom bar zooms it and tells its size (zoomChanged, status)."""
+
+    zoomChanged = Signal()
 
     def __init__(self, doc, index: int):
         super().__init__()
@@ -1023,18 +1326,13 @@ class GraphView(QWidget):
         bar.setAttribute(Qt.WA_StyledBackground)
         row = QHBoxLayout(bar)
         row.setContentsMargins(10, 3, 10, 3)
-        self.zoom = QComboBox()
-        self.zoom.addItems([z for z, _ in ZOOMS])
-        self.zoom.currentIndexChanged.connect(self._zoom_changed)
-        self.size_label = QLabel()
-        self.size_label.setObjectName("muted")
-        row.addWidget(QLabel("Zoom"))
-        row.addWidget(self.zoom)
-        self.bar_row = row
-        self._extra_controls(row)
-        row.addStretch(1)
-        row.addWidget(self.size_label)
-        outer.addWidget(bar)
+        self.zoom: float | None = None  # None: the page fitted to the view
+        self.status = ""
+        if self._extra_controls(row):
+            row.addStretch(1)
+            outer.addWidget(bar)
+        else:
+            bar.deleteLater()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.NoFrame)
@@ -1051,8 +1349,9 @@ class GraphView(QWidget):
         outer.addLayout(body, 1)
         self.refresh()
 
-    def _extra_controls(self, row) -> None:
-        """Subclasses add their own controls to the bar."""
+    def _extra_controls(self, row) -> bool:
+        """Subclasses add their own controls to a bar on top (True: they did)."""
+        return False
 
     def _activated(self, kind: str, index: int) -> None:
         w = self.window()
@@ -1069,15 +1368,26 @@ class GraphView(QWidget):
     def set_format(self, fmt: dict) -> bool:
         return self.doc.set_prism_format(self.index, fmt)
 
-    def zoom_value(self) -> float | None:
-        i = self.zoom.currentIndex()
-        if i < len(ZOOMS):
-            return ZOOMS[i][1]
-        return self.zoom.itemData(i)
+    def zoom_scale(self) -> float | None:
+        """The scale the page is shown at; None without a graph."""
+        return self.canvas.scale() if self.canvas is not None else None
 
-    def _zoom_changed(self, i: int) -> None:
+    def set_zoom(self, k: float | None) -> None:
+        """Scale k, about the middle of the view; None: fit the page to the view."""
+        if k is not None:
+            if self.canvas is not None:
+                self.zoom_to(k, QPointF(self.scroll.horizontalScrollBar().value() + self.scroll.viewport().width() / 2,
+                                        self.scroll.verticalScrollBar().value() + self.scroll.viewport().height() / 2))
+            return
+        self.zoom = None
         if self.canvas is not None:
-            self.canvas.set_zoom(self.zoom_value())
+            self.canvas.set_zoom(None)
+        self.zoomChanged.emit()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if self.zoom is None:
+            QTimer.singleShot(0, self.zoomChanged.emit)  # fitted: the scale follows the view's size
 
     def zoom_to(self, k: float, anchor=None) -> None:
         """Zoom to scale k (pinch, Ctrl/Cmd + wheel), keeping the page point
@@ -1090,13 +1400,7 @@ class GraphView(QWidget):
             px = (anchor.x() - self.canvas._page_origin[0]) / self.canvas._k
             py = (anchor.y() - self.canvas._page_origin[1]) / self.canvas._k
             view_x, view_y = anchor.x() - bar_h.value(), anchor.y() - bar_v.value()
-        label = f"{k * 100:.0f}%"
-        self.zoom.blockSignals(True)
-        while self.zoom.count() > len(ZOOMS):
-            self.zoom.removeItem(len(ZOOMS))
-        self.zoom.addItem(label, k)
-        self.zoom.setCurrentIndex(len(ZOOMS))
-        self.zoom.blockSignals(False)
+        self.zoom = k
         self.canvas.set_zoom(k)
         self.canvas.adjustSize()
         self.scroll.widget().resize(max(self.scroll.viewport().width(), self.canvas.minimumWidth()),
@@ -1106,6 +1410,7 @@ class GraphView(QWidget):
             x0, y0 = self.canvas._page_origin
             bar_h.setValue(int(x0 + px * k - view_x))
             bar_v.setValue(int(y0 + py * k - view_y))
+        self.zoomChanged.emit()
 
     def pan(self, dx: float, dy: float) -> None:
         bar_h, bar_v = self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()
@@ -1124,21 +1429,62 @@ class GraphView(QWidget):
     def _show(self, widget) -> None:
         """Put widget in the scroll area. The old one is only scheduled for deletion: a redraw can
         start inside its own event handler (Return in the in-place text editor), and deleting it
-        there crashed the app."""
-        old = self.scroll.takeWidget()
+        there crashed the app. The keys stay with the graph when they were."""
+        from PySide6.QtWidgets import QApplication
+
+        old, focus = self.scroll.widget(), QApplication.focusWidget()
+        had = old is not None and focus is not None and (focus is old or old.isAncestorOf(focus))
+        bars = [(b, b.value()) for b in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar())]
+        if isinstance(old, GraphCanvas):
+            old.finish_edit(False)  # what was typed in it is kept already (settle)
+            if isinstance(widget, GraphCanvas) and widget is not old:
+                old.successor = widget
+        self.scroll.takeWidget()
         self.scroll.setWidget(widget)
+        for b, at in bars:
+            b.setValue(at)
         if old is not None and old is not widget:
             old.hide()
             old.deleteLater()
+        if isinstance(widget, GraphCanvas) and (had or widget.editor is not None):
+            widget.setFocus()  # (its text editor's, when a text is being typed)
+
+    def settle(self) -> None:
+        """Take in what is being typed: a text on the graph, a value in the panel."""
+        names = ("_select_next", "_group_next", "_edit_next")
+        kept = [getattr(self, n, None) for n in names]  # meant for the change that comes after this one
+        for n in names:
+            setattr(self, n, None)
+        try:
+            if self.canvas is not None:
+                self.canvas.finish_edit(True)
+            if hasattr(self, "panel"):
+                self.panel.settle()
+        finally:
+            for n, k in zip(names, kept, strict=True):
+                setattr(self, n, k)
 
     def refresh(self) -> None:
+        from ..render import formatting
+
         keep = self.canvas.selected if self.canvas is not None else None
-        keep, self._select_next = getattr(self, "_select_next", None) or keep, None
+        together = list(self.canvas.group) if self.canvas is not None and len(self.canvas.group) > 1 else []
+        if keep and getattr(self, "_drawn_format", None) is not None:  # ids count the objects: follow them
+            now = self.current_format()
+            keep = next(iter(formatting.followed(self._drawn_format, now, [keep])), None)
+            together = formatting.followed(self._drawn_format, now, together)
+        told = getattr(self, "_select_next", None)
+        keep, self._select_next = told or keep, None
         edit, self._edit_next = getattr(self, "_edit_next", None), None
         try:
+            self._drawn_format = self.current_format() or {}
             self.graph = self.build_graph()
-            page = (self.current_format() or {}).get("page") or (0.0, 0.0)
-            self.canvas = GraphCanvas(self.graph, self.zoom_value(), edit or keep, (float(page[0]), float(page[1])))
+            fmt = self.current_format() or {}
+            page = fmt.get("page") or (0.0, 0.0)
+            self.canvas = GraphCanvas(self.graph, self.zoom, edit or keep, (float(page[0]), float(page[1])),
+                                      fmt.get("locked") or (), fmt.get("groups") or ())
+            self.canvas.typing.connect(self._typing)
+            self.canvas.objectsMoved.connect(self.move_objects)
             self.canvas.graphMoved.connect(self.move_graph)
             self.canvas.zoomRequested.connect(self.zoom_to)
             self.canvas.panRequested.connect(self.pan)
@@ -1153,7 +1499,9 @@ class GraphView(QWidget):
             self.canvas.toolDone.connect(lambda: self.set_tool(None))
             self.canvas.contextRequested.connect(self.show_context_menu)
             group, self._group_next = getattr(self, "_group_next", None), None
-            if group:  # the chosen data sets stay chosen after the change
+            if not group and not told and not edit and len(together) > 1 and keep in together:
+                group = [keep, *(k for k in together if k != keep)]
+            if group:  # what was chosen together stays chosen after the change
                 self.canvas.set_group(group)
             self._share_scheme()
             self.set_tool(self.tool)
@@ -1162,18 +1510,18 @@ class GraphView(QWidget):
             if self.canvas.selected:
                 self._text_selected(self.canvas.selected)  # the toolbar shows the redrawn text's style
             lay, page = self.canvas.lay, self.canvas.page
-            self.size_label.setText(f"Graph {lay.width / 72:.2f} × {lay.height / 72:.2f} in on a "
-                                    f"{page[0] / 72:g} × {page[1] / 72:g} in page")
+            self.status = (f"Graph {lay.width / 72:.2f} × {lay.height / 72:.2f} in on a "
+                           f"{page[0] / 72:g} × {page[1] / 72:g} in page")
             self._show(self.canvas)
             if hasattr(self, "panel"):
                 self.panel.show_for(self.canvas.selected)
         except NotImplementedError as e:
             self.graph, self.canvas = None, None
-            self.size_label.setText("")
+            self.status = ""
             self._show(Message(f"This graph cannot be drawn yet:\n{e}"))
         except Exception as e:  # noqa: BLE001 - shown in place of the graph: the window stays usable
             self.graph, self.canvas = None, None
-            self.size_label.setText("")
+            self.status = ""
             self._show(Message(f"This graph could not be drawn:\n{type(e).__name__}: {e}"))
 
     def _share_scheme(self) -> None:
@@ -1202,7 +1550,38 @@ class GraphView(QWidget):
         if hasattr(self, "panel"):
             self.panel.show_for(key or None)
 
+    def _typing(self) -> None:
+        w = self.window()
+        if hasattr(w, "_text_controls"):
+            w._text_controls(self)
+
     # ---------------------------------------------------- graph objects
+    def chosen(self) -> list[str]:
+        """The objects chosen on the canvas that can be moved, grouped and locked (the selected one first)."""
+        c = self.canvas
+        return [k for k in c.group if c.can_move(k)] if c is not None else []
+
+    def move_objects(self, keys: list[str], dx: float, dy: float) -> bool:
+        return self.place_objects({k: (dx, dy) for k in keys})
+
+    def place_objects(self, moves: dict[str, tuple[float, float]]) -> bool:
+        """Move several objects, each its own way; one undo step. They stay chosen."""
+        from ..render import formatting
+
+        fmt = self.current_format()
+        for k, (dx, dy) in moves.items():
+            if abs(dx) > 0.005 or abs(dy) > 0.005:
+                fmt = formatting.with_object(fmt, k, {"move": (round(dx, 2), round(dy, 2))})
+        return self._set_chosen(fmt)
+
+    def _set_chosen(self, fmt: dict, keys: list[str] | None = None) -> bool:
+        keys = keys or (list(self.canvas.group) if self.canvas is not None else [])
+        self._select_next, self._group_next = (keys[0], keys) if keys else (None, None)
+        done = self.set_format(fmt)
+        if not done:
+            self._select_next = self._group_next = None
+        return done
+
     def set_tool(self, tool: str | None) -> None:
         """Draw lines, arrows, boxes or ellipses by dragging on the graph (None: select)."""
         self.tool = tool
@@ -1242,13 +1621,28 @@ class GraphView(QWidget):
         keys = self.chosen_sets() if key.startswith("set.") and key in self.chosen_sets() else [key]
         fmt = self.current_format()
         for k in keys:
-            fmt = formatting.with_object(fmt, k, dict(values))
+            fmt = formatting.with_object(fmt, k, {**values, **self._border_with(fmt, k, values)})
         self._select_next, self._group_next = key, keys if len(keys) > 1 else None
         return self.set_format(fmt)
 
+    def _border_with(self, fmt: dict | None, key: str, values: dict) -> dict:
+        """What a border needs to show: a colour for the width of symbols without a border, a width for the
+        colour of a border turned off before."""
+        kind, _, i = key.partition(".")
+        if kind != "set" or "bar" in values or not i.isdigit() or int(i) >= len(self.graph.series):
+            return {}
+        s, had = self.graph.series[int(i)], ((fmt or {}).get("sets") or {}).get(i) or {}
+        if values.get("border") and "border_width" not in values and had.get("border_width") == 0:
+            return {"border_width": None}
+        if values.get("border_width") and s.kind in ("points", "scatter") and s.symbol_border is None and \
+                not values.get("border") and not had.get("border"):
+            return {"border": "#000000"}
+        return {}
+
     def chosen_sets(self) -> list[str]:
         """The data sets chosen together on the canvas (the selected one first)."""
-        return list(self.canvas.group) if self.canvas is not None and len(self.canvas.group) > 1 else []
+        c = self.canvas
+        return list(c.group) if c is not None and len(c.group) > 1 and c.group[0].startswith("set.") else []
 
     def change_graph(self, values: dict) -> bool:
         from ..render import formatting
@@ -1271,40 +1665,62 @@ class GraphView(QWidget):
     def selected_text(self) -> str | None:
         return self.canvas.selected if self.canvas is not None else None
 
-    def change_text(self, key: str, **values) -> bool:
-        """Change a text object (text, move, style keys); one undo step."""
+    def change_text(self, key: str, exact: bool = False, **values) -> bool:
+        """Change a text object (text, move, style keys); one undo step. A rich text's raised and lowered
+        characters are kept with it (exact: only those of the new text)."""
         from ..render import formatting
 
+        if "text" in values:
+            shown = self.canvas.item(key) if self.canvas is not None else None
+            old = shown.text if shown is not None else ""
+            text = values["text"] if exact else rich.retext(old, values["text"])
+            parts = rich.scripts(text)
+            values = {**values, "text": str(text), "scripts": parts if parts or rich.scripts(old) else None,
+                      "scripts_of": str(text) if parts else None}
+            if str(text) != str(old):  # other words: no longer the value it followed
+                values["link"] = None
         return self.set_format(formatting.with_text(self.current_format(), key, values))
 
     def delete_text(self, key: str) -> bool:
         from ..render import formatting
 
+        many = self.chosen()
+        many = [k for k in many if not (k.startswith("sig.") and "bracket." + k[4:] in many)]  # goes with its bracket
         if self.canvas is not None:
             self.canvas.select(None)
+        if len(many) > 1 and key in many:  # several objects: all of them, one undo step
+            fmt = self.current_format()
+            for k in sorted(many, key=lambda k: (k.partition(".")[0], -int(k.partition(".")[2])
+                                                 if k.partition(".")[2].isdigit() else 0)):
+                if k == "legend" or k.startswith("legend."):
+                    continue
+                fmt = formatting.remove_object(fmt, k)
+            return self.set_format(fmt)
         if key.startswith("shape."):
             return self.set_format(formatting.remove_shape(self.current_format(), key))
         if key.startswith(("abr.", "bracket.")):  # a bracket: hidden (with its label)
-            fmt = formatting.with_object(self.current_format(), key, {"hidden": True})
-            if key.startswith("bracket."):
-                fmt = formatting.with_text(fmt, "sig." + key.split(".")[1], {"text": ""})
-            return self.set_format(fmt)
+            return self.set_format(formatting.remove_object(self.current_format(), key))
         shown = self.canvas.item(key) if self.canvas is not None else None
         if key == "legend" or (shown is not None and not shown.text and not key.startswith("note.")):
             return False  # nothing would disappear: no undo step, the document stays unmodified
         return self.set_format(formatting.remove_text(self.current_format(), key))
 
-    def add_text(self, text: str = "Text") -> str | None:
-        """A text box in the middle of the plot, opened for typing."""
+    def add_text(self, text: str = "Text", edit: bool = True, link: dict | None = None) -> str | None:
+        """A text box in the middle of the plot, opened for typing; link: the value it follows (render.links)."""
         from ..render import formatting
 
         if self.canvas is None:
             return None
         left, top, right, bottom = self.canvas.lay.plot
         fmt, key = formatting.add_note(self.current_format(), (right - left) / 2, (bottom - top) / 2 - 8, text)
-        self._edit_next = key
+        if link:
+            fmt["notes"][-1]["link"] = link
+        if edit:
+            self._edit_next = key
+        else:
+            self._select_next = key
         if not self.set_format(fmt):
-            self._edit_next = None
+            self._edit_next = self._select_next = None
             return None
         return key
 
@@ -1321,7 +1737,8 @@ class GraphView(QWidget):
             return {"key": key, "family": self.graph.font, "size": size, "bold": bold, "italic": False,
                     "underline": False}
         return {"key": key, "family": ts.family or self.graph.font, "size": ts.size or size,
-                "bold": bold if ts.bold is None else ts.bold, "italic": ts.italic, "underline": ts.underline}
+                "bold": bold if ts.bold is None else ts.bold, "italic": ts.italic, "underline": ts.underline,
+                "align": ts.align, "spacing": ts.spacing, "color": ts.color}
 
     def export(self, path: str) -> None:
         if self.graph is None:
@@ -1346,7 +1763,7 @@ class NativeGraphView(GraphView):
         self._asked = False
         super().__init__(doc, -1)
 
-    def _extra_controls(self, row) -> None:
+    def _extra_controls(self, row) -> bool:
         from PySide6.QtWidgets import QPushButton
 
         self.kind_label = QLabel()
@@ -1367,6 +1784,7 @@ class NativeGraphView(GraphView):
         self.note.setToolTip("Saved with the project (x-refract/graphs.json), and written as a Prism graph on save")
         row.addSpacing(12)
         row.addWidget(self.note)
+        return True
 
     def _sync(self) -> None:
         from ..render import graph_types as GT
@@ -1389,7 +1807,7 @@ class NativeGraphView(GraphView):
         return run_wizard(w, self, first=not self.ng.style) if hasattr(w, "_exec") else False
 
     def build_graph(self):
-        return native.graph(self.doc.project, self.ng, self.doc.results, self.doc.source_of)
+        return self.doc.native_graph(self.ng)
 
     def current_format(self) -> dict:
         return self.ng.format
@@ -1409,7 +1827,7 @@ class NativeGraphView(GraphView):
             from PySide6.QtWidgets import QPushButton
 
             self.graph, self.canvas = None, None
-            self.size_label.setText("")
+            self.status = ""
             box = QWidget()
             v = QVBoxLayout(box)
             v.addStretch(1)

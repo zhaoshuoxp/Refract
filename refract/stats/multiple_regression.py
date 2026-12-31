@@ -9,9 +9,9 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import optimize, special, stats
 
 from . import normality as NT
+from ._scipy import optimize, special, stats
 from .cox import _level, design
 from .logistic import newton_weights, odds
 

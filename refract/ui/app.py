@@ -49,8 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     from ..render import qt
 
     qt.prepare_qt()
+    from PySide6.QtCore import QTimer
+
     from .. import about
-    from . import look
+    from ..stats import _scipy
+    from . import clipboard, look
     from .main_window import MainWindow
 
     app = _application_class()([sys.argv[0], *argv])
@@ -63,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         app.open_file(argv[0])
     w.show()
     app.attach(w)
+    QTimer.singleShot(0, _scipy.preload_in_background)  # the window is up: load the statistics library behind it
+    app.aboutToQuit.connect(lambda: clipboard.leave())
     return app.exec()
 
 

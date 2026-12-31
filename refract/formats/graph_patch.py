@@ -3,6 +3,8 @@ seeded copy at level B, a graph from the file in place at level A), only
 where the PCFF field is verified:
 
   axis range, major tick, log10      0x00A5 flags / scale + 0x8025 (E7e, E7f)
+  probability axis                   0x00A5 +64 / +66, 0x0017 +46, 0x8025 +86 and its 0x0103 copies, the
+                                     range in standard deviations (E-probability)
   data-set colours                   0x0852 property store, SEDObject_Array
                                      (E7i; stored in Generic RGB, refract.render.color)
   graph and axis titles, their size  text objects (refract.formats.pcff.texts; E-axes)
@@ -46,8 +48,10 @@ differently (the compatibility report)."""
 
 from __future__ import annotations
 
+import contextlib
 import math
 import struct
+from statistics import NormalDist
 
 from ..render import autoscale, color, formatting
 from .pcff import fields as F
@@ -60,7 +64,8 @@ COLOR_KEYS = {"fill": ("PCFF_Plot::fillcolor",),
                         "PCFF_Plot::BarBoxBordercolor",
                         "PCFF_Plot::connectlinecolor"),  # the line: a survival staircase (E-survival)
               # one part each (the Format panel, refract.ui.object_panel); after "color", which sets them all
-              "border": ("PCFF_Plot::BarBoxBordercolor", "PCFF_Plot::symbolBorderColor"),
+              "border": ("PCFF_Plot::BarBoxBordercolor", "PCFF_Plot::symbolBorderColor",
+                         "PCFF_PiePlotData::clOuterBorderColor"),  # (a pie's outer edge: E-borders-prism)
               "error_color": ("PCFF_Plot::errorcolor",), "line_color": ("PCFF_Plot::connectlinecolor",),
               "pattern_color": ("PCFF_Plot::patterncolor",)}  # a hatch's lines (none: ffffff00; E-elements)
 COLOR_PROPS = ("fill", "color", "border", "error_color", "line_color", "pattern_color")
@@ -69,6 +74,11 @@ SET_UNWRITTEN = {"connect": "connecting line"}
 # widths (E-elements: Prism's own graphs with one width changed, and their PDFs): a code in the 0x8028
 # header, its copy in the 0x009C record, and the width in 1/600 inch (f32) - Prism draws from all three
 # together; code 0 none, else 7 + width / 0.72 pt (8: 0.72 pt, 10: 2.16, 12: 3.6)
+SYMBOL_WIDTH = (124, 157, 273)  # the same three for a symbol's border (E-borders-prism)
+# a pie's own record, 0x80D6: +16 bit 0 the outer edge and the legend's swatches outlined, bit 1 the lines
+# between slices; f32 +592 the outer width in 1/600 inch - only a copy: Prism goes on drawing the width the
+# pie had when it is changed here, and where it takes that from is not known
+PIE_TAG, PIE_FLAGS, PIE_WIDTH = 0x80D6, 16, 592
 WIDTH_FIELDS = {"border_width": (94, 149, 265), "line_width": (92, 145, 261), "error_width": (122, 153, 269)}
 # hatch patterns: 0x8028 +96 and 0x009C +85 the pattern (Prism numbers the data sets' unhatched fills 2, 3,
 # 4, ...), drawn in PCFF_Plot::patterncolor (none: ffffff00) with copies at 0x8028 +80 (RGB, then 0) and
@@ -76,6 +86,8 @@ WIDTH_FIELDS = {"border_width": (94, 149, 265), "line_width": (92, 145, 261), "e
 PATTERN_CODES = {".": 1, "checker": 2, "checker_large": 3, "-": 4, "|": 5, "/": 6, "\\": 7, "+": 8, "x": 9,
                  "\\ bold": 10, "/ bold": 11, "| bold": 12, "- bold": 13, "+ bold": 14, "x bold": 15,
                  "bricks_dark": 16, "bricks": 17, "scatter": 18, "texture": 19}
+XY_BAR = 15  # 0x8028 +60: bars in place of symbols, drawn in the colours at 0x009C +241 and +245 (E-xy-bars-prism)
+XY_BAR_COLOR_AT = {"fill": 241, "color": 245, "border": 245}
 PATTERN_AT, PATTERN_COLOR_AT = (96, 85), (80, 221)
 SIZE_STEP = 1.58  # points of symbol diameter per size code (from_prism.plot_settings)
 SIZE_DEFAULT = -3.0  # 0x009C +289 when the size is Prism's default
@@ -123,13 +135,89 @@ GROUPED_MEANS_COPIES = (133, 181, 297)
 MEANS_SHAPES = (5, 1, 2, 3, 4, 10)
 # 0x80D6 +20 (from_prism.PIE_PIE / PIE_DONUT; 3, 4: Prism's stacked bar on its side and upright, E-types)
 PIE_CHARTS = {"default": 1, "donut": 2, "stacked_h": 3, "stacked": 4}
+# a probability axis (Prism's own graph of percentages: the type reference): what its whole is in the data's units
+# -> the scale code in 0x00A5 +64 / +66 and 0x0017 +46 (4, fractions: inferred, see from_prism.PROBABILITY)
+PROBABILITY_CODES = {100: 3, 1: 4}
+PROBABILITY_FLAG = 0x01000000  # 0x00A5 +4, set on that graph
+PROBABILITY_DECIMALS = 9  # 0x8025 +86, with copies in the 0x0103 after it
+MINOR_AT, CROSS_AT, NOTATION_AT, DECIMALS_AT, SUFFIX_AT = 52, 62, 84, 86, 102  # 0x8025
 IN_LEGEND = 0x02  # 0x8028 +58: the data set has a legend entry
 NOT_IN_LEGEND = 0x08  # 0x8028 +113 and 0x009C +113: Prism does not add it to the legend
 
 
-def _axis(ch: list[Chunk], which: int, fmt: dict, resolved: tuple[float, float, float], numeric: bool) -> None:
-    """which: 0 = X, 1 = Y. resolved: the (lo, hi, tick) Refract draws."""
-    if not numeric or not any(k in fmt for k in ("min", "max", "tick", "log")):
+def _place(i: int, n: int, order: bool | list[int | None]) -> int | None:
+    """Where data set i's plot is among the graph's n: `order` gives the place of each (a graph from the file,
+    Series.plot), or says that they are stored last first."""
+    if isinstance(order, list):
+        at = order[i] if i < len(order) else None
+        return at if at is not None and at < n else None
+    return None if i >= n else n - 1 - i if order else i
+
+
+def _upper(sets: list[Chunk], base: int) -> Chunk | None:
+    """The settings of a broken axis's upper segment (refract.render.from_prism._data_segment)."""
+    from ..render.from_prism import _data_segment
+
+    read = [F.AxisSettings.read(c) for c in sets]
+    seg = _data_segment(read, base)
+    return next((c for c, s in zip(sets, read, strict=True) if s is seg), None) if seg is not read[base] else None
+
+
+DATES, TIMES = 6, 5  # 0x8025 +28 and 0x00A5 +64 / +66: a scale of dates, of elapsed times
+CLOCK_FORMATS = {DATES: 40, TIMES: 20}  # 0x8025 +84 Prism starts with: 1-Jan-2026, 1:30:00
+AUTO_ANGLE = 0x80  # 0x8025 +26: labels slanted when they would touch
+TIMES_AT = 32  # 0x00A5: four i64
+ENDS_AT = 5  # 0x00AD (the one of the axis's main setting): two i64, the ends set by hand
+
+
+LAST_TIME = 9999 * 366 * 86400 * 10_000_000  # past the year 9999: more than a whole number of 100 ns can be trusted with
+
+
+def _clock_scale(ch: list[Chunk], clock, data: tuple[float, float] | None, lo: float, hi: float, tick: float) -> None:
+    """The X axis as Prism has one of dates or elapsed times (E-dates-prism): its numbers in milliseconds, its
+    ends and the data's also as whole numbers. data None: those stay."""
+    mode, main, axis = F.axis_modes(ch)[0], F.axis_settings(ch)[0], F.axes(ch)[0]
+    code, ms = DATES if clock.dates else TIMES, clock.seconds * 1000
+    if any(not math.isfinite(v) or abs(clock.file_time(v)) > LAST_TIME for v in (lo, hi)):
+        raise ValueError("the X axis's range (it goes beyond the dates and times Prism has)")
+    s = F.AxisSettings.read(main)
+    fresh = s.log10 != code
+    s.min, s.max, s.major_tick, s.log10 = lo * ms, hi * ms, tick * ms, code
+    s.unknown18 = (s.max - s.min) / s.length if s.length else s.unknown18
+    s.write(main)
+    p = bytearray(main.payload)
+    if fresh and len(p) > NOTATION_AT:
+        p[NOTATION_AT], p[26] = CLOCK_FORMATS[code], AUTO_ANGLE
+    main.payload = bytes(p)
+    m = F.AxisMode.read(mode)
+    m.scale = m.scale2 = code
+    m.write(mode)
+    b = bytearray(mode.payload)
+    if data is not None:
+        struct.pack_into("<2q", b, TIMES_AT, *(clock.file_time(v) for v in data))
+    struct.pack_into("<2q", b, TIMES_AT + 16, clock.file_time(lo), clock.file_time(hi))
+    mode.payload = bytes(b)
+    own = next((c for c in ch[ch.index(main) + 1:] if c.tag in (0x00AD, F.TAG_AXIS_SETTINGS)), None)
+    if own is not None and own.tag == 0x00AD and own.payload and len(own.payload) >= ENDS_AT + 16:
+        b = bytearray(own.payload)
+        struct.pack_into("<2q", b, ENDS_AT, clock.file_time(lo), clock.file_time(hi))
+        own.payload = bytes(b)
+    a = F.Axis.read(axis)
+    a.draw_min, a.draw_max = s.min, s.max
+    a.write(axis)
+
+
+def _probability_axis(ch: list[Chunk], which: int, fmt: dict) -> bool:
+    modes = F.axis_modes(ch)
+    had = len(modes) > which and F.AxisMode.read(modes[which]).scale in PROBABILITY_CODES.values()
+    return bool(fmt.get("probability", had))
+
+
+def _axis(ch: list[Chunk], which: int, fmt: dict, resolved: tuple[float, float, float], numeric: bool,
+          clock=None) -> None:
+    """which: 0 = X, 1 = Y. resolved: the (lo, hi, tick) Refract draws. clock: X values that are dates or times
+    (refract.model.dates.Clock) on a scale of those."""
+    if not numeric or not any(k in fmt for k in ("min", "max", "tick", "log", "probability")):
         return
     modes, sets = F.axis_modes(ch), F.axis_settings(ch)
     if len(modes) <= which or len(sets) <= 3 * which:
@@ -137,25 +225,114 @@ def _axis(ch: list[Chunk], which: int, fmt: dict, resolved: tuple[float, float, 
     m = F.AxisMode.read(modes[which])
     s = F.AxisSettings.read(sets[3 * which])
     lo, hi, tick = resolved
-    log = bool(fmt.get("log"))
-    if log:
+    if clock is not None and which == 0 and not fmt.get("log") and not fmt.get("probability"):
+        _clock_scale(ch, clock, None, lo, hi, tick)
+        m = F.AxisMode.read(modes[0])
+        if "min" in fmt or "max" in fmt:
+            m.flags |= F.AxisMode.MANUAL_RANGE
+        if "tick" in fmt:
+            m.flags |= F.AxisMode.MANUAL_TICK
+        m.write(modes[0])
+        return
+    was = next((k for k, code in PROBABILITY_CODES.items() if m.scale == code), 0)
+    whole = int(fmt.get("probability", was) or 0)  # what the format leaves out stays as the graph has it
+    log = bool(fmt.get("log", s.log10 != 0)) and not whole
+    if whole != was:
+        _probability(ch, which, whole)
+        m.flags &= ~(F.AxisMode.MANUAL_RANGE | F.AxisMode.MANUAL_TICK | PROBABILITY_FLAG)
+    if whole:
+        z = NormalDist().inv_cdf
+        m.scale = m.scale2 = PROBABILITY_CODES[whole]
+        m.flags |= PROBABILITY_FLAG
+        if "min" in fmt or "max" in fmt:
+            m.flags |= F.AxisMode.MANUAL_RANGE
+        s.log10, s.min, s.max, s.major_tick = 0, z(lo / whole), z(hi / whole), 1.0
+        s.unknown18 = (s.max - s.min) / s.length if s.length else s.unknown18
+        _drawn(ch, which, s)
+    elif log and s.log10 not in (0, 1):  # another base than 10 keeps it
+        base = {2: 2.0}.get(s.log10)
+        if base is None:
+            raise ValueError("a scale Refract does not write")
+        if "min" in fmt or "max" in fmt:
+            m.flags |= F.AxisMode.MANUAL_RANGE
+            s.min, s.max = math.log(lo, base), math.log(hi, base)
+    elif log:
         m.scale, m.scale2 = F.AxisMode.LOG10, 1
         m.flags |= F.AxisMode.MANUAL_RANGE
         s.log10, s.min, s.max, s.major_tick = 1, math.log10(lo), math.log10(hi), 1.0
     else:
+        if m.scale or s.log10:  # from another scale: its range is no use on this one
+            s.min, s.max, s.major_tick = lo, hi, tick
         m.scale = m.scale2 = 0
         s.log10 = 0
-        if "min" in fmt or "max" in fmt:
-            m.flags |= F.AxisMode.MANUAL_RANGE
-            s.min, s.max = lo, hi
-        if "tick" in fmt:
-            m.flags |= F.AxisMode.MANUAL_TICK
-            s.major_tick = tick
+        upper = _upper(sets, 3 * which)
+        if upper is not None:  # a broken axis: its first segment has the minimum, its last the maximum
+            u = F.AxisSettings.read(upper)
+            if lo >= s.max or hi <= u.min:
+                raise ValueError("an end beyond the axis's gap")
+            if "min" in fmt or "max" in fmt:
+                m.flags |= F.AxisMode.MANUAL_RANGE
+                s.min, u.max = lo, hi
+            if "tick" in fmt:
+                m.flags |= F.AxisMode.MANUAL_TICK
+                s.major_tick = u.major_tick = tick
+            u.write(upper)
+        else:
+            if "min" in fmt or "max" in fmt:
+                m.flags |= F.AxisMode.MANUAL_RANGE
+                s.min, s.max = lo, hi
+                if not m.flags & F.AxisMode.MANUAL_TICK:  # the one Prism would choose for it
+                    s.major_tick = tick
+            if "tick" in fmt:
+                m.flags |= F.AxisMode.MANUAL_TICK
+                s.major_tick = tick
     m.write(modes[which])
     s.write(sets[3 * which])
 
 
-def write_ranges(ch: list[Chunk], family: str, extent, resolved_x, resolved_y, horizontal: bool = False) -> None:
+def _probability(ch: list[Chunk], which: int, whole: int) -> None:
+    """The marks of a probability axis beside its scale and range (whole 0: taken off), as in Prism's own graph."""
+    idx = [i for i, c in enumerate(ch) if c.tag == F.TAG_AXIS_SETTINGS and c.payload and len(c.payload) >= 134]
+    if len(idx) <= 3 * which:
+        raise ValueError("the graph's axis record is an older, shorter one")
+    i = idx[3 * which]
+    end = idx[3 * which + 1] if 3 * which + 1 < len(idx) else len(ch)
+    p = bytearray(ch[i].payload)
+    p[DECIMALS_AT] = PROBABILITY_DECIMALS if whole else 0
+    p[NOTATION_AT] = p[MINOR_AT] = 0
+    if whole == 100:
+        p[SUFFIX_AT:SUFFIX_AT + 10] = b"%".ljust(10, b"\0")
+    elif p[SUFFIX_AT:SUFFIX_AT + 2] == b"%\0":
+        p[SUFFIX_AT:SUFFIX_AT + 10] = bytes(10)
+    ch[i].payload = bytes(p)
+    for c in (c for c in ch[i + 1:end] if c.tag == 0x0103 and c.payload and len(c.payload) >= 4):
+        q = bytearray(c.payload)
+        for k in range(struct.unpack_from("<I", q, 0)[0]):
+            if 8 + 8 * k <= len(q):
+                struct.pack_into("<I", q, 4 + 8 * k, p[DECIMALS_AT])
+        c.payload = bytes(q)
+    axis = F.axes(ch)[which] if len(F.axes(ch)) > which else None
+    if axis is not None and axis.payload and len(axis.payload) == 60:
+        a = F.Axis.read(axis)
+        a.log, a.cross = PROBABILITY_CODES.get(whole, 0), 0.0
+        a.write(axis)
+
+
+def _drawn(ch: list[Chunk], which: int, s: F.AxisSettings) -> None:
+    """A probability axis's drawn range where Prism caches it: it starts where the other axis crosses it."""
+    c = F.axis_settings(ch)[3 * which]
+    p = bytearray(c.payload)
+    struct.pack_into("<2d", p, CROSS_AT, s.min, s.min)
+    c.payload = bytes(p)
+    axis = F.axes(ch)[which] if len(F.axes(ch)) > which else None
+    if axis is not None and axis.payload and len(axis.payload) == 60:
+        a = F.Axis.read(axis)
+        a.draw_min, a.draw_max, a.cross = s.min, s.max, s.min
+        a.write(axis)
+
+
+def write_ranges(ch: list[Chunk], family: str, extent, resolved_x, resolved_y, horizontal: bool = False,
+                 clock=None) -> None:
     """The drawn range and tick of the numeric axes (main 0x8025 setting) and
     the data extent and drawn range cached in 0x0017, as Prism would compute
     them (refract.render.autoscale), and the minor ticks Prism would add
@@ -184,6 +361,27 @@ def write_ranges(ch: list[Chunk], family: str, extent, resolved_x, resolved_y, h
             dmin, dmax = min(dmin, 0.0), max(dmax, 0.0)  # extent, without the baseline (bars of 4.3..7: 4..8)
         a.data_min, a.data_max, a.draw_min, a.draw_max = dmin, dmax, lo, hi
         a.write(axes[which])
+        if which == 0 and clock is not None and not horizontal:
+            try:
+                _clock_scale(ch, clock, (dmin, dmax), lo, hi, tick)
+            except ValueError:  # a chosen end Prism cannot hold (_axis says so): around the data
+                with contextlib.suppress(ValueError):
+                    span = (dmax - dmin) or 1.0
+                    _clock_scale(ch, clock, (dmin, dmax), dmin, dmin + span, span / 5)
+
+
+HIDDEN = 0x02  # 0x8020 +28 and +29 of a text not shown ("32 03"; shown: "30 01"; from_prism.hidden_texts)
+
+
+def _unhide(ch: list[Chunk], tid: int) -> None:
+    for k, c in enumerate(ch):
+        if c.tag == 0x8020 and c.payload and len(c.payload) >= 30 and struct.unpack_from("<H", c.payload, 0)[0] == 2:
+            t = next((x for x in ch[k + 1:k + 12] if x.tag == 0x802B and x.payload), None)
+            if t is not None and struct.unpack_from("<H", t.payload, 0)[0] == tid and c.payload[28] & HIDDEN:
+                p = bytearray(c.payload)
+                p[28] &= ~HIDDEN & 0xFF
+                p[29] &= ~HIDDEN & 0xFF
+                c.payload = bytes(p)
 
 
 def _title(ch: list[Chunk], tid: int | None, f: dict, what: str, notes: list[str]) -> None:
@@ -196,8 +394,10 @@ def _title(ch: list[Chunk], tid: int | None, f: dict, what: str, notes: list[str
     if "title" in f:
         text = str(f["title"])
         if not TX.encodable(text):
-            notes.append(f"{what}: characters outside Windows-1252 (shown as ?)")
+            notes.append(f"{what}: characters no single Windows code page holds (shown as ?)")
         TX.set_text(ch, tid, text)
+        if text.strip():
+            _unhide(ch, tid)
     if formatting._num(f.get("title_size")):
         TX.set_size(ch, tid, float(f["title_size"]))
 
@@ -244,6 +444,13 @@ def _labels(ch: list[Chunk], which: int, f: dict, axis: str, notes: list[str]) -
         ch[i].payload = bytes(p)
 
 
+def _all_right(ch: list[Chunk]) -> bool:
+    """Every data set is plotted on the right Y axis: that one is the graph's, the left one is not drawn."""
+    from ..render.from_prism import plot_settings
+    plots = plot_settings(ch)
+    return bool(plots) and all(p["right"] for p in plots) and len(F.axis_settings(ch)) > 6
+
+
 def _minor(ch: list[Chunk], which: int, f: dict, axis: str, notes: list[str]) -> None:
     """Minor intervals per major tick: the axis's main 0x8025 +52, and the
     0x00AD after it no longer automatic (E-pairs: Prism made exactly this
@@ -266,6 +473,70 @@ def _minor(ch: list[Chunk], which: int, f: dict, axis: str, notes: list[str]) ->
         ad.payload = bytes(q)
 
 
+BOXES_AT = 162  # 0x00DB: an object's three boxes again, as 32-bit numbers (refract.formats.graph_objects)
+
+
+def _boxes(ch: list[Chunk], k: int, move) -> None:
+    """The boxes of graph object k with move(x, y) applied to their corners, and their copy."""
+    p = ch[k].payload
+    n = 12 if len(p) >= 26 else 4
+    old = struct.unpack_from(f"<{n}h", p, 2)
+    new = [max(-32768, min(32767, round(v))) for i in range(0, n, 2) for v in move(old[i], old[i + 1])]
+    ch[k].payload = p[:2] + struct.pack(f"<{n}h", *new) + p[2 + 2 * n:]
+    for c in ch[k + 1:subtree_end(ch, k)]:
+        if c.tag == 0x00DB and c.payload and len(c.payload) >= BOXES_AT + 48 and n == 12 and \
+                struct.unpack_from("<12i", c.payload, BOXES_AT) == old:
+            c.payload = c.payload[:BOXES_AT] + struct.pack("<12i", *new) + c.payload[BOXES_AT + 48:]
+
+
+def _shift(ch: list[Chunk], k: int, dx: int, dy: int) -> None:
+    _boxes(ch, k, lambda x, y: (x + dx, y + dy))
+
+
+def _move_objects(ch: list[Chunk], old: tuple, new: tuple) -> None:
+    """Titles, the legend, brackets, lines, boxes, pictures and free texts keep their place over or beside the axes
+    (as refract.render.formatting moves them) after the plot rectangle went from old to new."""
+    from ..render.formatting import along
+
+    def to(x, y):
+        return (new[0] + along(x - old[0], old[2] - old[0], new[2] - new[0]),
+                new[1] + along(y - old[1], old[3] - old[1], new[3] - new[1]))
+
+    entry = next((struct.unpack_from("<2h", c.payload, 2) for c in ch if c.tag == 0x8020 and c.payload and
+                  len(c.payload) >= 10 and c.payload[:2] == b"\x0c\x00"), None)  # the legend moves as one, by its first
+    by = None if entry is None else [round(v - w) for v, w in zip(to(*entry), entry, strict=True)]
+    for k, c in enumerate(ch):
+        if c.tag != 0x8020 or not c.payload or len(c.payload) < 10:
+            continue
+        kind = struct.unpack_from("<H", c.payload, 0)[0]
+        if kind == 12:
+            _shift(ch, k, *by)
+        elif kind in (2, 4, 13):  # a text or picture keeps its size
+            x0, y0, x1, y1 = struct.unpack_from("<4h", c.payload, 2)
+            mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+            tx, ty = to(mx, my)
+            _shift(ch, k, round(tx - mx), round(ty - my))
+        elif kind in (1, 3, 6):
+            box = struct.unpack_from("<4h", c.payload, 2)
+            ends = [x for x in ch[k + 1:subtree_end(ch, k)] if x.tag == 0x00D9 and x.payload and len(x.payload) >= 12]
+            inset = 0
+            if kind == 3 and len(ends) >= 3:  # a bracket's own box: its bar is at the inner box's top
+                inset = struct.unpack_from("<h", c.payload, 12)[0] - box[1] if len(c.payload) >= 18 else 0
+            _boxes(ch, k, to)
+            if 0 < inset < box[3] - box[1]:
+                p = bytearray(c.payload)
+                bar = to(box[0], box[1] + inset)[1]
+                struct.pack_into("<h", p, 4, round(bar) - inset)
+                c.payload = bytes(p)
+            for x in ends:
+                q = bytearray(x.payload)
+                struct.pack_into("<2i", q, 4, *(round(v) for v in to(*struct.unpack_from("<2i", q, 4))))
+                x.payload = bytes(q)
+
+
+AXIS_BREAK_GAP = 9.2  # pt (refract.render.qt)
+
+
 def _lengths(ch: list[Chunk], fmt: dict, notes: list[str]) -> None:
     """Axis lengths in inches (E-pairs): the axis's main 0x8025 +30 (1/600
     in), its 0x0017 cache +42 and the plot rectangle (0x0013 +0, x0 y0 x1 y1
@@ -282,12 +553,19 @@ def _lengths(ch: list[Chunk], fmt: dict, notes: list[str]) -> None:
         notes.append("axis lengths (the seed has no such axes)")
         return
     rect = list(struct.unpack_from("<4h", head.payload, 0))
+    old = tuple(rect)
+    if len(head.payload) > 29 and head.payload[29] & HORIZONTAL:  # "width" is along the categories
+        todo = [(1 - which, v) for which, v in todo]
     for which, inches in todo:
         n = max(60, min(12000, round(inches * 600)))
-        c = sets[3 * which]
-        p = bytearray(c.payload)
-        struct.pack_into("<I", p, 30, n)
-        c.payload = bytes(p)
+        upper = _upper(sets, 3 * which)
+        parts = [sets[3 * which]] if upper is None else [sets[3 * which], upper]
+        was = [struct.unpack_from("<I", c.payload, 30)[0] & 0xFFFF for c in parts]
+        gap = 0 if upper is None else round(AXIS_BREAK_GAP * 600 / 72)
+        for c, w in zip(parts, was, strict=True):  # a broken axis: each part its share, but for the gap
+            p = bytearray(c.payload)
+            struct.pack_into("<H", p, 30, max(60, round((n - gap) * w / sum(was))))
+            c.payload = bytes(p)
         a = bytearray(axes[which].payload)
         struct.pack_into("<H", a, 42, n)
         axes[which].payload = bytes(a)
@@ -298,6 +576,7 @@ def _lengths(ch: list[Chunk], fmt: dict, notes: list[str]) -> None:
     h = bytearray(head.payload)
     struct.pack_into("<4h", h, 0, *rect)
     head.payload = bytes(h)
+    _move_objects(ch, old, tuple(rect))
     for c in (c for c in ch if c.tag == 0x009E and c.payload and len(c.payload) > 95):
         q = bytearray(c.payload)
         q[94] = 0
@@ -368,21 +647,46 @@ def plot_records(ch: list[Chunk]) -> list[tuple[Chunk | None, Chunk]]:
     return out
 
 
-def _symbols(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: list[str]) -> None:
-    """Shape and size of each data set's symbols."""
+def _symbols_only(rec: bytes, family: str) -> bool:
+    """Whether a border set on the data set is its symbols' (no bar, box or violin, whose border it would be)."""
+    return family in ("xy", "survival") or (rec[133] in (0, SCATTER, MEANS, BEFORE_AFTER) and not rec[15] & BAR)
+
+
+def _pie_edge(ch: list[Chunk], width: float | None, notes: list[str]) -> None:
+    """The pie's outer border on, or off (width 0)."""
+    for c in ch:
+        if c.tag == PIE_TAG and c.payload and len(c.payload) >= PIE_WIDTH + 4:
+            q = bytearray(c.payload)
+            stored = struct.unpack_from("<f", q, PIE_WIDTH)[0] * 72 / 600
+            if width and abs(width - stored) > 0.36:
+                notes.append(f"the width of the pie's border (Prism draws {stored:.2f} pt)")
+            q[PIE_FLAGS] = q[PIE_FLAGS] | 1 if width is None or width > 0 else q[PIE_FLAGS] & 0xFE
+            c.payload = bytes(q)
+
+
+def _symbols(ch: list[Chunk], family: str, sets: dict, n_plots: int, reverse: bool | list[int | None],
+             notes: list[str]) -> None:
+    """Shape, size and border of each data set's symbols (a pie: its outer border)."""
     recs = plot_records(ch)
     n = min(n_plots, len(recs))
     for key, f in sets.items():
         i = int(key)
+        at = _place(i, n, reverse)
         shape = f.get("symbol") in SHAPE_CODES
         size = formatting._num(f.get("size"))
-        if not shape and not size:
+        width = formatting._num(f.get("border_width"))
+        edge = bool(f.get("border")) or width is not None
+        if edge and family == "pie":
+            _pie_edge(ch, width, notes)
             continue
-        if i >= n:
-            what = " and ".join(w for w, on in (("symbol shape", shape), ("symbol size", size)) if on)
+        edge = edge and (at is None or _symbols_only(recs[at][1].payload, family))
+        if not shape and not size and not edge:
+            continue
+        if at is None:
+            what = " and ".join(w for w, on in (("symbol shape", shape), ("symbol size", size), ("symbol border", edge)) if on)
             notes.append(f"data set {i + 1}: {what} (Prism gives it its default)")
             continue
-        head, rec = recs[n - 1 - i if reverse else i]
+        head, rec = recs[at]
         r = bytearray(rec.payload)
         h = bytearray(head.payload) if head is not None and head.payload and len(head.payload) > 62 else None
         if shape:
@@ -398,6 +702,19 @@ def _symbols(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: li
                 struct.pack_into("<f", r, 289, float(code))
             if h is not None:
                 h[62] = code
+        had = r[34] > 5
+        if edge and 1 <= r[34] <= 10 and len(r) >= 277 and (had or f.get("border")):
+            # a bordered shape, in the border's width (a width alone makes no border, as in Refract)
+            on = width is None or width > 0
+            r[34] = r[109] = (r[34] - 1) % 5 + (6 if on else 1)
+            if h is not None:
+                h[60] = r[34]
+            if on and (width or not had):
+                w = _width_code(width or formatting.SYMBOL_BORDER)
+                r[SYMBOL_WIDTH[1]] = w
+                struct.pack_into("<f", r, SYMBOL_WIDTH[2], (w - 7) * 6.0)
+                if h is not None and len(h) > SYMBOL_WIDTH[0]:
+                    h[SYMBOL_WIDTH[0]] = w
         rec.payload = bytes(r)
         if h is not None:
             head.payload = bytes(h)
@@ -456,7 +773,7 @@ def on_side(ch: list[Chunk], style: str) -> None:
 
 
 def _plot_style(ch: list[Chunk], family: str, style: str, error: str, sets: dict, n_plots: int,
-                reverse: bool, notes: list[str]) -> None:
+                reverse: bool | list[int | None], notes: list[str]) -> None:
     """Refract's plot style and error bars, and individual values hidden,
     written as Prism wrote them in its own graphs (E-pairs: bars and points
     / bars only / scatter with SEM / grouped bars only)."""
@@ -468,6 +785,8 @@ def _plot_style(ch: list[Chunk], family: str, style: str, error: str, sets: dict
     if style == "bars_only":  # bars without the values: the bars style, every data set's points hidden
         style = "bars" if family == "column" else "default"
         sets = {str(i): {**(sets.get(str(i)) or {}), "points": False} for i in range(n)}
+    if family == "pie" and style is None:
+        return
     if family == "pie":  # the chart kind is in the pie data, 0x80D6 +20 (E-donut)
         for c in (c for c in ch if c.tag == 0x80D6 and c.payload and len(c.payload) >= 24):
             q = bytearray(c.payload)
@@ -477,7 +796,10 @@ def _plot_style(ch: list[Chunk], family: str, style: str, error: str, sets: dict
     if style == "means" and family not in ("column", "grouped"):
         notes.append("style (mean and error as symbols): Prism shows its default style")
     for i in range(n):
-        head, rec = recs[n - 1 - i if reverse else i]
+        at = _place(i, n, reverse)
+        if at is None:
+            continue
+        head, rec = recs[at]
         if head is None or not head.payload or len(head.payload) <= 96 or len(rec.payload) < 298:
             continue
         r, h = bytearray(rec.payload), bytearray(head.payload)
@@ -505,6 +827,8 @@ def _plot_style(ch: list[Chunk], family: str, style: str, error: str, sets: dict
                 _box_form(r, h, family, style)
             if style == "box":
                 r[WHISKERS_AT] = WHISKERS.get(error, 0)
+            if style == "scatter" and family == "grouped":  # shapes in the order Refract gives them
+                r[34] = r[109] = h[60] = MEANS_SHAPES[i % len(MEANS_SHAPES)]
             if style == "before_after":  # the lines on, as Prism's own before-after graphs (bundled sample)
                 r[CONNECT] = 1
                 r[4:8] = b"\xff\xff\xff\xff"
@@ -550,7 +874,7 @@ def _plot_style(ch: list[Chunk], family: str, style: str, error: str, sets: dict
         rec.payload, head.payload = bytes(r), bytes(h)
 
 
-def _colors(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: list[str]) -> None:
+def _colors(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool | list[int | None], notes: list[str]) -> None:
     store = next((c for c in ch if c.tag == P.TAG and c.payload), None)
     if store is None:
         if sets:
@@ -568,12 +892,21 @@ def _colors(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: lis
         for prop in COLOR_PROPS:
             if prop not in f:
                 continue
-            if i >= n_plots or arr is None:
+            at = _place(i, n_plots, reverse)
+            if at is None or arr is None:
                 notes.append(f"data set {i + 1}: {prop} colour (Prism gives it a default colour)")
                 continue
-            pm = plots[n_plots - 1 - i if reverse else i].get("XYPlot_Map")
+            pm = plots[at].get("XYPlot_Map")
             rgba = color.from_srgb(formatting.rgba(f[prop]))
             hit = False
+            if prop == "fill" and isinstance(pm, P.Dict):  # a plain fill's hatch is of its colour: it stays plain
+                old, hatch = pm.get("PCFF_Plot::fillcolor"), pm.get("PCFF_Plot::patterncolor")
+                if isinstance(old, P.Scalar) and isinstance(hatch, P.Scalar) and hatch.raw == old.raw:
+                    _record_hatch(ch, at, bytes(old.raw), bytes(rgba))
+                    hatch.raw = bytes(rgba)
+                    changed = True
+            if prop in XY_BAR_COLOR_AT:
+                _xy_bar_color(ch, at, XY_BAR_COLOR_AT[prop], bytes(rgba))
             for name in COLOR_KEYS[prop]:
                 sc = pm.get(name) if isinstance(pm, P.Dict) else None
                 if isinstance(sc, P.Scalar) and len(sc.raw) == 4:
@@ -585,11 +918,30 @@ def _colors(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: lis
         store.payload = P.encode_payload(v, 6, tail)
 
 
+def _xy_bar_color(ch: list[Chunk], at: int, k: int, rgba: bytes) -> None:
+    """An XY graph's bars have the colours in the plot's own record, not the store's."""
+    recs = plot_records(ch)
+    head, rec = recs[at] if at < len(recs) else (None, None)
+    if head is None or not head.payload or len(head.payload) <= 60 or head.payload[60] != XY_BAR:
+        return
+    rec.payload = rec.payload[:k] + rgba[:3] + rec.payload[k + 3:]
+
+
+def _record_hatch(ch: list[Chunk], at: int, old: bytes, new: bytes) -> None:
+    """The copies of a hatch's colour in the plot's own records, where they are of the old colour."""
+    recs = plot_records(ch)
+    if at >= len(recs):
+        return
+    for c, k in zip(recs[at], PATTERN_COLOR_AT, strict=True):
+        if c is not None and c.payload and c.payload[k:k + 3] == old[:3]:
+            c.payload = c.payload[:k] + new[:3] + c.payload[k + 3:]
+
+
 def _width_code(w: float) -> int:
     return 0 if w <= 0 else max(8, min(255, round(w / 0.72) + 7))
 
 
-def _parts(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: list[str]) -> None:
+def _parts(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool | list[int | None], notes: list[str]) -> None:
     """Each data set's border, line and error-bar widths and its hatch pattern."""
     recs = plot_records(ch)
     n = min(n_plots, len(recs))
@@ -598,10 +950,11 @@ def _parts(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: list
         widths = {k: formatting._num(f.get(k)) for k in WIDTH_FIELDS if formatting._num(f.get(k)) is not None}
         if not widths and "pattern" not in f:
             continue
-        if i >= n:
+        at = _place(i, n, reverse)
+        if at is None:
             notes.append(f"data set {i + 1}: widths and pattern (Prism gives it its default)")
             continue
-        head, rec = recs[n - 1 - i if reverse else i]
+        head, rec = recs[at]
         if head is None or not head.payload or len(head.payload) <= 126 or len(rec.payload) < 273:
             notes.append(f"data set {i + 1}: widths and pattern (not in this seed)")
             continue
@@ -614,7 +967,7 @@ def _parts(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: list
         if "pattern" in f:
             code = PATTERN_CODES.get(f["pattern"])
             if code is None:  # none: the unhatched fill, as Prism numbers it, and no pattern colour
-                h[PATTERN_AT[0]] = r[PATTERN_AT[1]] = 2 + (n - 1 - i if reverse else i)
+                h[PATTERN_AT[0]] = r[PATTERN_AT[1]] = 2 + at
                 h[80:84], r[221:225] = b"\xff\xff\xff\xff", b"\xff\xff\xff\x00"
                 _store_color(ch, i, n_plots, reverse, "PCFF_Plot::patterncolor", b"\xff\xff\xff\x00")
             else:
@@ -624,7 +977,7 @@ def _parts(ch: list[Chunk], sets: dict, n_plots: int, reverse: bool, notes: list
         head.payload, rec.payload = bytes(h), bytes(r)
 
 
-def _store_color(ch: list[Chunk], i: int, n_plots: int, reverse: bool, name: str, raw: bytes) -> None:
+def _store_color(ch: list[Chunk], i: int, n_plots: int, reverse: bool | list[int | None], name: str, raw: bytes) -> None:
     store = next((c for c in ch if c.tag == P.TAG and c.payload), None)
     if store is None:
         return
@@ -633,9 +986,10 @@ def _store_color(ch: list[Chunk], i: int, n_plots: int, reverse: bool, name: str
     plots = [it for it in (arr.items if arr is not None else [])
              if isinstance(it, P.Dict) and isinstance(it.get("XYPlot_Map"), P.Dict)]
     n = min(n_plots, len(plots))
-    if i >= n:
+    at = _place(i, n, reverse)
+    if at is None:
         return
-    sc = plots[n - 1 - i if reverse else i].get("XYPlot_Map").get(name)
+    sc = plots[at].get("XYPlot_Map").get(name)
     if isinstance(sc, P.Scalar) and len(sc.raw) == 4:
         sc.raw = raw
         store.payload = P.encode_payload(v, 6, tail)
@@ -673,10 +1027,12 @@ def set_horizontal(ch: list[Chunk], on: bool) -> None:
 
 
 def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, resolved_y,
-          style: str = "default", error: str | None = None, fonts=None, measure=None) -> list[str]:
+          style: str | None = "default", error: str | None = None, fonts=None, measure=None,
+          order: list[int | None] | None = None, clock=None, side: str | None = None) -> list[str]:
     """Write what can be written; returns what could not (for the report).
     style / error: a Refract graph's own options (level B); None / "default"
-    leave the graph's. fonts(name, bold): the document's font-table index
+    leave the graph's (None: also a pie's kind). order: each drawn data set's place among the graph's plots
+    (Series.plot); None: as Refract writes them. clock: see _axis. side: see on_side. fonts(name, bold): the document's font-table index
     (refract.formats.pcff.fonts.index on the bundle being written).
     measure(note) -> (width, height) pt of a text box (refract.render.qt):
     text boxes are written as Prism's own when given."""
@@ -688,17 +1044,23 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
         else:
             _font(ch, str(fmt["font"]), fonts)
     _title(ch, TX.graph_title_id(ch), fmt, "graph title", notes)
-    for axis, which, resolved in (("x", 0, resolved_x), ("y", 1, resolved_y)):
+    head = next((c.payload for c in ch if c.tag == F.TAG_GRAPH_KIND and c.payload), b"")
+    turned = len(head) > 29 and bool(head[29] & HORIZONTAL)  # its values are on the stored X axis
+    for axis, which, resolved in (("x", int(turned), resolved_x), ("y", int(not turned), resolved_y)):
         f = fmt.get(axis) or {}
         _title(ch, TX.axis_title_id(ch, which), f, f"{axis.upper()} axis title", notes)
         _labels(ch, which, f, axis.upper(), notes)
+        if axis == "y" and not turned and _all_right(ch):  # its scale is the right axis's (from_prism._right_axis)
+            which = 2
         if axis == "y" or family in ("xy", "survival"):
             _minor(ch, which, f, axis.upper(), notes)
         elif "minor" in f:
             notes.append(f"{axis.upper()} axis minor ticks (a category axis)")
         numeric = axis == "y" or family in ("xy", "survival")
+        if numeric and ("min" in f or "max" in f) and _probability_axis(ch, which, f):
+            notes.append(f"{axis.upper()} axis range (Prism always fits a probability axis to the data)")
         try:
-            _axis(ch, which, f, resolved, numeric)
+            _axis(ch, which, f, resolved, numeric, clock)
         except ValueError as e:
             notes.append(f"{axis.upper()} axis range ({e})")
     sets = fmt.get("sets") or {}
@@ -706,13 +1068,22 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
         for k, label in SET_UNWRITTEN.items():
             if k in (f or {}):
                 notes.append(f"data set {int(key) + 1}: {label}")
-    reverse = family in ("xy", "survival")
-    _plot_style(ch, family, style, error, sets, n_plots, reverse, notes)
-    _symbols(ch, {k: v for k, v in sets.items() if v}, n_plots, reverse, notes)
+    last_first = family in ("xy", "survival")
+    reverse = last_first if order is None else list(order)
+    if style is None or order is None:
+        _plot_style(ch, family, style, error, sets, n_plots, reverse, notes)
+    else:  # a Refract graph's style goes to every plot, its sets to the ones they are shown in
+        n = min(n_plots, len(plot_records(ch)))
+        own = {str(n - 1 - at if last_first else at): sets[str(i)] for i, at in enumerate(order)
+               if at is not None and str(i) in sets}
+        _plot_style(ch, family, style, error, own, n_plots, last_first, notes)
+    if side is not None:
+        on_side(ch, side)
+    _symbols(ch, family, {k: v for k, v in sets.items() if v}, n_plots, reverse, notes)
     hatched = {}
-    for k, v in sets.items():  # a hatch is drawn in its colour (black unless set); none: no colour
+    for k, v in sets.items():  # (a pie's border is not its plot's: _pie_edge); a hatch is drawn in its colour (black unless set); none: no colour
         if v:
-            v = dict(v)
+            v = {p: x for p, x in v.items() if family != "pie" or p != "border_width"}
             if v.get("pattern"):
                 v.setdefault("pattern_color", "#000000")
             elif "pattern" in v:
@@ -728,6 +1099,24 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
     if any(k in v for v in texts.values() if isinstance(v, dict) for k in ("bold", "italic", "underline", "color",
                                                                           "family", "text")):
         notes.append("text styles changed on the graph")
+    if any("size" in v for v in texts.values() if isinstance(v, dict)):
+        notes.append("text sizes changed on the graph")
+    if any("title_angle" in (fmt.get(a) or {}) for a in ("x", "y")):
+        notes.append("a turned axis title")
+    if any(k in v for v in texts.values() if isinstance(v, dict) for k in ("align", "spacing", "angle")):
+        notes.append("texts aligned, turned or with another line spacing")
+    if any(v.get("scripts") for v in [*texts.values(), *(fmt.get("notes") or [])] if isinstance(v, dict)):
+        notes.append("raised and lowered characters (Prism shows them on the line)")
+    if any(k in v for v in fmt.get("notes") or [] if isinstance(v, dict) for k in ("align", "spacing", "angle")):
+        notes.append("text boxes aligned, turned or with another line spacing")
+    if fmt.get("letters"):
+        notes.append("the compact letter display (Prism can add it: Draw \u25b8 compact letters)")
+    if "risk" in fmt:
+        notes.append("the number-at-risk table shown or hidden")
+    if any(isinstance(v, dict) and v.get("link") for v in fmt.get("notes") or []):
+        notes.append("texts linked to a value (written as they are now)")
+    if fmt.get("locked") or fmt.get("groups"):
+        notes.append("locked and grouped objects")
     if any(isinstance(v, dict) and v.get("bars") for v in (fmt.get("sets") or {}).values()):
         notes.append("single bars formatted on their own (Prism shows the data set's format)")
     if any(k.startswith("abr.") for k in (fmt.get("texts") or {})):
@@ -754,7 +1143,7 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
                 notes.append("dashed drawn lines (Prism draws them solid)")
             if any(k in n for n in boxes for k in formatting.STYLE_KEYS):
                 notes.append("text boxes' fonts and styles (Prism uses its default)")
-            if measure is not None and not all(TX.encodable(str(n.get("text", ""))) for n in boxes):
+            if measure is not None and not all(TX.encodable(str(n.get("text", "")), (1252,)) for n in boxes):
                 notes.append("text boxes: characters outside Windows-1252 (shown as ?)")
     if any(k in v for key, v in texts.items() if key.startswith("bracket.") and isinstance(v, dict)
            for k in ("color", "width", "dx", "dy")):

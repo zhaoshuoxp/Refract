@@ -19,9 +19,9 @@ import copy
 import math
 
 import numpy as np
-from scipy import special, stats
 
 from . import nonlinear as NL
+from ._scipy import special, stats
 from .equation import Model, expression
 
 

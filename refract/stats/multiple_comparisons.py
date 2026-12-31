@@ -16,9 +16,9 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
 from . import distributions as D
+from ._scipy import stats
 from .numeric import (
     DERIVED_ULPS,
     differences_kind,
@@ -213,7 +213,7 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
         tests = {pr: tests[pr] for pr in prs if pr in tests}
         name = "Newman-Keuls"
     elif method in ("BONFERRONI_SIDAK", "TAMHANE_T2"):
-        ms = max(m, m_family or 0)
+        ms = max(m, m_family or 0, 1)  # (every chosen pair may be without values)
         ac = 1 - (1 - alpha) ** (1 / ms)
         for i, j, diff, se, t, df, p in raw:
             tc = stats.t.ppf(1 - ac / 2, df)

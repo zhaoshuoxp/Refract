@@ -19,8 +19,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
+from ._scipy import stats
 from .mixed import Reml, _effect, _p, _wald
 from .numeric import no_spread, reference, stored
 

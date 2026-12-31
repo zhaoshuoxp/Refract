@@ -175,11 +175,24 @@ def set_inputs(arc: ZipArchive, uid: str, sets: list[str], *, fixed: bool = Fals
     B.edit_json(arc, f"analyses/{uid}/sheet.json", upd)
 
 
+def _read_as(arc: ZipArchive, uid: str, sheet: dict) -> list[str]:
+    """What a chained analysis can name as its input: the analysis's views and the data sheets they
+    show (Prism names the data sheet: 193 of 193 chained analyses of the corpus)."""
+    out = []
+    for r in sheet.get("resultSheets") or []:
+        if isinstance(r, dict) and "uid" in r:
+            out.append(r["uid"])
+            n = f"analyses/{uid}/result_sheets/{r['uid']}.json"
+            data = B.get_json(arc, n).get("dataSheet") if arc.has(n) else None
+            if data:
+                out.append(data)
+    return out
+
+
 def result_sheets(arc: ZipArchive, uid: str) -> list[str]:
     """The uids of an analysis's result sheets (what chained analyses read)."""
     n = f"analyses/{uid}/sheet.json"
-    return [r["uid"] for r in B.get_json(arc, n).get("resultSheets", []) if isinstance(r, dict) and "uid" in r] \
-        if arc.has(n) else []
+    return _read_as(arc, uid, B.get_json(arc, n)) if arc.has(n) else []
 
 
 def empty_results(arc: ZipArchive, uid: str) -> None:
@@ -203,11 +216,12 @@ def readers_of(arc: ZipArchive, sheet_uids: set[str]) -> list[str]:
             if any(isinstance(i, dict) and i.get("uid") in sheet_uids for i in s.get("inputSheets") or [])]
 
 
-def empty_stale(arc: ZipArchive, seeds: list[str]) -> tuple[set[str], list[str]]:
+def empty_stale(arc: ZipArchive, seeds: list[str], keep=()) -> tuple[set[str], list[str]]:
     """Empty the stored results of analyses `seeds` (their data or parameters
     changed) and of every analysis chained off their result sheets, at any
     depth: Prism recomputes them on open, and no reader of the file shows the
-    old values as current. Returns the uids of all those analyses and the
+    old values as current. keep: frozen analyses, whose results stay (and with
+    them those read from them). Returns the uids of all those analyses and the
     entries rewritten (results that held values)."""
     sheets = _sheets(arc)
     readers: dict[str, list[str]] = {}
@@ -220,16 +234,15 @@ def empty_stale(arc: ZipArchive, seeds: list[str]) -> tuple[set[str], list[str]]
     todo = list(seeds)
     while todo:
         uid = todo.pop()
-        if uid in seen:
+        if uid in seen or uid in keep:
             continue
         seen.add(uid)
         name = f"analyses/{uid}/results.json"
         if arc.has(name) and "content" in B.get_json(arc, name):
             empty_results(arc, uid)
             touched.append(name)
-        for r in sheets.get(uid, {}).get("resultSheets") or []:
-            if isinstance(r, dict) and "uid" in r:
-                todo += readers.get(r["uid"], [])
+        for r in _read_as(arc, uid, sheets.get(uid, {})):
+            todo += readers.get(r, [])
     return seen, touched
 
 
@@ -281,6 +294,16 @@ def set_parameters(arc: ZipArchive, uid: str, content: dict) -> None:
     """Replace an analysis's parameter content (Prism recomputes on open) and
     empty its stored results so stale values are never shown."""
     base = f"analyses/{uid}"
+    sheet = B.get_json(arc, f"{base}/sheet.json")
+    inputs = [i for i in sheet.get("inputDataSets") or [] if isinstance(i, dict) and "uid" in i]
+    if inputs:
+        _fill_control(content, inputs)
+    src = next((f"data/sheets/{i['uid']}/sheet.json" for i in sheet.get("inputSheets") or []
+                if isinstance(i, dict) and i.get("uid")), None)
+    if src and arc.has(src):
+        table = B.get_json(arc, src).get("table") or {}
+        _fill_x_control(content, table, lambda u: _set_title(arc, u))
+        _fill_col_refs(content, list(table.get("dataSets") or []), lambda u: _set_title(arc, u))
     B.edit_json(arc, f"{base}/parameters.json", lambda p: p.__setitem__("content", content))
     arc.put(f"{base}/parameters.dt", new_token().encode())
     empty_results(arc, uid)

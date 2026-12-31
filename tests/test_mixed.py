@@ -4,6 +4,7 @@ skipped when absent)."""
 
 import json
 import math
+import multiprocessing
 import os
 import sys
 
@@ -58,7 +59,13 @@ def test_mixed_parity_with_prism():
 
     with open(path) as f:
         res = json.load(f)
-    acc, _ = P.compare_all(P.gen_ow(10), P.gen_tw(10), res)
+    ow, tw = P.gen_ow(10), P.gen_tw(10)
+    parts = [([x], []) for x in ow] + [([], [x]) for x in tw]  # minutes one after another: side by side
+    acc = {}
+    with multiprocessing.get_context("spawn").Pool(min(6, os.cpu_count() or 1)) as pool:
+        for part, _ in pool.starmap(P.compare_all, [(a, b, res) for a, b in parts], 1):
+            for k, v in part.items():
+                acc.setdefault(k, []).extend(v)
     bad = {k: max(v) for k, v in acc.items()
            if max(v) > 1e-5 and not (k.split("/")[0] in P.KNOWN_CONFIGS and "multipleComparisons/tests" in k)}
     assert not bad, bad

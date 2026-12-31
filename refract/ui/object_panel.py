@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -65,6 +66,8 @@ class ObjectPanel(QWidget):
     # ------------------------------------------------------------ building
     def _new_form(self) -> QFormLayout:
         old = self.form_host
+        for w in old.findChildren(QWidget):  # losing the focus as it goes, a field must not change the next object
+            w.blockSignals(True)
         self.form_host = QWidget()
         self.box.replaceWidget(old, self.form_host)
         old.hide()  # gone at once (deleteLater waits for the event loop)
@@ -74,6 +77,18 @@ class ObjectPanel(QWidget):
         self.form.setContentsMargins(0, 6, 0, 0)
         self.form.setLabelAlignment(Qt.AlignRight)
         return self.form
+
+    def settle(self) -> None:
+        """Take in a value or a text that is being typed."""
+        for w in self.form_host.findChildren(QDoubleSpinBox):
+            if w.hasFocus():
+                w.interpretText()
+                return
+        for ed in self.form_host.findChildren(QLineEdit):
+            if ed.objectName() == "panel_label" and ed.isModified():
+                ed.setModified(False)
+                self._change({"label": ed.text() or None})
+                return
 
     def _change(self, values: dict) -> None:
         if self.key is None:
@@ -119,8 +134,18 @@ class ObjectPanel(QWidget):
         self.form.addRow(hint)
 
     def show_for(self, key: str | None) -> None:
-        """Rebuild the panel for object `key` of the view's graph (None: the graph)."""
+        """Rebuild the panel for object `key` of the view's graph (None: the graph); the field in use stays in use."""
+        was = self.key
         self.key = key if key and key != "graph" else None
+        used = next((w.objectName() for w in self.form_host.findChildren(QWidget) if w.objectName() and w.hasFocus()), "")
+        try:
+            self._build()
+        finally:
+            again = self.form_host.findChild(QWidget, used) if used and was == self.key else None
+            if again is not None:
+                again.setFocus()
+
+    def _build(self) -> None:
         g = getattr(self.view, "graph", None)
         self._new_form()
         if g is None:
@@ -170,8 +195,9 @@ class ObjectPanel(QWidget):
             self._combo("Pattern", F.PATTERNS, s.pattern or "", "pattern",
                         icons=lambda k, fill=fill: color_menu.pattern_icon(k, fill=fill))
             self._color("Pattern colour", F.hex_color(s.pattern_color or (0, 0, 0, 255)), "pattern_color")
-            self._color("Border", F.hex_color(s.color), "border")
-            self._width("Border width", s.border_width if s.border_width is not None else 2.16, "border_width")
+            if bars:
+                self._color("Border", F.hex_color(s.color), "border")
+                self._width("Border width", s.border_width if s.border_width is not None else 2.16, "border_width")
         if (s.kind == "bar" and any(s.points)) or (s.kind in ("points", "scatter") and s.symbol != "none"):
             if not bars:
                 self._color("Symbol colour", F.hex_color(s.point_color or s.color), "color")
@@ -179,6 +205,7 @@ class ObjectPanel(QWidget):
             self._width("Symbol size", s.symbol_size, "size", 1.0, 40.0)
             if not bars:
                 self._color("Symbol border", F.hex_color(s.symbol_border or (0, 0, 0, 255)), "border")
+                self._width("Border width", s.symbol_border_width if s.symbol_border else 0.0, "border_width")
         if s.err_lo or s.err_hi or bars:
             self._color("Error bars", F.hex_color(s.error_color or s.color), "error_color")
             self._width("Error bar width", s.error_width or 1.0, "error_width", 0.25)
@@ -199,8 +226,6 @@ class ObjectPanel(QWidget):
         from ..render.shape_kinds import LABELLED
 
         if sh.get("kind") in LABELLED:  # lines with text: their text
-            from PySide6.QtWidgets import QLineEdit
-
             ed = QLineEdit(str(sh.get("label") or ""))
             ed.setObjectName("panel_label")
             ed.setPlaceholderText("No text")

@@ -139,8 +139,8 @@ def test_stacked_data_sets_keep_their_own_settings(monkeypatch):
              _plot(0, 1, points=False, shape=5)]
     seen = {}
     real = from_prism.as_type
-    monkeypatch.setattr(from_prism, "as_type", lambda g, t, key, ps: seen.update(
-        key=key, fens=[p["fen"] for p in ps], sets=[d.fen for d in t.datasets]) or real(g, t, key, ps))
+    monkeypatch.setattr(from_prism, "as_type", lambda g, t, key, ps, *more: seen.update(
+        key=key, fens=[p["fen"] for p in ps], sets=[d.fen for d in t.datasets]) or real(g, t, key, ps, *more))
     g = _draw(monkeypatch, _grouped(3), GROUPED, plots, variant=2)
     assert seen == {"key": "grp_stacked", "fens": [0, 1, 2], "sets": [0, 1, 2]}
     assert [s.title for s in g.series] == ["D0", "D1", "D2"]
@@ -200,10 +200,42 @@ def test_right_axis(monkeypatch):
     t = _xy((0, 1))
     g = _draw(monkeypatch, t, XY, [_plot(1, 0, axis=2), _plot(0, 0)], extra=axes + modes)
     left, right = g.series
-    assert left.ys == [0.0, 1.0, 2.0] and right.ys == [pytest.approx(v / 10) for v in (1, 2, 3)]
+    assert left.ys == [0.0, 1.0, 2.0] and right.ys == [1.0, 2.0, 3.0] and (left.right, right.right) == (False, True)
     assert (g.right_axis.min, g.right_axis.max, g.right_axis.tick) == (0, 40, 10) and g.left_axis
     g = _draw(monkeypatch, t, XY, [_plot(1, 0, axis=2), _plot(0, 0, axis=2)], extra=axes + modes)
     assert g.series[1].ys == [1.0, 2.0, 3.0] and (g.y_axis.min, g.y_axis.max) == (0, 40) and not g.left_axis
+
+
+def _scaled(oid, lo, hi, tick, scale=0, length=1200):
+    c = _axis(oid, lo, hi, tick, length)
+    p = bytearray(c.payload)
+    p[28] = scale
+    return _Chunk(c.tag, bytes(p))
+
+
+def test_right_axis_beside_a_logarithmic_or_broken_axis(monkeypatch):
+    from refract.render import qt
+
+    qt.ensure_app()
+    spare = [_axis(k, 0, 100, 10) for k in range(2)]
+    x, left, right = _axis(50, 0, 10, 5), _axis(50, 0, 4, 1), _axis(50, 0, 40, 10)
+    modes = [_Chunk(0x00A5, bytes(40)) for _ in range(3)]
+
+    def layout(*axes):
+        g = _draw(monkeypatch, _xy((0, 1)), XY, [_plot(1, 0, axis=2), _plot(0, 0)], extra=[*axes, *modes])
+        assert g.series[1].ys == [1.0, 2.0, 3.0] and g.series[1].right and qt.to_image(g, 1.0).width() > 50
+        return g, qt.layout(g)
+
+    g, lay = layout(x, *spare, left, *spare, _scaled(50, 0, 2, 1, scale=1), *spare)
+    assert (g.right_axis.log, g.right_axis.min, g.right_axis.max) == (True, 1.0, 100.0) and not g.y_axis.log
+    top, bottom = lay.plot[1], lay.plot[3]
+    assert lay.right_y(10.0) == pytest.approx((top + bottom) / 2) and lay.y(2.0) == pytest.approx((top + bottom) / 2)
+    g, lay = layout(x, *spare, _scaled(50, -1, 1, 1, scale=1), *spare, right, *spare)
+    assert g.y_axis.log and not g.right_axis.log and lay.right_y(20.0) == pytest.approx((lay.plot[1] + lay.plot[3]) / 2)
+    # broken: the main segment and its continuation
+    g, lay = layout(x, *spare, left, *spare, _axis(50, 0, 2, 1, 600), _axis(51, 2.5, 40, 10, 500), spare[1])
+    assert [seg[:2] for seg in g.right_axis.segments] == [(0, 2), (2.5, 40)]
+    assert lay.right_y(3.0) < lay.right_y(2.0) < lay.right_y(1.0)
 
 
 def test_unused_axis_segment_is_no_broken_axis():
