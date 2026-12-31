@@ -355,6 +355,8 @@ class ParametersDialog(QDialog):
                 self._own_equation = value
                 w.addItem(f"{value.get('name') or 'Equation'} (as in this file)", "")
                 value = ""
+            elif f.path and isinstance(value, str) and value not in [k for k, _ in f.options]:  # one Refract does not offer
+                w.addItem(f"{value.replace('_', ' ').capitalize()} (as in this file)", value)
             w.setCurrentIndex(max(0, w.findData(value)))
             return w
         if f.kind == "tests":

@@ -101,7 +101,7 @@ _FIT = [
                                              ("ELIMINATE", "Find and leave out outliers (ROUT)")],
           None, "method.outliers.method", CURVE, ("robust", ("LS",))),
     Field("rout_q", "ROUT: Q (%)", "float", path="method.outliers.q", tab=CURVE, when=("outliers", ("ELIMINATE",)),
-          range=(0.0001, 99.9999)),
+          range=(0, 99.9999)),
     Field("ci", "Confidence intervals", "choice", CI_KIND, None, "confidence.ciMethod", CURVE),
     Field("cmp", "Question", "choice", [
         ("NO_COMPARISON", "No comparison"),

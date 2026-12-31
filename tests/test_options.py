@@ -196,3 +196,15 @@ def test_linear_with_replicates_as_points():
     assert "eplicates test" in report.text(report.build(r, p))
     r, _ = run("linear", CURVES, reps="AVERAGE", runs=True)
     assert "runsTest" in r["models"]["col0"]["value"]
+
+
+def test_dialog_keeps_a_method_it_does_not_offer():
+    pytest.importorskip("PySide6")
+    from refract.render import qt
+    from refract.ui.analyze import ParametersDialog
+
+    qt.ensure_app()
+    d = ParametersDialog(C.by_key("hclust"), OUTCOME, [0, 1, 2], values("hclust", OUTCOME, distance="CANBERRA"))
+    assert d.values()["distance"] == "CANBERRA" and d.widgets["distance"].currentText() == "Canberra (as in this file)"
+    d.set_value("distance", "MANHATTAN")
+    assert d.values()["distance"] == "MANHATTAN"
