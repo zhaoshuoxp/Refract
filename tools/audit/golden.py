@@ -39,6 +39,11 @@ REL, ABS = 1e-6, 1e-9  # numeric drift tolerance (iterative fits differ in the l
 KINDS = ("added", "removed", "status", "decision", "warning", "numeric", "text")
 
 
+# Options a variant needs to be determinate on its set. The default second equation, a dose-response
+# curve, has no best fit to the straight line of mv_nonlinear: where it stops depends on the platform.
+WITH = {("mv_nonlinear", "cmp=TWO_MODLES"): {"cmp_equation": "quadratic"}}
+
+
 def variants(key: str) -> list[tuple[str, dict]]:
     from refract.stats import catalog
     from tests.audit.support import case
@@ -51,7 +56,8 @@ def variants(key: str) -> list[tuple[str, dict]]:
         for value, _label in f.options:
             if value == f.default or f.key in opts:
                 continue
-            out.append((f"{f.key}={value}", {**opts, f.key: value}))
+            name = f"{f.key}={value}"
+            out.append((name, {**opts, f.key: value, **WITH.get((key, name), {})}))
     return out
 
 
