@@ -327,7 +327,7 @@ Rules come from `tools/nonlinear_parity.py`: 14 data sets generated from the 7 b
   - `dataSummary`, `iterationCount` (not reproduced), plus the equation text and TeX.
 - **Verified rules:**
   - **Profile likelihood** (`confidence.ciMethod` PROFILE_LIKELIHOOD; the other value is WALD): the limits are where the re-minimised SS reaches SS·(1 + F(level; 1, df)/df). We march outwards from the estimate in growing steps and take the first crossing. A limit with no crossing within 6 SE is "undefined": Prism's defined limits reach at most 4.3 SE, and its undefined ones cross only at 9.6 SE or beyond (batch 11h; 100 SE before).
-  - **Transforms:** an ASYMMETRICAL one-parameter transform maps the CI endpoints. Otherwise the SE comes from the delta method, and under profile likelihood the CI is "undefined".
+  - **Transforms:** an ASYMMETRICAL one-parameter transform maps the CI endpoints, each by itself (one that is undefined leaves the other). A side where the SS only jumps over the target, at a bound where the curve becomes another one, is undefined (E-profile-jump). Otherwise the SE comes from the delta method, and under profile likelihood the CI is "undefined".
   - **Goodness of fit:** rmse = √(SS/(n−1)); AICc counts K = free parameters + 1; adjR2 uses df = n − free parameters.
   - **Constraints:** `model.constraints` = {name: {"type": T, "value": v}}, with T = CONST, GREATER or LESS. Nine other names and a per-data-set list form were all reset to UNKNOWN.
     - CONST: the parameter has status CONSTANT, se and CI are "undefined", and its covariance rows and columns are "undefined"; it does not count in df.

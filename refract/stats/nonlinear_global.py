@@ -326,16 +326,12 @@ def _fit_all(params, x, datasets, data_format, eq, names, cons, shared, datas, g
                 layer["shared" if d is None else str(d)] = {**e, "dsList": list(range(k_ds)) if d is None else [d]}
                 continue
             if tr.get("ciMethod") == "ASYMMETRICAL" and len(free_used) == 1:
-                lo, hi = cis[free_pos[free_used[0]]]
-                ends = []
-                for v in (lo, hi):
-                    if v is None:
-                        ends.append(None)
-                        continue
+                def moved(v, i=free_used[0], g=g, dd=dd):
                     pp = full.copy()
-                    pp[free_used[0]] = v
-                    ends.append(float(g(gm.ds_params(pp, dd))))
-                ci = {"lower": "undefined", "upper": "undefined"} if None in ends else {"lower": min(ends), "upper": max(ends)}
+                    pp[i] = v
+                    return float(g(gm.ds_params(pp, dd)))
+
+                ci = NL.moved_limits(cis[free_pos[free_used[0]]], moved, est)
             else:
                 se_t = float(np.sqrt(max(grad @ cov @ grad, 0.0)))
                 if not fit.poisson:

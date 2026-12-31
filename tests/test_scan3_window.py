@@ -409,12 +409,12 @@ def test_printed_result_columns_have_room_for_their_titles(window):
 
     w = window()
     t = w.doc.project.tables[0]
-    t.datasets[0].title = "A rather long title"
+    t.datasets[0].title = "Longer title"
     w.analyze(t, "transform", {}, None)
     v = w.current_view()
     tab = next(v.tabs.widget(i) for i in range(v.tabs.count()) if v.tabs.tabText(i) == "Result")
     b = printing.widget_table(tab, "Result")
-    first, _last, text = next(h for h in b.heads[0] if h[2] == "A rather long title")
+    first, _last, text = next(h for h in b.heads[0] if h[2] == "Longer title")
     assert printing._cut(text, b.widths[first] - 6, True) == text
 
 

@@ -4,13 +4,12 @@ found. Synthetic data."""
 from __future__ import annotations
 
 import math
-import time
 
 import numpy as np
 import pytest
 
 from refract.stats import catalog as C
-from refract.stats import equation, fit_report
+from refract.stats import equation, fit_report, nonlinear_global
 from refract.stats import fit_diagnostics as FD
 from tests.test_fit_options import model, table
 from tests.test_options import run as run_and_params
@@ -100,10 +99,20 @@ def shared(n_sets, n_points):
                                for k in range(n_sets)])
 
 
-def test_a_shared_fit_of_many_points_does_not_take_long():
-    t, before = shared(10, 100), time.process_time()
-    r = run("nonlinear", t, equation="log_4p", constraints={"LogEC50": ["SHARE", 0.0]})
-    assert time.process_time() - before < 15  # about 2 s; 42 s when every data set's parameters moved one by one
+def test_a_shared_fit_of_many_points_does_not_take_long(monkeypatch):
+    counted, model = [0], nonlinear_global._GlobalModel
+
+    def counting(own):
+        def call(self, *a, **k):
+            counted[0] += 1
+            return own(self, *a, **k)
+
+        return call
+
+    for name in ("__call__", "jacobian", "gradient"):  # counted, not timed: a build machine can be ten times slower
+        monkeypatch.setattr(model, name, counting(vars(model)[name]))
+    r = run("nonlinear", shared(10, 100), equation="log_4p", constraints={"LogEC50": ["SHARE", 0.0]})
+    assert counted[0] < 40000  # 13000; many times as much when every data set's parameters moved one by one
     m = next(iter(r["models"].values()))["value"]
     assert m["status"] == "COMPLETED" and "INCOMPLETE_CI" not in r["status"]["warning"]
 
@@ -186,11 +195,25 @@ def test_smoothing_warns_of_unequal_steps_in_any_unit():
     assert "NON_EQUAL_SPACING" not in str(run("smooth", table([v * 1e-12 for v in range(1, 9)], BOUND)))
 
 
-def test_the_limit_of_a_shared_fit_whose_other_parameters_run_away_is_found():
+@pytest.mark.parametrize("seed", range(4))
+def test_the_limit_of_a_shared_fit_whose_other_parameters_run_away_is_found(seed):
     # along this limit one data set's plateaus go to infinity, which must not use up the search
     x = [-9.0, -8.4545, -7.9091, -7.3636, -6.8182, -6.2727, -5.7273, -5.1818, -4.6364, -4.0909, -3.5455, -3.0]
     a = [5.212, 5.181, -0.364, 11.806, 24.176, 46.803, 82.054, 89.02, 87.858, 88.694, 88.128, 95.495]
     b = [1.853, 18.072, 6.313, 16.13, 11.358, 4.402, 22.751, 47.463, 90.98, 76.451, 95.244, 101.215]
+    noise = np.random.default_rng(seed)  # rounding, as another processor's: it once decided whether there was a limit
+    a, b = ([float(v * (1 + 1e-13 * bool(seed) * noise.normal())) for v in y] for y in (a, b))
     r = run("nonlinear", table(x, a, b), equation="log_4p", constraints={"LogEC50": ["SHARE", 0.0]})
     p = next(iter(r["models"].values()))["value"]["parameters"]["LogEC50"]["shared"]
     assert p["ci"]["lower"] == pytest.approx(-5.740946, abs=1e-5) and p["ci"]["upper"] == pytest.approx(-4.63088, abs=1e-3)
+
+
+def test_a_limit_the_sum_of_squares_only_jumps_over_is_not_defined_and_leaves_the_other():
+    # as KSlow goes to 0 the slow phase becomes a line, and at 0 it is gone: no lower limit, as in Prism
+    # (its limits of these data: KSlow up to 0.1707374, HalfLifeSlow from 4.0597275)
+    y = [98.142, 44.598, 38.379, 30.534, 20.378, 22.062, 17.773, 17.822, 10.982, 14.692, 13.343, 16.028, 11.474, 11.202, 4.79,
+         14.868, 2.478, 10.643, 6.193, 4.308, 4.679]
+    p = model(run("nonlinear", table(EVERY_2, y), equation="decay2"))["parameters"]
+    assert p["KSlow"]["ci"]["lower"] == "undefined" and p["KSlow"]["ci"]["upper"] == pytest.approx(0.1707374, abs=1e-6)
+    assert p["HalfLifeSlow"]["ci"]["upper"] == "undefined"
+    assert p["HalfLifeSlow"]["ci"]["lower"] == pytest.approx(4.0597275, abs=1e-6)

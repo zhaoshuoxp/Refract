@@ -304,8 +304,10 @@ def _allowed(params: dict, eq: dict, names: list[str], at: int, xs, ys, p0: list
 
 
 PROFILE_TOL = 1e-12  # profile refits: only the SS level matters
-PROFILE_CALLS = (50000, 2000)  # evaluations of the curve one limit's search may take: a + b k; one not found by then
-# (a curve the data hardly determine) is "undefined"
+PROFILE_CALLS = (50000, 2000)  # evaluations of the curve the search for a crossing may take, and then its refinement:
+# a + b k; a limit not bracketed by then (a curve the data hardly determine) is "undefined"
+PROFILE_NOISE = 1e-9  # what a refit far from its start leaves of the SS, as a share: not refined below it
+PROFILE_JUMP = 1e-6  # a search that comes no closer to the SS of the limit, as a share, met a jump
 PROFILE_MAX_SE = 6.0  # Prism: defined limits seen up to 4.3 SE, undefined from 9.6 SE (verified)
 
 
@@ -816,6 +818,16 @@ def _robust_steps(fit: Fit, start: np.ndarray, criterion: str) -> tuple[np.ndarr
     return q, _rsdr(r, k)
 
 
+def moved_limits(ci: tuple, moved, est: float) -> dict:
+    """The limits of a value of one parameter from that parameter's (moved: its value there; est: at the estimate).
+    One that is not defined leaves the other (verified: EC50, half-lives)."""
+    ends = [moved(v) for v in ci if v is not None]
+    if len(ends) == 1:
+        ends = [ends[0], None] if ends[0] < est else [None, ends[0]]
+    lo, hi = sorted(ends) if ends and None not in ends else ends or (None, None)
+    return {"lower": "undefined" if lo is None else lo, "upper": "undefined" if hi is None else hi}
+
+
 def _transforms(eq: dict, names: list[str], full: np.ndarray) -> dict:
     """The derived parameters' estimates alone."""
     out = {}
@@ -1002,15 +1014,29 @@ def _profile_ci(fit: Fit, q: np.ndarray, ss: float, df: int, se: np.ndarray, lev
         def root(inner, outer, start, way, k=k, unit=unit):
             # every evaluation from the same start (the last point inside), so the
             # function brentq sees is deterministic
+            near = [inner, outer]  # the closest points known inside and outside
+            best = [math.inf]  # and how close to the target the SS came
+            fit.calls = 0  # the crossing is there: what finding it took does not count
+
             def f(v):
-                return refit(v, start, way)[1] - target
+                before = fit.calls
+                over = refit(v, start, way)[1] - target
+                if fit.calls - before > PROFILE_CALLS[1] and abs(over) <= PROFILE_NOISE * target:  # (a slow one: rounding decides)
+                    over = 0.0
+                best[0] = min(best[0], abs(over))
+                side = int(over > 0)
+                if abs(v - near[1 - side]) < abs(near[side] - near[1 - side]):
+                    near[side] = v
+                return over
 
             try:
-                return optimize.brentq(f, min(inner, outer), max(inner, outer), xtol=1e-10 * unit, rtol=1e-12)
+                v = optimize.brentq(f, min(inner, outer), max(inner, outer), xtol=1e-10 * unit, rtol=1e-12)
             except ValueError:  # no sign change from this start: the outer point
                 return outer
             except OutOfCalls:
-                return None
+                v = sum(near) / 2 if abs(near[1] - near[0]) <= 1e-3 * unit else None
+            # where the SS jumps over the target (a rate constant at 0: another curve) there is no limit (Prism)
+            return v if best[0] <= PROFILE_JUMP * target else None
 
         ends = []
         for sgn in (-1, 1):
@@ -1298,19 +1324,13 @@ def _fitted(params: dict, x, subs, ds_idx: int, level: float, data_format: str, 
             continue
         if tr.get("ciMethod") == "ASYMMETRICAL" and len(used) == 1:
             kk = fit.free.index(used[0])
-            lo, hi = cis[kk]
-            ends = []
-            for v in (lo, hi):
-                if v is None:
-                    ends.append(None)
-                    continue
+
+            def moved(v, i=used[0], g=g):
                 pp = full.copy()
-                pp[used[0]] = v
-                ends.append(float(g(pp)))
-            if None in ends:
-                ci = {"lower": "undefined", "upper": "undefined"}
-            else:
-                ci = {"lower": min(ends), "upper": max(ends)}
+                pp[i] = v
+                return float(g(pp))
+
+            ci = moved_limits(cis[kk], moved, est)
         else:
             se_t = float(np.sqrt(max(grad @ cov @ grad, 0.0)))
             if not fit.poisson:
