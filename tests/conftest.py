@@ -26,12 +26,13 @@ def pytest_sessionfinish(session, exitstatus):
     session.config._refract_status = int(exitstatus)
 
 
-@pytest.hookimpl(trylast=True)
+@pytest.hookimpl(tryfirst=True)
 def pytest_unconfigure(config):
     """With PySide 6.8 (the Qt of the Linux packages), windows that tests leave
     behind crash the interpreter's shutdown (after every test has passed; the
     app itself closes its windows and quits cleanly, checked in CI). Exit with
-    the tests' status before that teardown."""
+    the tests' status before that teardown, and before pytest's own (since 9 it
+    collects garbage there, which takes the same windows apart)."""
     try:
         import PySide6
     except ImportError:
