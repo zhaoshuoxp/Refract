@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from .. import about
     from ..stats import _scipy
-    from . import clipboard, look
+    from . import clipboard, collecting, look
     from .main_window import MainWindow
 
     app = _application_class()([sys.argv[0], *argv])
@@ -66,7 +66,12 @@ def main(argv: list[str] | None = None) -> int:
         app.open_file(argv[0])
     w.show()
     app.attach(w)
-    QTimer.singleShot(0, _scipy.preload_in_background)  # the window is up: load the statistics library behind it
+
+    def preload() -> None:  # the window is up: load the statistics library behind it
+        collecting.hold()
+        collecting.release_after(_scipy.preload_in_background())
+
+    QTimer.singleShot(0, preload)
     app.aboutToQuit.connect(lambda: clipboard.leave())
     return app.exec()
 

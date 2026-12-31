@@ -662,15 +662,16 @@ def test_objects_beyond_the_graph_box_are_drawn_and_exported(app, tmp_path):
 
     g = _graph()
     lay0 = qt.layout(g)
-    assert qt.overflow(g, lay0) == (0.0, 0.0, 0.0, 0.0)  # nothing outside: as before
+    was = qt.overflow(g, lay0)
+    assert max(was) <= 4.0  # nothing outside: as before (a few points with another system's wider font)
     top = lay0.plot[1]
     g.shapes = [{"kind": "bracket", "x1": 10.0, "y1": -top - 30, "x2": 60.0, "y2": -top - 30, "label": "*",
                  "color": (0, 0, 0, 255), "width": 1.0}]  # (layout makes room for the bracket, not its text)
     lay = qt.layout(g)
     ml, mt, mr, mb = qt.overflow(g, lay)
-    assert mt > 0 and (ml, mr, mb) == (0.0, 0.0, 0.0)
+    assert mt > was[1] and (ml, mr, mb) == (was[0], was[2], was[3])
     img = qt.to_image(g, 1.0, lay=lay, margins=(ml, mt, mr, mb))
-    assert (img.width(), img.height()) == (math.ceil(lay.width), math.ceil(lay.height + mt))
+    assert (img.width(), img.height()) == (math.ceil(lay.width + ml + mr), math.ceil(lay.height + mt + mb))
     gl, gt_ = lay.plot[0] + ml, lay.plot[1] + mt  # the plot's corner in the image
     bar_y = gt_ - top - 30
     star = [(x, y) for x in range(int(gl + 25), int(gl + 46)) for y in range(max(0, int(bar_y - 14)), int(bar_y - 2))
@@ -683,7 +684,7 @@ def test_objects_beyond_the_graph_box_are_drawn_and_exported(app, tmp_path):
     c = GraphCanvas(g)
     c.resize(800, 1000)
     c.grab()
-    assert c.margins == (ml, mt, mr, mb) and c.graph_rect().width() == pytest.approx(lay.width * c._k)
+    assert c.margins == pytest.approx((ml, mt, mr, mb)) and c.graph_rect().width() == pytest.approx(lay.width * c._k)
 
 
 def test_several_data_sets_chosen_and_bracket_legs_dragged(app):

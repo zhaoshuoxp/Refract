@@ -203,10 +203,10 @@ def _ink(g, tmp_path, above):
     """Dark pixels over the plot's top edge (above) or inside it."""
     from PySide6.QtGui import QImage
 
-    qt.to_png(g, str(tmp_path / "g.png"), dpi=72)
-    im, (left, top, right, bottom) = QImage(str(tmp_path / "g.png")), qt.layout(g).plot
-    rows = range(int(top) - 2) if above else range(int(top) + 2, int(bottom) - 2)
-    return sum(im.pixelColor(x, y).lightness() < 128 for y in rows for x in range(int(left) + 3, int(right) - 2))
+    qt.to_png(g, str(tmp_path / "g.png"), dpi=288)  # four pixels to the point: a thin line is dark on every system
+    im, (left, top, right, bottom) = QImage(str(tmp_path / "g.png")), (4 * v for v in qt.layout(g).plot)
+    rows = range(int(top) - 8) if above else range(int(top) + 8, int(bottom) - 8)
+    return sum(im.pixelColor(x, y).lightness() < 128 for y in rows for x in range(int(left) + 7, int(right) - 8))
 
 
 @pytest.mark.parametrize("kind", ["points", "bar", "scatter"])

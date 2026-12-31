@@ -261,3 +261,37 @@ def test_the_focus_comes_back_after_a_file_job(window):
     had = window.focusWidget()
     assert had is not None and run_file_job(window, "Saving", lambda: 5) == 5
     assert window.focusWidget() is had
+
+
+def test_nothing_is_collected_on_the_thread_of_a_file_job(window):
+    """A collection there took apart dialogs Qt had deleted: the app crashed while it saved."""
+    import gc
+    import threading
+
+    from refract.ui import collecting
+    from refract.ui.file_job import run_file_job
+
+    seen, limits = [], gc.get_threshold()
+
+    def note(phase, _info):
+        seen.append(threading.current_thread() is threading.main_thread())
+
+    def work():
+        return len([[] for _ in range(5000)])
+
+    gc.callbacks.append(note)
+    gc.set_threshold(50, 2, 2)
+    try:
+        for _ in range(3):
+            assert run_file_job(window, "Saving", work) == 5000
+        assert gc.isenabled() and collecting._held == 0
+        t = threading.Thread(target=work)
+        collecting.hold()
+        t.start()
+        t.join()
+        collecting.release_after(t)
+        assert gc.isenabled() and collecting._held == 0
+    finally:
+        gc.set_threshold(*limits)
+        gc.callbacks.remove(note)
+    assert all(seen)

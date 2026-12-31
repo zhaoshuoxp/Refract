@@ -6,6 +6,8 @@ from PySide6.QtCore import QEventLoop, Qt, QThread, QTimer
 from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QVBoxLayout
 from shiboken6 import isValid
 
+from . import collecting
+
 
 class _Job(QThread):
     def __init__(self, operation):
@@ -50,12 +52,14 @@ def run_file_job(window, message, operation):
     enabled = window.isEnabled()
     focus = window.focusWidget()  # disabling the window takes it away
     window.setEnabled(False)
+    collecting.hold()
     try:
         delay.start(180)
         job.start()
         loop.exec()
     finally:
         job.wait()
+        collecting.release()
         delay.stop()
         progress.hide()
         progress.deleteLater()
