@@ -20,7 +20,8 @@ Refract lets you keep working on projects that colleagues made in GraphPad Prism
 - **Analyses (49 in the New Analysis dialog):** descriptive statistics, normality and outlier tests, t tests and their nonparametric versions, one-, two- and three-way ANOVA with multiple comparisons, nested tests, correlation, linear, nonlinear (curve fitting), Deming and logistic regression, standard curves, survival curves, ROC and Bland-Altman, contingency tests, multiple regression, Cox regression, PCA, hierarchical and k-means clustering, splines and smoothing, and data transforms.
 - **Reproducible outside the app:** File ▸ Export Table with Scripts writes a data table as CSV with Python scripts that recompute its analyses and redraw its graphs, with every setting and format option written out. They use the same code as the app, so the results are identical value for value and the graphs drawn identically, every shape, text and coordinate. Each script checks its output against the app's and says so: on x86 processors a p value can differ in its 16th digit (linear algebra rounding), and on Windows a few pixels of a PNG along line edges.
 - **Checked against Prism:** every analysis is compared value for value with Prism 11.1 on generated data sets; the few known differences (for example random simulations) are listed in [docs/format/findings.md](docs/format/findings.md).
-- **Light and dark:** the app and its icon follow the system theme.
+- **Light and dark:** the app follows the system theme, or stays in the one you choose.
+- **Your own setup:** choose the toolbar's groups and commands and their order, and set defaults for new graphs, analyses, exports and printing in Settings.
 
 ## Screenshots
 

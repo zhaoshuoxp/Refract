@@ -346,7 +346,7 @@ def run_wizard(window, view, first: bool = False) -> bool:
     if not window._exec(d):
         return False
     key, plot, options = d.choice()
-    if d.default.isChecked() and d.default.isVisible():
+    if d.default.isChecked() and d.default.isVisibleTo(d):  # (the dialog itself is closed)
         defaults = user_defaults()
         defaults[view.ng.table.kind] = {"style": key, "error": plot, "options": options}
         look.set_setting(DEFAULT_KEY, json.dumps(defaults))

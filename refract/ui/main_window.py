@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QByteArray, QSize, Qt
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -16,16 +16,17 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QTreeWidgetItem,
+    QWidget,
 )
 
 from ..formats.pzfx_writer import PzfxUnsupported
 from ..stats import catalog
 from ..stats import inputs as INP
-from . import look
+from . import look, prefs
 from .analyze import AnalyzeDialog, ParametersDialog, parameters_dialog
 from .arrange_commands import ArrangeCommands
 from .bottom_bar import BottomBar
-from .clipboard import SPECIAL, ClipboardCommands
+from .clipboard import SPECIAL, ClipboardCommands, at_dpi
 from .document import Document
 from .file_job import run_file_job
 from .gallery import Gallery
@@ -43,6 +44,7 @@ APP_NAME = "Refract"
 OPEN_FILTER = "Graph and statistics files (*.prism *.pzfx);;All files (*)"
 PRISM_FILTER = "Prism project (*.prism)"
 PZFX_FILTER = "Prism XML project (*.pzfx)"
+START_WIDTH, START_HEIGHT = 1200, 860  # px: the window's size, wider for the toolbar on one line
 MAX_DRAWING_VIEWS = 12
 DRAWINGS = {"graphs", "ngraphs", "layouts", "nlayouts"}
 ROLE = Qt.UserRole
@@ -71,6 +73,10 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self._gallery: Gallery | None = None
         self._select_after = None  # navigator entry to show after the sheets change
         self._last_item = None  # the last sheet shown from the navigator
+        self._dark: bool | None = None  # the palette the window was last drawn in
+        self._zoom_before: float | None = None  # of the last graph or layout shown (None: its page fitted)
+        self._zooms: dict[int, tuple[object, float | None]] = {}  # of each one shown: id(sheet) -> sheet, zoom
+        look.use_theme(prefs.get("view/theme"))
         self.new_graph_style = ""  # new tables' graphs wait for their type ("default": Prism's; tests, scripts)
 
         self.side = SideBar()
@@ -88,7 +94,8 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.split.setSizes([216, 984])
         self.setCentralWidget(self.split)
         self._actions()
-        self.bottom = BottomBar(self.a_side, self.a_prev, self.a_next, self)
+        self.bottom = BottomBar(self.a_side, self.a_prev, self.a_next,
+                                (self.a_theme, self.a_theme_system, self.a_settings), self)
         self.setStatusBar(self.bottom)
         self.bottom.sectionChosen.connect(self.show_section)
         self.bottom.sheetChosen.connect(self.show_sheet)
@@ -96,14 +103,101 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.bottom.zoomChosen.connect(self._zoom_chosen)
         self.side.family_box.setVisible(self.a_family.isChecked())
         self.apply_theme()
-        QGuiApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
-        self.resize(1360, 860)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._scheme_changed)
+        self.resize(self.start_width(), START_HEIGHT)
         self.set_document(doc)
+
+    # -------------------------------------------------------------- window
+    def start_width(self) -> int:
+        """The toolbar on one line (in the fonts of this system)."""
+        return max(START_WIDTH, self.ribbon.one_line())
+
+    def open_on_screen(self) -> None:
+        """The window's size when the app starts: wide enough for the toolbar on one line, or as it was when the app
+        was closed (Settings), and never larger than the screen."""
+        last = look.setting("window/geometry") if prefs.get("view/window") == "last" else None
+        if isinstance(last, QByteArray) and self.restoreGeometry(last):
+            return
+        room = self.screen().availableSize()
+        self.resize(min(self.start_width(), room.width()), min(START_HEIGHT, room.height() - look.TITLE_BAR))
+
+    def createPopupMenu(self) -> QMenu:
+        """A right click on the toolbar: its groups, and the page of Settings that has their commands too."""
+        m = QMenu(self)
+        order, shown, _without = self.ribbon.plan(prefs.get("toolbar/layout"))
+        for title in order:
+            a = m.addAction(title)
+            a.setCheckable(True)
+            a.setChecked(title in shown)
+            a.triggered.connect(lambda on, t=title: self.show_group(t, on))
+        m.addSeparator()
+        m.addAction(self.a_customize)
+        return m
+
+    def show_group(self, title: str, on: bool) -> None:
+        """Add a group to the toolbar with all its commands, or take it away."""
+        order, shown, without = self.ribbon.plan(prefs.get("toolbar/layout"))
+        shown = shown | {title} if on else shown - {title}
+        layout = self.ribbon.layout_of(order, shown, without - set(self.ribbon.groups[title].commands))
+        prefs.put("toolbar/layout", layout)
+        self.ribbon.arrange(layout)
+
+    # ------------------------------------------------------------ settings
+    def show_settings(self, page: int = 0) -> bool:
+        from .settings_dialog import SettingsDialog
+
+        d = SettingsDialog(self, page)
+        ok = bool(self._exec(d))
+        if ok:
+            self.settings_changed(d.changed)
+        d.deleteLater()
+        return ok
+
+    def settings_changed(self, names: set[str]) -> None:
+        """Show what was changed in Settings; the other options are read when they are used."""
+        if "view/theme" in names:
+            self.set_theme(prefs.get("view/theme"))
+        if "view/units" in names and self.doc is not None:
+            for ref, v in list(self.views.items()):
+                if ref[0] in DRAWINGS and v is not self._gallery:
+                    self._invalidate(ref)
+
+    def set_theme(self, theme: str) -> None:
+        """"light", "dark", or "system": as the system is, and changing with it."""
+        prefs.put("view/theme", theme)
+        look.use_theme(theme)
+        self.apply_theme()
+
+    def switch_theme(self) -> None:
+        """From light to dark or back, whatever the system has."""
+        self.set_theme("light" if look.is_dark() else "dark")
+
+    def follow_system(self, on: bool) -> None:
+        """Off: the theme stays as it is now."""
+        self.set_theme("system" if on else "dark" if look.is_dark() else "light")
+
+    def _theme_actions(self) -> None:
+        dark, theme, free = look.is_dark(), prefs.get("view/theme"), look.forced_theme() is None
+        self.a_theme.setToolTip(f"Switch to the {'light' if dark else 'dark'} theme")
+        self.a_theme_system.setToolTip("The theme follows the system" if theme == "system" else
+                                       "Let the theme follow the system")
+        for a, on in ((self.a_theme_system, theme == "system"), (self.a_light, theme == "light"),
+                      (self.a_dark, theme == "dark")):
+            a.setChecked(on)
+        for a in (self.a_theme, self.a_theme_system, self.a_light, self.a_dark):
+            a.setEnabled(free)
+
+    def _scheme_changed(self, *_a) -> None:
+        look.keep_theme()
+        if look.is_dark() != self._dark:
+            self.apply_theme()
 
     # ------------------------------------------------------------- actions
     def apply_theme(self, *_args) -> None:
         """Style sheet, icons and drawn colours from the current light or dark
         palette; called again whenever the system colour scheme changes."""
+        was, self._dark = self._dark, look.is_dark()
+        self._theme_actions()
         self.setStyleSheet(look.style())
         app = QApplication.instance()
         if app is not None:  # the icon of the theme (the Dock's own follows the system: the asset catalog)
@@ -112,6 +206,10 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             kind = a.property("icon_kind")
             if kind:
                 a.setIcon(look.icon(kind))
+        self._tool_icons()
+        if was is not None and was != self._dark:  # results are written with the palette's colours
+            for ref in [r for r in self.views if r[0] == "results"]:
+                self._invalidate(ref)
         self.side.refresh_theme()
         self.bottom.refresh_theme()
         for i in range(self.nav.topLevelItemCount()):
@@ -127,9 +225,17 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             w = self.stack.widget(k)
             if isinstance(w, look.StartPage):
                 w.refresh()
-            w.update()
+            QWidget.update(w)  # (an item view's own update takes an index; PySide 6.8 knows no other)
             if hasattr(w, "viewport"):
                 w.viewport().update()
+
+    def _tool_icons(self) -> None:
+        """The drawing tools' icons, in the palette's text colour."""
+        from . import color_menu
+
+        for kind, a in self.a_tools.items():
+            base, _, lab = kind.partition(":")
+            a.setIcon(color_menu.shape_icon(base, bool(lab)))
 
     def _action(self, text, slot, keys=None, icon=None) -> QAction:
         a = QAction(text, self)
@@ -178,14 +284,11 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.a_add_text = self._action("Add Text", self.add_text, None, "text_box")
         self.a_tools = {}  # drawing tools: drag on the graph to draw (Escape or a second click: select again)
         from ..render.shape_kinds import KINDS, LABELLED
-        from . import color_menu
 
         tools = [(k, lab) for k, (_g, lab) in KINDS.items()] + [(f"{k}:text", f"{KINDS[k][1]} with text")
                                                                 for k in LABELLED]
         for kind, label in tools:
             a = self._action(label, lambda _c=False, k=kind: self._choose_tool(k))
-            base, _, lab = kind.partition(":")
-            a.setIcon(color_menu.shape_icon(base, bool(lab)))
             a.setIconText(label)
             a.setCheckable(True)
             self.a_tools[kind] = a
@@ -270,6 +373,16 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.a_text_color = self._action("Text Color", lambda: None, None, "text_color")
         self.a_prev = self._action("Previous Sheet", self.previous_sheet, "Ctrl+PgUp", "prev")
         self.a_next = self._action("Next Sheet", self.next_sheet, "Ctrl+PgDown", "next")
+        self.a_theme = self._action("Light or Dark Theme", self.switch_theme, None, "theme")
+        self.a_theme_system = self._action("Follow the System", self.follow_system, None, "theme_system")
+        self.a_light = self._action("Light", lambda: self.set_theme("light"))
+        self.a_dark = self._action("Dark", lambda: self.set_theme("dark"))
+        for a in (self.a_theme_system, self.a_light, self.a_dark):
+            a.setCheckable(True)
+        self.a_settings = self._action("Settings…", lambda: self.show_settings(), "Ctrl+,", "settings")
+        self.a_settings.setMenuRole(QAction.MenuRole.PreferencesRole)  # macOS: in the application menu
+        self.a_customize = self._action("Customize Toolbar…", lambda: self.show_settings(1))
+        self.a_customize.setMenuRole(QAction.MenuRole.NoRole)
         self.a_about = self._action(f"About {APP_NAME}", self.show_about, None, "about")
         self.a_about.setMenuRole(QAction.MenuRole.AboutRole)  # macOS: in the application menu
         self.a_guide = self._action(f"{APP_NAME} User Guide", self.show_guide, QKeySequence.HelpContents, "guide")
@@ -290,7 +403,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             m.addAction(self.a_quit)
         m = self.menuBar().addMenu("&Edit")
         for a in (self.a_undo, self.a_redo, None, self.a_cut, self.a_copy, self.a_paste, self.a_paste_special, None,
-                  self.a_copy_graph, None, self.a_highlight, self.a_freeze, self.a_note):
+                  self.a_copy_graph, None, self.a_highlight, self.a_freeze, self.a_note, None, self.a_settings):
             m.addSeparator() if a is None else m.addAction(a)
         self.table_menu = self.menuBar().addMenu("&Table")  # the shown grid's own actions
         m = self.menuBar().addMenu("&Analysis")
@@ -333,6 +446,11 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         m.addSeparator()
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_zoom_fit):
             m.addAction(a)
+        m.addSeparator()
+        sub = m.addMenu("Theme")
+        for a in (self.a_theme_system, self.a_light, self.a_dark):
+            sub.addAction(a)
+        m.addAction(self.a_customize)
         m = self.menuBar().addMenu("&Help")
         m.addAction(self.a_guide)
         m.addAction(self.a_about)
@@ -355,8 +473,6 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.size_box.setFixedWidth(50)
         self.size_box.setToolTip("Size of the selected text (points)")
         self.size_box.textActivated.connect(self._size_chosen)
-        from . import color_menu
-
         for a in (self.a_new_table, self.a_analyze, self.a_new_graph, self.a_new_layout):
             self.new_menu.addAction(a)
         self.a_shapes = self._action("Shapes and Lines", lambda: None, None, "draw_rect")
@@ -374,6 +490,13 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.a_arrow = self.a_tools["arrow"]
         self.recent_button_menu = QMenu("Open Recent", self)
         self.recent_button_menu.aboutToShow.connect(lambda: self._fill_recent(self.recent_button_menu))
+        for name, a in vars(self).items():  # the names a toolbar arranged by the user is kept with
+            if isinstance(a, QAction):
+                a.setObjectName(name)
+        for key, a in self.a_fits.items():
+            a.setObjectName(f"fit_{key}")
+        self.font_box.setObjectName("font_box")
+        self.size_box.setObjectName("size_box")
         # the groups, their order and their two rows as Prism's toolbar has them
         rb.add_group("File", [[self.a_new, Button(self.a_open, self.recent_button_menu)], [self.a_save, self.a_save_as]])
         rb.add_group("Sheet", [[self.a_highlight, self.a_freeze, Button(self.a_note, self.note_menu), self.a_new_table],
@@ -394,7 +517,9 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         rb.add_group("Export", [[Button(self.a_export, big=True)]])
         rb.add_group("Send", [[self.a_print], [self.a_export_scripts]])
         rb.add_group("Help", [[self.a_guide], [self.a_about]])
-        self.a_line.setIcon(color_menu.shape_icon("line"))
+        rb.add_group("View", [[self.a_side, self.a_zoom_out, self.a_zoom_in],
+                              [self.a_theme, self.a_theme_system, self.a_settings]], extra=True)
+        rb.arrange(prefs.get("toolbar/layout"))
         self.addToolBar(rb)
         self.ribbon = rb
         self._text_controls(None)
@@ -411,6 +536,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             self.stack.removeWidget(w)
             w.deleteLater()
         self.stale.clear()
+        self._zooms.clear()
         self._gallery, self._families, self._last_item = None, None, None
         self.side.search.clear()
         self.nav.clear()
@@ -423,6 +549,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             self.stack.addWidget(start)
         else:
             doc.new_graph_format = self._default_graph_format
+            doc.new_graph_type = self._default_graph_type
             doc.modifiedChanged.connect(self._modified_changed)
             doc.tableEdited.connect(self._table_edited)
             doc.sheetsChanged.connect(self._sheets_changed)
@@ -620,6 +747,20 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         if hasattr(v, "set_zoom"):
             v.set_zoom(k or None)
 
+    @staticmethod
+    def _zoom_of(v) -> float | None:
+        return v.zoom if isinstance(v, GraphView) else v.canvas.zoom
+
+    def _start_zoom(self, v, sheet) -> None:
+        """The zoom of a graph or layout that comes into view, as Settings say."""
+        if not hasattr(v, "set_zoom"):
+            return
+        how = prefs.get("view/zoom")
+        own = self._zooms.get(id(sheet), (sheet, None))[1]  # (its view may be a new one)
+        k = {"own": own, "same": self._zoom_before}.get(how)
+        if k != self._zoom_of(v):
+            v.set_zoom(k)
+
     def _zoom_by(self, f: float) -> None:
         v = self.current_view()
         k = v.zoom_scale() if hasattr(v, "zoom_scale") else None
@@ -629,6 +770,10 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
     def _zoom_changed(self) -> None:
         v = self.current_view()
         k = v.zoom_scale() if hasattr(v, "zoom_scale") else None
+        sheet = getattr(v, "shown_as", None)
+        if k is not None and sheet is not None and sheet is self._shown_sheet:
+            self._zoom_before = self._zoom_of(v)
+            self._zooms[id(sheet)] = sheet, self._zoom_before
         self.bottom.show_zoom(k)
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_zoom_fit):
             a.setEnabled(k is not None)
@@ -873,9 +1018,11 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             return
         self.settle()
         self._last_item = item
-        self._shown_sheet = self.doc.sheet(*ref)
-        v = self._view(*ref)
+        sheet, was, v = self.doc.sheet(*ref), self.current_view(), self._view(*ref)
         self.stack.setCurrentWidget(v)
+        if v is not was:
+            self._start_zoom(v, sheet)  # once it has its size
+        self._shown_sheet = v.shown_as = sheet
         self._close_gallery()
         self._update_actions(v)
         self._show_family()
@@ -1304,15 +1451,34 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         return run_wizard(self, v)
 
     def _default_graph_format(self, ng) -> dict | None:
-        """A new Refract graph's colours from the default colour scheme."""
+        """A new Refract graph's font, and its colours from the default colour scheme."""
         from ..render import schemes
         from . import schemes_dialog as SD
 
+        font = prefs.get("graphs/font")
+        own = {"font": font} if font != prefs.OPTIONS["graphs/font"].default else {}
         name = SD.default_scheme()
         if name is None:
-            return None
-        return {"scheme": name, **schemes.for_new(ng.table.kind, ng.style, len(ng.table.datasets),
+            return own or None
+        return {**own, "scheme": name, **schemes.for_new(ng.table.kind, ng.style, len(ng.table.datasets),
                                                   SD.all_schemes()[name])}
+
+    def _default_graph_type(self, table) -> tuple[str, str | None, dict]:
+        """A new graph's type where it is not asked for: the user's default for the table's kind, else Prism's.
+        "": its sheet asks."""
+        from ..render import graph_types as GT
+        from .graph_wizard import default_choice
+
+        if prefs.get("graphs/ask"):
+            return "", None, {}
+        style, plot, options = default_choice(table.kind)
+        if table.kind == "multivariable":  # kept with the names of another table's variables
+            names = [n for n, _numeric in GT.variables(table)]
+            lost = {k for k, v in options.items() if k in GT.VARIABLES and names.count(v) != 1}
+            if lost & {"x", "y"}:  # both as in a new graph: one alone could be drawn against itself
+                lost |= {"x", "y"}
+            options = {k: v for k, v in options.items() if k not in lost}
+        return style, plot, options
 
     def apply_scheme(self, name: str) -> bool:
         from ..render import schemes
@@ -1482,7 +1648,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
                 yield v
 
     def copy_graph(self) -> bool:
-        """The shown graph on the clipboard as a picture (300 dpi)."""
+        """The shown graph on the clipboard as a picture."""
         from PySide6.QtWidgets import QApplication
 
         from ..render import qt as Q
@@ -1492,8 +1658,10 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         if g is None or not isinstance(v, GraphView):
             return False
         lay = Q.layout(g)
-        img = Q.to_image(g, 300 / 72, lay=lay, margins=Q.overflow(g, lay))  # with objects beyond the graph's box
-        QApplication.clipboard().setImage(img)
+        dpi = prefs.get("pictures/dpi")
+        img = Q.to_image(g, dpi / 72, lay=lay, margins=Q.overflow(g, lay),  # with objects beyond the graph's box
+                         clear=prefs.get("pictures/clear"))
+        QApplication.clipboard().setImage(at_dpi(img, dpi))
         self.statusBar().showMessage("Graph copied as a picture", 5000)
         return True
 
@@ -1622,6 +1790,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
 
         self.set_document(self._file_job("Opening project…", load))
         look.add_recent(path)
+        prefs.used("files/projects", os.path.dirname(os.path.abspath(path)))
 
     def open_recent(self, path: str) -> None:
         if not self.maybe_save():
@@ -1699,7 +1868,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
     def open_dialog(self) -> None:
         if not self.maybe_save():
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Open", "", OPEN_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "Open", prefs.folder("files/projects"), OPEN_FILTER)
         if path:
             try:
                 self.open_path(path)
@@ -1729,7 +1898,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
 
         d = SimulateDialog(parent=self)
         if d.exec():
-            self._add_made(d.tables(), None)
+            self._add_made(d.tables(), None if prefs.get("graphs/ask") else "")  # Prism's type, or the user's own
 
     def _add_made(self, tables, graph_style: str | None) -> None:
         if self.doc is None:
@@ -1789,6 +1958,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self._saved_message(touched)
         if path:
             look.add_recent(path)
+            prefs.used("files/projects", os.path.dirname(os.path.abspath(path)))
             self._refresh_native(None)  # texts linked to the project's name
         self._update_title()
         return True
@@ -1829,7 +1999,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             start = base + ".pzfx" if base else ""
         else:
             filters, start = PRISM_FILTER, (base + ".prism" if base else "")
-        path, chosen = QFileDialog.getSaveFileName(self, "Save As", start, filters)
+        path, chosen = QFileDialog.getSaveFileName(self, "Save As", start or prefs.folder("files/projects"), filters)
         if not path:
             return False
         ext = ".pzfx" if chosen == PZFX_FILTER else ".prism"
@@ -1858,8 +2028,10 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             return
         name = v.nl.title if isinstance(v, NativeLayoutView) else (
             self.doc.project.layouts[v.index].title if isinstance(v, PrismLayoutView) else v.graph.title)
-        path, kind = QFileDialog.getSaveFileName(self, "Export", f"{name or 'graph'}.pdf",
-                                                 "PDF (*.pdf);;SVG (*.svg);;PNG, 300 dpi (*.png)")
+        first = prefs.get("pictures/format")
+        kinds = {"pdf": "PDF (*.pdf)", "svg": "SVG (*.svg)", "png": f"PNG, {prefs.get('pictures/dpi')} dpi (*.png)"}
+        start = os.path.join(prefs.folder("files/exports"), f"{(name or 'graph').replace('/', '-')}.{first}")
+        path, kind = QFileDialog.getSaveFileName(self, "Export", start, ";;".join(kinds.values()), kinds[first])
         if not path:
             return
         if not path.lower().endswith((".pdf", ".svg", ".png", ".tif", ".tiff", ".jpg", ".jpeg", ".bmp")):
@@ -1873,6 +2045,7 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         except OSError as e:
             QMessageBox.warning(self, "Export", f"The file was not written:\n{e}")
             return
+        prefs.used("files/exports", os.path.dirname(os.path.abspath(path)))
         self.statusBar().showMessage(f"Exported {os.path.basename(path)}")
 
     def export_scripts_dialog(self, out_dir: str | None = None) -> None:
@@ -1885,9 +2058,11 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         if table is None:
             return
         if out_dir is None:
-            out_dir = QFileDialog.getExistingDirectory(self, f"Export \u201c{table.title}\u201d with Scripts into")
+            out_dir = QFileDialog.getExistingDirectory(self, f"Export \u201c{table.title}\u201d with Scripts into",
+                                                       prefs.folder("files/exports"))
             if not out_dir:
                 return
+            prefs.used("files/exports", out_dir)
             folder = os.path.join(out_dir, slug(table.title, "table"))
             if os.path.exists(folder) and QMessageBox.question(
                     self, "Export Table with Scripts",
@@ -1914,6 +2089,8 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
 
     def closeEvent(self, e) -> None:
         if self.maybe_save():
+            if prefs.get("view/window") == "last":
+                look.set_setting("window/geometry", self.saveGeometry())
             e.accept()
         else:
             e.ignore()

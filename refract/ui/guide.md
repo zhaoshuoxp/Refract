@@ -64,7 +64,7 @@ Every new table comes with a graph sheet. The first time you open it, Refract as
 - **Format Axes** (Ctrl+Shift+X) sets the range, ticks, log scale, titles and label angle of each axis.
 - Double-click a part of a graph to format that part.
 - Significance stars come from the table's first analysis with pairwise comparisons.
-- **Export** (Ctrl+E) saves the shown graph as PDF, SVG or PNG (300 dpi). Edit ▸ Copy Graph puts it on the clipboard as a picture; File ▸ Print prints the shown sheet: a graph, a layout, a data table, results or an info sheet.
+- **Export** (Ctrl+E) saves the shown graph as PDF, SVG or PNG (300 dpi unless Settings say otherwise). Edit ▸ Copy Graph puts it on the clipboard as a picture; File ▸ Print prints the shown sheet: a graph, a layout, a data table, results or an info sheet.
 - **Resize** (the Change group) makes the graph larger or smaller, or sets its width and height.
 - **Compact Letter Display** (the Draw group) shows letters over the groups in place of brackets and stars: groups that share a letter do not differ. It needs an analysis that compares every mean with every other. Click again for the options.
 - **Number at Risk** (the Draw group) shows or hides the table under a survival graph.
@@ -134,6 +134,16 @@ A `.pzfx` file keeps its graphs, analyses and layouts in a part only Prism can w
 
 Tables, analyses, graphs and layouts you make in Refract need a `.prism` file: Refract offers File ▸ Save As `.prism` when you save. The `.prism` file holds the data tables, the info sheet and everything made in Refract; the `.pzfx` file's own graphs, analyses and layouts are not carried over, and Refract tells you so before it saves. The `.pzfx` file itself is not changed.
 
+## Settings
+
+Choose **Settings** in the Edit menu (on macOS in the Refract menu), press Ctrl+, or click the cog at the bottom right.
+
+- **Theme:** the two buttons beside the cog switch between light and dark, and let the theme follow the system again.
+- **Toolbar:** tick the groups to show, open a group to choose its commands, and use Move Up and Move Down to change the order. You can also right-click the toolbar to add or remove a group. Commands you leave out stay in the menus. Restore Defaults brings the original toolbar back.
+- **General** also has the window's size when Refract opens, the zoom of graphs, and inches or centimeters.
+- **Files and Printing** sets the folders that dialogs start in (otherwise the last one used), the format and resolution of exported and copied graphs, a transparent background, and what is printed with a sheet.
+- **New Graphs** and **Analysis** set what new graphs and new analyses start with. Existing ones stay as they are.
+
 ## Privacy
 
 Refract works offline. It sends nothing over the network and collects no usage data. The command `refract anonymize FILE OUT` clears account names and personal info-sheet fields before you share a file.
@@ -150,6 +160,7 @@ Refract works offline. It sends nothing over the network and collects no usage d
 | Ctrl+G / Ctrl+L | New graph / new layout |
 | Ctrl+Shift+G / Ctrl+Shift+X | Format graph / format axes |
 | Ctrl+Page Up / Ctrl+Page Down | Previous / next sheet |
+| Ctrl+, | Settings |
 
 On macOS, Ctrl is the Cmd key.
 

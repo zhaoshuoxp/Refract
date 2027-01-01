@@ -41,7 +41,8 @@ class BottomBar(QStatusBar):
     galleryChosen = Signal(bool)
     zoomChosen = Signal(float)
 
-    def __init__(self, side, prev, nxt, parent=None):
+    def __init__(self, side, prev, nxt, right=(), parent=None):
+        """side, prev, nxt: the window's actions on the left; right: those at the right end."""
         super().__init__(parent)
         self.setObjectName("bottomBar")
         self.setSizeGripEnabled(False)
@@ -59,7 +60,7 @@ class BottomBar(QStatusBar):
             b.setIconSize(QSize(18, 18))
             row.addWidget(b)
             if a is side:
-                row.addSpacing(24)
+                row.addSpacing(14)
         row.addSpacing(16)
         self.pages = QButtonGroup(self)
         self.one = self._button("one_sheet", "Show one sheet")
@@ -70,7 +71,7 @@ class BottomBar(QStatusBar):
         self.one.setChecked(True)
         self.all.clicked.connect(lambda: self.galleryChosen.emit(True))
         self.one.clicked.connect(lambda: self.galleryChosen.emit(False))
-        row.addSpacing(24)
+        row.addSpacing(14)
         self.kinds = QButtonGroup(self)
         self.kind_buttons = {}
         for key, label in KINDS:
@@ -79,12 +80,12 @@ class BottomBar(QStatusBar):
             self.kinds.addButton(b)
             self.kind_buttons[key] = b
             row.addWidget(b)
-        row.addSpacing(24)
+        row.addSpacing(14)
         self.kinds_enabled(False)
         self.sheets = QComboBox()
         self.sheets.setObjectName("sheetBox")
         self.sheets.setToolTip("The sheets of this section")
-        self.sheets.setMinimumWidth(120)
+        self.sheets.setMinimumWidth(90)
         self.sheets.setMaximumWidth(330)
         self.sheets.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.sheets.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -111,6 +112,13 @@ class BottomBar(QStatusBar):
         self.into.clicked.connect(lambda: self.zoom.setValue(self.zoom.value() + STEPS // 20))
         for w in (self.out, self.zoom, self.into, self.fit):
             row.addWidget(w)
+        row.addSpacing(12)
+        for a in right:
+            b = QToolButton()
+            b.setDefaultAction(a)
+            b.setAutoRaise(True)
+            b.setIconSize(QSize(18, 18))
+            row.addWidget(b)
         self.addPermanentWidget(self.box, 1)
         self.standing = ""
         self.messageChanged.connect(self._message)

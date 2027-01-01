@@ -37,7 +37,7 @@ from ..stats import catalog
 from ..stats import equations as EQ
 from ..stats.catalog import TEST_NAMES, Choice, Field
 from ..stats.stepwise import OPTIMISTIC
-from . import look
+from . import look, prefs
 from .equation_editor import EquationBox
 from .model_terms import ChooseTerms, Points, References, Terms, Variables
 
@@ -283,6 +283,13 @@ class InitialValues(QTableWidget):
         return out
 
 
+def new_output(choice: Choice) -> dict:
+    """How a new analysis writes its numbers, where Settings say other than Prism's own way."""
+    chosen = {k: prefs.get(f"analysis/{k}") for k in ("digits", "p_style", "p_digits")}
+    return {f.key: chosen[f.key] for f in choice.fields
+            if f.key in chosen and chosen[f.key] != prefs.OPTIONS[f"analysis/{f.key}"].default}
+
+
 class ParametersDialog(look.Dialog):
     """The options of one analysis, on tabs."""
 
@@ -296,7 +303,7 @@ class ParametersDialog(look.Dialog):
         self._gathered: Variables | None = None
         self._holders: dict[str, QWidget] = {}  # what stands in the form for a widget with buttons beside it
         self._given = set(values or {})  # options the caller set (the others: the catalog's defaults)
-        v = {**catalog.initial(choice, table), **(values or {})}
+        v = {**catalog.initial(choice, table), **(new_output(choice) if values is None else values)}
         self._shown = v
         tabs = QTabWidget()
         forms: dict[str, QFormLayout] = {}

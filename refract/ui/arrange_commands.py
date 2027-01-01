@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from . import look
+from . import look, prefs
 from .layout_view import NativeLayoutView
 from .views import GraphView
 
@@ -22,7 +22,7 @@ EDGE = 36.0  # pt: half an inch from the page's edges
 
 
 class SizeDialog(look.Dialog):
-    """The size of a graph's plotting area in inches, their proportions kept or not."""
+    """The size of a graph's plotting area (given and read in inches), its proportions kept or not."""
 
     def __init__(self, width: float, height: float, parent=None):
         super().__init__(parent)
@@ -32,17 +32,15 @@ class SizeDialog(look.Dialog):
         self.ratio = width / height if height else 1.0
         form = QFormLayout(self)
         self.w, self.h = look.spin_box(QDoubleSpinBox()), look.spin_box(QDoubleSpinBox())
-        for box, v in ((self.w, width), (self.h, height)):
-            box.setRange(0.2, 30.0)
-            box.setDecimals(2)
-            box.setSingleStep(0.1)
-            box.setSuffix(" in")
-            box.setValue(v)
+        self.lengths = [prefs.Inches(box, 0.2, 30.0, 0.1) for box in (self.w, self.h)]
+        for x, v in zip(self.lengths, (width, height), strict=True):
+            x.set(v)
         self.keep = QCheckBox("Keep the proportions")
         self.keep.setChecked(True)
         form.addRow("Width (across the page)", self.w)
         form.addRow("Height (down the page)", self.h)
         form.addRow(self.keep)
+        self.given = self.size_chosen()
         self.w.valueChanged.connect(lambda v: self._follow(self.h, v / self.ratio))
         self.h.valueChanged.connect(lambda v: self._follow(self.w, v * self.ratio))
         b = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -57,7 +55,8 @@ class SizeDialog(look.Dialog):
             box.blockSignals(False)
 
     def size_chosen(self) -> tuple[float, float]:
-        return round(self.w.value(), 2), round(self.h.value(), 2)
+        w, h = (round(x.get(), 4) for x in self.lengths)
+        return w, h
 
 
 def moves(boxes: list[tuple], frame: tuple, x: float | None, y: float | None) -> list[tuple[float, float]]:
@@ -309,7 +308,7 @@ class ArrangeCommands:
             return False
         turn = -1 if v.canvas.lay.horizontal else 1  # on its side the first length goes down the page
         d = SizeDialog(*self._axis_inches(v)[::turn], self)
-        return self._exec(d) and self._set_size(d.size_chosen()[::turn])
+        return bool(self._exec(d)) and d.size_chosen() != d.given and self._set_size(d.size_chosen()[::turn])
 
     def _no(self, text: str) -> bool:
         """Say why a command has nothing to do."""

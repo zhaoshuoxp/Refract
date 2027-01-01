@@ -187,6 +187,8 @@ class Document(QObject):
         self.tableEdited.connect(self._recompute_for)
         # ng -> its starting format (the default colour scheme, set by the window); None: none
         self.new_graph_format = None
+        # a table -> (type, plot option, options) for a graph that would wait for its type; None: it waits
+        self.new_graph_type = None
         # what was taken from Prism on opening (graphs changed or deleted there; refract.render.prism_sync)
         self.sync_report: list[str] = self._sync_from_prism()
 
@@ -498,7 +500,7 @@ class Document(QObject):
             table.title, n = f"{base} ({n})", n + 1
         ng = native.default_for(table) if with_graph else None
         if ng is not None and graph_style is not None:
-            ng.style = graph_style
+            self._start_as(ng, graph_style)
         if ng is not None and self.new_graph_format is not None:
             ng.format = self.new_graph_format(ng) or {}
         self.undo.beginMacro(f"New table: {table.title}")
@@ -515,7 +517,7 @@ class Document(QObject):
         if ng is None:
             return None
         if style is not None:
-            ng.style = style
+            self._start_as(ng, style)
         if self.new_graph_format is not None:
             ng.format = self.new_graph_format(ng) or {}
         names = {g.title for g in self.project.graphs} | {g.title for g in self.project.native_graphs}
@@ -525,6 +527,12 @@ class Document(QObject):
             ng.title, n = f"{base} ({n})", n + 1
         self.undo.push(_AddNative(self, ng))
         return ng
+
+    def _start_as(self, ng, style: str) -> None:
+        ng.style = style
+        if not style and self.new_graph_type is not None:
+            ng.style, plot, ng.options = self.new_graph_type(ng.table)
+            ng.error = plot or ""
 
     def _comparisons(self, ng, row_map=None):
         """Identify a bracket by source analysis, column objects and original table row."""

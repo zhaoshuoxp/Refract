@@ -25,12 +25,17 @@ from ..model.document import LayoutItem
 from ..render import page as PG
 from ..render import prism_layout as PL
 from ..render.formatting import moved_to
-from . import look
+from . import look, prefs
 
 PAGES = {"Letter, portrait": (612.0, 792.0), "Letter, landscape": (792.0, 612.0),
          "A4, portrait": (595.28, 841.89), "A4, landscape": (841.89, 595.28)}
 HANDLE = 9.0  # px: the resize handle at a selected item's bottom-right corner
 PAD = 24.0  # px around the page
+
+
+def export_page(page: PG.Page, path: str) -> None:
+    """The page as a file, pictures as Settings say."""
+    PG.export(page, path, prefs.get("pictures/dpi"), prefs.get("pictures/clear"))
 
 
 class PageCanvas(QWidget):
@@ -308,11 +313,14 @@ class _Base(QWidget):
     def export(self, path: str) -> None:
         if self.page is None:
             raise ValueError("nothing to export")
-        PG.export(self.page, path)
+        export_page(self.page, path)
 
     @property
     def status(self) -> str:
-        return f"Page {self.page.width / 72:.3g} × {self.page.height / 72:.3g} in" if self.page is not None else ""
+        if self.page is None:
+            return ""
+        w, h = (prefs.length(x, ".3g") for x in (self.page.width, self.page.height))
+        return f"Page {w} × {h} {prefs.get('view/units')}"
 
     def zoom_scale(self) -> float | None:
         return self.canvas.scale() if self.page is not None else None
@@ -356,7 +364,7 @@ class PrismLayoutView(_Base):
     def export(self, path: str) -> None:  # as Prism exports a layout: the graphs without the paper around them
         if self.graph is None:
             raise ValueError("nothing to export")
-        PG.export(self._page(), path)
+        export_page(self._page(), path)
 
 
 class NativeLayoutView(_Base):
@@ -427,7 +435,8 @@ class NativeLayoutView(_Base):
         while self.page_size.count() > len(PAGES):  # the previous custom size, if any
             self.page_size.removeItem(self.page_size.count() - 1)
         if k < 0:
-            self.page_size.addItem(f"Custom, {nl.width / 72:.1f} × {nl.height / 72:.1f} in", (nl.width, nl.height))
+            self.page_size.addItem(f"Custom, {prefs.length(nl.width, '.1f')} × {prefs.length(nl.height, '.1f')} "
+                                   f"{prefs.get('view/units')}", (nl.width, nl.height))
             k = self.page_size.count() - 1
         self.page_size.setCurrentIndex(k)
         self.page_size.blockSignals(False)

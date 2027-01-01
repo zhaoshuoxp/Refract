@@ -213,8 +213,9 @@ def test_ribbon_groups_and_colors_menu(app):
     from refract.ui.main_window import MainWindow
 
     w = MainWindow()
-    assert list(w.ribbon.groups) == ["File", "Sheet", "Undo", "Clipboard", "Analysis", "Change", "Arrange", "Draw",
-                                     "Write", "Text", "Export", "Send", "Help"]
+    assert w.ribbon.shown == ["File", "Sheet", "Undo", "Clipboard", "Analysis", "Change", "Arrange", "Draw",
+                              "Write", "Text", "Export", "Send", "Help"]
+    assert list(w.ribbon.groups) == [*w.ribbon.shown, "View"]  # one more that the user can add
     w.new_project(T.make("column", "Data 1", sample=True))
     _view_of_native(w)
     w._fill_colors_menu()

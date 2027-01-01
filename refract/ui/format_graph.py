@@ -33,7 +33,7 @@ from ..render import qt
 from ..render.model import Graph
 from ..render.schemes import OUTLINED
 from ..render.style import DEFAULT
-from . import look
+from . import look, prefs
 
 
 class ColorButton(QPushButton):
@@ -212,15 +212,13 @@ class FormatGraphDialog(look.Dialog):
         left, top, right, bottom = self.lay.plot
         self.width_ = look.spin_box(QDoubleSpinBox())
         self.height_ = look.spin_box(QDoubleSpinBox())
+        self.lengths: dict[str, prefs.Inches] = {}
         across, down = (right - left) / F.POINTS_PER_INCH, (bottom - top) / F.POINTS_PER_INCH
         if self.lay.horizontal:  # its X axis, the categories, goes down the page
             across, down = down, across
         for w, key, cur in ((self.width_, "width", across), (self.height_, "height", down)):
-            w.setRange(0.5, 12.0)
-            w.setDecimals(2)
-            w.setSingleStep(0.25)
-            w.setSuffix(" in")
-            w.setValue(float(f.get(key, round(cur, 2))))
+            self.lengths[key] = prefs.Inches(w, 0.5, 12.0, 0.25)
+            self.lengths[key].set(float(f.get(key, round(cur, 2))))
             w.setEnabled(not without_axes(g))
         self._graph_start = self._graph_values()
         form = QFormLayout(page)
@@ -234,7 +232,7 @@ class FormatGraphDialog(look.Dialog):
 
     def _graph_values(self) -> dict:
         return {"title": self.title.text(), "title_size": self.title_size.value(), "font": self.font.currentText(),
-                "legend": self.legend.isChecked(), "width": self.width_.value(), "height": self.height_.value()}
+                "legend": self.legend.isChecked(), **{k: round(x.get(), 4) for k, x in self.lengths.items()}}
 
     def result_format(self) -> dict:
         """The format with this dialog's changes (graph values only where changed)."""

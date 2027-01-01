@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -76,7 +76,10 @@ def used(name: str) -> None:
     look.set_setting(RECENT_KEY, ([name] + [n for n in recent() if n != name])[:5])
 
 
-def swatch(colors: list[str], w: int = 84, h: int = 14) -> QIcon:
+SWATCH = QSize(84, 14)
+
+
+def swatch(colors: list[str], w: int = SWATCH.width(), h: int = SWATCH.height()) -> QIcon:
     pm = QPixmap(w, h)
     pm.fill(Qt.transparent)
     from PySide6.QtGui import QPainter

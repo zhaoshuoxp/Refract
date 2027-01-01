@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..model.document import LayoutItem
+from . import prefs
 from .layout_view import NativeLayoutView, _Base
 from .views import GraphView, InfoView, ReportPage, ResultView, TableSheet
 
@@ -25,6 +26,13 @@ ITEMS = "application/x-refract-layout-items"
 STEP = 12.0  # pt: a pasted copy lies beside its original
 SPECIAL = {"transpose": "Transposed (Rows Become Columns)", "blanks": "Without Blank Cells (Keep What Is There)",
            "titles": "First Row as Data Set Titles"}
+
+
+def at_dpi(img, dpi: float):
+    """A picture for the clipboard that says how large it is: programs paste it in the graph's own size."""
+    img.setDotsPerMeterX(round(dpi / 0.0254))
+    img.setDotsPerMeterY(round(dpi / 0.0254))
+    return img
 
 
 def cells_text(view) -> str:
@@ -225,7 +233,8 @@ class ClipboardCommands:
 
         if v.page is None:
             return False
-        QApplication.clipboard().setImage(PG.to_image(v.page, 300 / 72))
+        dpi = prefs.get("pictures/dpi")
+        QApplication.clipboard().setImage(at_dpi(PG.to_image(v.page, dpi / 72, clear=prefs.get("pictures/clear")), dpi))
         self.statusBar().showMessage("Layout copied as a picture", 5000)
         return True
 
@@ -242,7 +251,9 @@ class ClipboardCommands:
                 from ..render import qt as Q
 
                 lay = Q.layout(g)
-                mime.setImageData(Q.to_image(g, 300 / 72, lay=lay, margins=Q.overflow(g, lay)))
+                dpi = prefs.get("pictures/dpi")
+                mime.setImageData(at_dpi(Q.to_image(g, dpi / 72, lay=lay, margins=Q.overflow(g, lay),
+                                                    clear=prefs.get("pictures/clear")), dpi))
         QApplication.clipboard().setMimeData(mime)
         self._update_clipboard()
         return True

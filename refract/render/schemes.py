@@ -123,8 +123,10 @@ def for_new(kind: str, style: str | None, n: int, colors: list[str]) -> dict:
     from . import graph_types as GT
 
     gt = GT.resolve(kind, style or "default")
-    if gt is None or kind == "multivariable":
-        return {"sets": {str(i): {"fill": c, "color": c} for i, c in ((i, colors[i % len(colors)]) for i in range(n))}}
+    if gt is None or kind == "multivariable":  # a colour per category: how many there are is not known yet
+        drawn = () if gt is None else GT.make(templates.make(kind, "", sample=True), gt, GT.plot_option(gt, None), "").series
+        parts = ("fill",) if drawn and drawn[0].kind in OUTLINED else ("fill", "color")
+        return {"sets": {str(i): dict.fromkeys(parts, colors[i % len(colors)]) for i in range(n)}}
     t = templates.make(kind, "", sample=True)
     t.datasets = [t.datasets[j % len(t.datasets)] for j in range(max(n, 1))]
     return {k: v for k, v in apply({}, GT.make(t, gt, GT.plot_option(gt, None), ""), colors).items() if v}

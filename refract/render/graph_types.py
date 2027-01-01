@@ -1024,6 +1024,9 @@ def bubble_size(v: float, lo: float, hi: float) -> float:
     return BUBBLE_SMALLEST + (BUBBLE_LARGEST - BUBBLE_SMALLEST) * math.sqrt(max(0.0, v - lo) / ((hi - lo) or 1.0))
 
 
+VARIABLES = ("x", "y", "color", "size", "lines")  # the options of a Multiple-variables graph that name one
+
+
 def variable_index(names, options, key, default):
     name = options.get(key)
     if not name:

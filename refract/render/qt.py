@@ -2873,12 +2873,13 @@ def overflow(g: Graph, lay: Layout, st: Style = DEFAULT) -> tuple[float, float, 
 
 
 def to_image(g: Graph, k: float, st: Style = DEFAULT, lay: Layout | None = None,
-             margins: tuple[float, float, float, float] | None = None):
+             margins: tuple[float, float, float, float] | None = None, clear: bool = False):
     """The graph as a QImage, k pixels per point. Drawn on a 72-dpi device so
     fonts are in points, then scaled (the geometry the exports use; a screen
     painter would size text by the screen's dpi). margins (pt: left, top,
     right, bottom; see overflow): room around the graph's box, the graph
-    drawn that far in from the image's top-left."""
+    drawn that far in from the image's top-left. clear: nothing behind the
+    graph where it has no background of its own, instead of white paper."""
     from PySide6.QtGui import QColor, QImage, QPainter
 
     lay = lay or layout(g, st)
@@ -2887,7 +2888,7 @@ def to_image(g: Graph, k: float, st: Style = DEFAULT, lay: Layout | None = None,
                  QImage.Format_ARGB32)
     img.setDotsPerMeterX(round(72 / 0.0254))
     img.setDotsPerMeterY(round(72 / 0.0254))
-    img.fill(QColor(255, 255, 255))
+    img.fill(QColor(255, 255, 255, 0 if clear else 255))
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.TextAntialiasing)
@@ -2898,9 +2899,9 @@ def to_image(g: Graph, k: float, st: Style = DEFAULT, lay: Layout | None = None,
     return img
 
 
-def to_png(g: Graph, path: str, dpi: float = 300, st: Style = DEFAULT) -> tuple[int, int]:
+def to_png(g: Graph, path: str, dpi: float = 300, st: Style = DEFAULT, clear: bool = False) -> tuple[int, int]:
     lay = layout(g, st)
-    img = to_image(g, dpi / 72, st, lay, overflow(g, lay, st))
+    img = to_image(g, dpi / 72, st, lay, overflow(g, lay, st), clear)
     img.setDotsPerMeterX(round(dpi / 0.0254))
     img.setDotsPerMeterY(round(dpi / 0.0254))
     if not img.save(path):

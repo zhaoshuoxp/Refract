@@ -6,14 +6,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QFont, QPageLayout, QPainter
+from PySide6.QtCore import QDateTime, QLocale, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPageLayout, QPainter, QPen
 from PySide6.QtWidgets import QLabel, QMessageBox
 
 from ..render import page as PG
 from ..render import qt as Q
+from . import prefs
 
 ROW, HEAD, TITLE = 14.0, 15.0, 22.0  # pt: a row, a heading row, the sheet's title
+HEADER = 18.0  # pt: the line with the project's name and the date
 MARGIN = 6.0  # pt inside the printer's own margins
 Draw = Callable[[QPainter, float, float], None]  # draws one page of this size (points)
 
@@ -91,6 +93,15 @@ def _table_page(b: Block, cols: list[int], rows: range, title: str) -> Draw:
                     p.drawText(r.adjusted(3, 0, -3, 0), (Qt.AlignLeft if c in b.left else Qt.AlignRight) |
                                Qt.AlignVCenter, _cut(text, r.width() - 6, i in b.bold))
             y += ROW
+        if prefs.get("print/grid") and len(rows):
+            p.setPen(QPen(QColor("#a0a0a0"), 0.5))
+            top = y - ROW * len(rows)
+            for i in range(len(rows) + 1):
+                p.drawLine(QPointF(0, top + i * ROW), QPointF(x, top + i * ROW))
+            for n, i in enumerate(rows):
+                heading = i in b.bold and sum(map(bool, b.rows[i])) == 1  # its text runs over the cells beside it
+                for at in (0.0, x) if heading else (*xs.values(), x):
+                    p.drawLine(QPointF(at, top + n * ROW), QPointF(at, top + (n + 1) * ROW))
 
     return draw
 
@@ -314,15 +325,29 @@ def pages(view, w: float, h: float) -> list[Draw]:
     return []
 
 
-def print_view(view, printer) -> int:
-    """Draw the sheet on a printer whose settings were chosen. Returns the number of pages."""
+def page_header(words: str) -> Draw:
+    """A line at the top of a page."""
+    def draw(p: QPainter, w: float, _h: float) -> None:
+        p.setPen(QColor("#555555"))
+        p.setFont(_font(8))
+        p.drawText(QRectF(0, 0, w, HEADER - 6), Qt.AlignLeft | Qt.AlignVCenter, _cut(words, w, False))
+
+    return draw
+
+
+def print_view(view, printer, header: str = "") -> int:
+    """Draw the sheet on a printer whose settings were chosen, the header's words on top of each page. Returns the
+    number of pages."""
     r = printer.pageRect(printer.Unit.DevicePixel)
     k = printer.resolution() / 72
     w, h = r.width() / k - 2 * MARGIN, r.height() / k - 2 * MARGIN
-    drawn = pages(view, w, h)
+    down = HEADER if header else 0.0
+    drawn = pages(view, w, h - down)
     first = printer.fromPage() or 1
     last = printer.toPage() or len(drawn)
     chosen = drawn[first - 1:last]
+    if not chosen:  # pages beyond the last: no empty sheet
+        return 0
     p = Q.painter(printer, printer.outputFileName() or printer.printerName())
     try:
         for n, draw in enumerate(chosen):
@@ -331,11 +356,23 @@ def print_view(view, printer) -> int:
             p.save()
             p.scale(k, k)  # the painter's origin is the printable area's corner
             p.translate(MARGIN, MARGIN)
-            draw(p, w, h)
+            if header:
+                p.save()
+                page_header(header)(p, w, h)
+                p.restore()
+                p.translate(0, down)
+            draw(p, w, h - down)
             p.restore()
     finally:
         p.end()
     return len(chosen)
+
+
+def header_words(window) -> str:
+    """The project, the sheet and the time, for the line on top of each page."""
+    item = window.nav.currentItem()
+    when = QLocale().toString(QDateTime.currentDateTime(), QLocale.ShortFormat)
+    return "   \u00b7   ".join(x for x in (window.doc.name, item.text(0) if item is not None else "", when) if x)
 
 
 def run(window, view) -> bool:
@@ -350,7 +387,10 @@ def run(window, view) -> bool:
     if QPrintDialog(printer, window).exec() != QPrintDialog.Accepted:
         return False
     try:
-        return print_view(view, printer) > 0
+        n = print_view(view, printer, header_words(window) if prefs.get("print/header") else "")
+        if not n:
+            QMessageBox.information(window, "Print", "Nothing was printed: the sheet has no pages in the range chosen.")
+        return n > 0
     except OSError as e:
         QMessageBox.warning(window, "Print", f"Nothing was printed:\n{e}")
         return False

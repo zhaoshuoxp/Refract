@@ -62,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     look.setup_platform(app)
     app.setWindowIcon(look.app_icon())
     w = MainWindow()
+    w.open_on_screen()
     if argv:
         app.open_file(argv[0])
     w.show()

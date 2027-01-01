@@ -63,14 +63,14 @@ def item_at(page: Page, x: float, y: float) -> int | None:
     return None
 
 
-def to_image(page: Page, k: float, st: Style = DEFAULT):
+def to_image(page: Page, k: float, st: Style = DEFAULT, clear: bool = False):
     from PySide6.QtGui import QColor, QImage, QPainter
 
     qt.ensure_app()
     img = QImage(max(1, math.ceil(page.width * k)), max(1, math.ceil(page.height * k)), QImage.Format_ARGB32)
     img.setDotsPerMeterX(round(72 / 0.0254))
     img.setDotsPerMeterY(round(72 / 0.0254))
-    img.fill(QColor(255, 255, 255))
+    img.fill(QColor(255, 255, 255, 0 if clear else 255))  # clear: no paper behind the graphs
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.TextAntialiasing)
@@ -80,8 +80,8 @@ def to_image(page: Page, k: float, st: Style = DEFAULT):
     return img
 
 
-def to_png(page: Page, path: str, dpi: float = 300) -> None:
-    img = to_image(page, dpi / 72)
+def to_png(page: Page, path: str, dpi: float = 300, clear: bool = False) -> None:
+    img = to_image(page, dpi / 72, clear=clear)
     img.setDotsPerMeterX(round(dpi / 0.0254))
     img.setDotsPerMeterY(round(dpi / 0.0254))
     if not img.save(path):
@@ -115,14 +115,14 @@ def to_svg(page: Page, path: str) -> None:
     p.end()
 
 
-def export(page: Page, path: str) -> None:
+def export(page: Page, path: str, dpi: float = 300, clear: bool = False) -> None:
     low = path.lower()
     if low.endswith(".pdf"):
         to_pdf(page, path)
     elif low.endswith(".svg"):
         to_svg(page, path)
     else:
-        to_png(page, path)
+        to_png(page, path, dpi, clear and low.endswith(".png"))
 
 
 def native_page(nl, graph_of) -> Page:

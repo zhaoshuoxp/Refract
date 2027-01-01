@@ -4,6 +4,8 @@ below. Each is a drawing on a 20-unit square in the current palette."""
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 
@@ -525,6 +527,46 @@ def sidebar(p):
     _fill(p, "ink", (14.6, 6.4), (14.6, 13.6), (10, 10))
 
 
+def theme(p):
+    """A sun, half of it in the dark."""
+    _pen(p, "ink", 1.5)
+    for k in range(8):
+        a = math.radians(45 * k)
+        _line(p, (10 + 6.6 * math.cos(a), 10 + 6.6 * math.sin(a)), (10 + 8.6 * math.cos(a), 10 + 8.6 * math.sin(a)))
+    _dot(p, YELLOW, 10, 10, 4.4)
+    half = QPainterPath()
+    half.moveTo(10, 5.6)
+    half.arcTo(QRectF(5.6, 5.6, 8.8, 8.8), 90, 180)
+    half.closeSubpath()
+    p.fillPath(half, _c("ink"))
+
+
+def theme_system(p):
+    """A screen that is half light, half dark: the system's choice."""
+    _rect(p, "paper", 2, 3, 16, 11, 1.4)
+    _fill(p, "#3b4148", (18, 3.6), (18, 14), (4.4, 14))
+    _pen(p, "ink", 1.3)
+    p.drawRoundedRect(QRectF(2, 3, 16, 11), 1.4, 1.4)
+    _line(p, (10, 14), (10, 17))
+    _line(p, (6, 17.2), (14, 17.2))
+
+
+def settings(p):
+    """A cog."""
+    path = QPainterPath()
+    teeth, pts = 8, []
+    for k in range(teeth):
+        mid = 360 / teeth * k
+        for off, r in ((-13, 6.2), (-9, 8.8), (9, 8.8), (13, 6.2)):
+            a = math.radians(mid + off)
+            pts.append(QPointF(10 + r * math.cos(a), 10 + r * math.sin(a)))
+    path.addPolygon(QPolygonF(pts))
+    path.closeSubpath()
+    hole = QPainterPath()
+    hole.addEllipse(QPointF(10, 10), 2.9, 2.9)
+    p.fillPath(path.subtracted(hole), _c("ink"))
+
+
 def _go(p, left):
     c = GREEN
     _fill(p, c, *(((15, 3), (15, 17), (5, 10)) if left else ((5, 3), (5, 17), (15, 10))))
@@ -705,5 +747,6 @@ DRAW = {
     "subscript": lambda p: _script(p, 10), "text_color": text_color, "export": export, "print": print_,
     "scripts": scripts, "guide": guide, "about": about, "sidebar": sidebar, "prev": lambda p: _go(p, True),
     "next": lambda p: _go(p, False), "one_sheet": one_sheet, "gallery": gallery, "search": search,
+    "theme": theme, "theme_system": theme_system, "settings": settings,
     "zoom_in": lambda p: _zoom(p, True), "zoom_out": lambda p: _zoom(p, False),
 }

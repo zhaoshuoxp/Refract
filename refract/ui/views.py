@@ -5,7 +5,15 @@ from __future__ import annotations
 import html
 import math
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -41,7 +49,7 @@ from ..render import qt, rich
 from ..render.model import TextStyle
 from ..stats import catalog, report
 from ..stats import inputs as INP
-from . import look
+from . import look, prefs
 from .grid import TableSheet
 
 
@@ -274,6 +282,34 @@ def _result_table(tb: dict) -> QTableWidget:
     return w
 
 
+def _place(w) -> tuple | None:
+    """Where a table or list is scrolled to, and a results page's chosen cells."""
+    if not isinstance(w, QAbstractItemView):
+        return None
+    cells = None
+    if isinstance(w, QTableWidget):
+        cells = w.currentRow(), w.currentColumn(), w.selectedRanges()
+    return w.horizontalScrollBar().value(), w.verticalScrollBar().value(), cells
+
+
+def _put_back(w, place: tuple, done) -> None:
+    """The place `_place` found, in the sheet that replaces it; done() is called then."""
+    if not isinstance(w, QAbstractItemView):
+        return done()
+    x, y, cells = place
+    if cells is not None and isinstance(w, QTableWidget):
+        w.setCurrentCell(*cells[:2], QItemSelectionModel.NoUpdate)
+        for r in cells[2]:
+            w.setRangeSelected(r, True)
+
+    def scroll() -> None:
+        w.horizontalScrollBar().setValue(x)
+        w.verticalScrollBar().setValue(y)
+        done()
+
+    look.later(w, scroll)  # once it is laid out
+
+
 class ResultView(QWidget):
     """An analysis sheet. On top: what was analysed, whether the values are
     current, which results are shown (Prism's stored ones or Refract's) and
@@ -284,6 +320,7 @@ class ResultView(QWidget):
     def __init__(self, doc, analysis: Analysis):
         super().__init__()
         self.doc, self.analysis = doc, analysis
+        self._to_place: tuple | None = None
         bar = QWidget()
         bar.setObjectName("zoombar")
         bar.setAttribute(Qt.WA_StyledBackground)
@@ -326,6 +363,8 @@ class ResultView(QWidget):
     def refresh(self, *_a) -> None:
         a, doc = self.analysis, self.doc
         keep = self.tabs.tabText(self.tabs.currentIndex()) if self.tabs.count() else None
+        place = self._to_place or _place(self.tabs.currentWidget())
+        self._to_place = None
         while self.tabs.count():
             w = self.tabs.widget(0)
             self.tabs.removeTab(0)
@@ -396,6 +435,9 @@ class ResultView(QWidget):
             name = self.tabs.tabText(k)
             if keep and (name == keep or (keep.startswith("Compare") and name.startswith("Compare"))):
                 self.tabs.setCurrentIndex(k)
+                if place is not None:
+                    self._to_place = place  # (for a further refresh before the page is laid out)
+                    _put_back(self.tabs.widget(k), place, lambda: setattr(self, "_to_place", None))
         w = self.window()
         if hasattr(w, "_update_actions"):  # Change Parameters follows this sheet's own button
             w._update_actions(self)
@@ -1398,7 +1440,9 @@ class GraphView(QWidget):
     def set_zoom(self, k: float | None) -> None:
         """Scale k, about the middle of the view; None: fit the page to the view."""
         if k is not None:
-            if self.canvas is not None:
+            if self.canvas is None:
+                self.zoom = k  # for the graph that will be drawn here
+            else:
                 self.zoom_to(k, QPointF(self.scroll.horizontalScrollBar().value() + self.scroll.viewport().width() / 2,
                                         self.scroll.verticalScrollBar().value() + self.scroll.viewport().height() / 2))
             return
@@ -1533,8 +1577,9 @@ class GraphView(QWidget):
             if self.canvas.selected:
                 self._text_selected(self.canvas.selected)  # the toolbar shows the redrawn text's style
             lay, page = self.canvas.lay, self.canvas.page
-            self.status = (f"Graph {lay.width / 72:.2f} × {lay.height / 72:.2f} in on a "
-                           f"{page[0] / 72:g} × {page[1] / 72:g} in page")
+            unit = prefs.get("view/units")
+            self.status = (f"Graph {prefs.length(lay.width)} × {prefs.length(lay.height)} {unit} on a "
+                           f"{prefs.length(page[0], '.4g')} × {prefs.length(page[1], '.4g')} {unit} page")
             self._show(self.canvas)
             if hasattr(self, "panel"):
                 self.panel.show_for(self.canvas.selected)
@@ -1776,7 +1821,8 @@ class GraphView(QWidget):
         elif low.endswith(".svg"):
             qt.to_svg(self.graph, path)
         else:
-            qt.to_png(self.graph, path)
+            qt.to_png(self.graph, path, prefs.get("pictures/dpi"),
+                      clear=low.endswith(".png") and prefs.get("pictures/clear"))
 
 
 class NativeGraphView(GraphView):

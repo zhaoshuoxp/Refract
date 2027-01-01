@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QIcon,
     QPainter,
+    QPalette,
     QPixmap,
     QPolygonF,
 )
@@ -217,8 +218,56 @@ def empty_menu(menu) -> None:
         sub.deleteLater()
 
 
+def forced_theme() -> str | None:
+    """The theme REFRACT_THEME names (tests, screenshots): it goes before the one chosen in the window."""
+    forced = os.environ.get("REFRACT_THEME")
+    return forced if forced in ("dark", "light") else None
+
+
+# what use_theme was last given (colours are asked for while painting), and whether the palette is ours
+_THEME = {"chosen": "system", "own": False}
+
+
+def use_theme(theme: str) -> None:
+    """Show the app in "light" or "dark", or as the system is ("system"): the colours of this module, and through Qt
+    the system's own controls, menus and dialogs."""
+    _THEME["chosen"] = theme
+    if QGuiApplication.instance() is not None and forced_theme() is None:
+        scheme = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}.get(theme, Qt.ColorScheme.Unknown)
+        QGuiApplication.styleHints().setColorScheme(scheme)  # Unknown: the system's again
+        app = QApplication.instance()
+        if isinstance(app, QApplication):  # Qt 6.8 on Linux, among others, does not do it: the controls' colours then
+            done = scheme == Qt.ColorScheme.Unknown or QGuiApplication.styleHints().colorScheme() == scheme
+            if not done:
+                app.setPalette(_palette(DARK if theme == "dark" else LIGHT))
+            elif _THEME["own"]:
+                app.setPalette(QPalette())  # the system's
+            _THEME["own"] = not done
+
+
+def keep_theme() -> None:
+    """The system's theme changed: where Qt cannot hold the controls to the one chosen, they get our colours now."""
+    want = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}.get(_THEME["chosen"])
+    if want is not None and not _THEME["own"] and QGuiApplication.styleHints().colorScheme() != want:
+        use_theme(_THEME["chosen"])
+
+
+def _palette(c: dict[str, str]) -> QPalette:
+    """The system's controls in the colours of this module."""
+    p = QPalette(QColor(c["bar"]), QColor(c["window"]))
+    R = QPalette.ColorRole
+    for role, name in ((R.WindowText, "text"), (R.Base, "base"), (R.AlternateBase, "panel"), (R.Text, "text"),
+                       (R.ButtonText, "text"), (R.ToolTipBase, "card"), (R.ToolTipText, "text"),
+                       (R.PlaceholderText, "muted"), (R.Highlight, "accent"), (R.Link, "accent")):
+        p.setColor(role, QColor(c[name]))
+    p.setColor(R.HighlightedText, QColor("#ffffff"))
+    for role in (R.WindowText, R.Text, R.ButtonText):
+        p.setColor(QPalette.ColorGroup.Disabled, role, QColor(c["faint"]))
+    return p
+
+
 def is_dark() -> bool:
-    forced = os.environ.get("REFRACT_THEME")  # tests and users: "dark" or "light"
+    forced = forced_theme() or _THEME["chosen"]
     if forced in ("dark", "light"):
         return forced == "dark"
     app = QGuiApplication.instance()
@@ -392,6 +441,10 @@ def set_setting(key: str, value) -> None:
     _settings().setValue(key, value)
 
 
+def forget_setting(key: str) -> None:
+    _settings().remove(key)
+
+
 def recent_files() -> list[str]:
     v = _settings().value("recent", [])
     files = [v] if isinstance(v, str) else list(v or [])
@@ -427,11 +480,10 @@ class StartPage(QWidget):
         sub.setObjectName("muted")
         sub.setWordWrap(True)
         new = QPushButton("New project…")
-        new.setIcon(icon("new_table"))
         new.setMinimumHeight(34)
         new.clicked.connect(self.newRequested)
         btn = QPushButton("Open a project…")
-        btn.setIcon(icon("open"))
+        self.buttons = {"new_table": new, "open": btn}
         btn.setMinimumHeight(34)
         btn.clicked.connect(self.openRequested)
         self.recent = QListWidget()
@@ -455,6 +507,8 @@ class StartPage(QWidget):
         self.recentRequested.emit(item.data(Qt.UserRole))
 
     def refresh(self) -> None:
+        for kind, b in self.buttons.items():
+            b.setIcon(icon(kind))
         self.recent.clear()
         files = recent_files()
         home = os.path.expanduser("~")
