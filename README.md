@@ -26,7 +26,7 @@ Refract lets you keep working on projects that colleagues made in GraphPad Prism
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/screenshot-graph-light.png" width="860" alt="A grouped bar graph being edited in Refract">
+  <img src="docs/images/screenshot-graph-light.png" width="860" alt="A grouped bar graph in Refract, with both data sets selected for formatting">
 </p>
 
 | Data table | Results | Dark mode |
@@ -54,7 +54,7 @@ Refract covers the everyday work of a Prism project: entering data, the common a
 
 ## Graphs side by side
 
-Refract's sample tables, saved by Refract and drawn by Prism 11.1 (left of each pair) and by Refract (right), here with the Misty Blue and Peach colour scheme:
+Refract's sample tables, saved by Refract and drawn by Prism 11.1 (left of each pair, from its PDF export) and by Refract (right), here with the Misty Blue and Peach colour scheme (the heat map keeps its own colours):
 
 <p align="center"><img src="docs/images/compare-prism.png" width="900" alt="The same graphs drawn by Prism and by Refract"></p>
 
