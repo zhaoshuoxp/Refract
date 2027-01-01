@@ -140,6 +140,8 @@ def anonymize(arc: ZipArchive) -> None:
             if isinstance(d.get(k), dict):
                 d[k]["user"] = ""
 
+    from .render import placed_tables  # (loads the statistics)
+
     B.edit_json(arc, "document.json", doc)
     values: set[str] = set()
     for n in arc.names():
@@ -154,6 +156,11 @@ def anonymize(arc: ZipArchive) -> None:
         elif n.endswith("data.bin"):
             old = arc.read(n)
             new = _blob(old, held)
+            if new != old:
+                arc.put(n, new)
+        elif held and n.endswith(".wmf"):  # a results table placed on a graph
+            old = arc.read(n)
+            new = placed_tables.without(old, lambda text: _cleared(text, held))
             if new != old:
                 arc.put(n, new)
         elif n.startswith("x-refract/") and n.endswith(".json") and n not in (own_formats.ENTRY, sheet_marks.STALE, sheet_marks.CLOCKS):

@@ -220,7 +220,7 @@ def test_letters_with_one_empty_cell_of_a_grouped_table():
     t.row_titles = DataSet(None, [["a", "b", "c"]], role="RT", format="text")
     d, ng = _letters(t, "two_way", {"compare": "COMPARE_CELLS"})
     marks = [b["label"] for b in d.native_graph(ng).significance]
-    assert len(marks) == 8 and all(x.isalpha() for x in marks)
+    assert len(marks) == 8 and all(x.replace(" ", "").isalpha() for x in marks)
 
 
 def test_the_risk_table_has_a_row_for_an_untitled_group():

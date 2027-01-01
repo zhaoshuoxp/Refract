@@ -44,8 +44,10 @@ def normalize(params: dict, table: dict) -> dict:
     CUSTOM; every value becomes 100 (y - v0) / (v100 - v0) (FRACTIONS: no
     factor 100). A data set whose 0 % and 100 % coincide is left unchanged.
     removeFromResults (of value_0 / value_100) blanks the row that defined
-    it; it only acts on FIRST and LAST (verified)."""
+    it; it only acts on FIRST and LAST (verified). A mean entered with its SD or SEM (and N) keeps
+    them, stretched along (Prism 11.1, E-scan4)."""
     calc = params.get("calc", {})
+    entry, fmt = table.get("entry"), None
     frac = params.get("options", {}).get("reportResultsAs", "PERCENTAGES") == "FRACTIONS"
     nr = _n_rows(table)
     out = []
@@ -77,20 +79,47 @@ def normalize(params: dict, table: dict) -> dict:
             raise NotImplementedError(f"normalize {kind} {how}")
 
         v0, v1 = pick(z, "0%"), pick(h, "100%")
-        if v0 is None or v1 is None:
-            subs = [[None] * len(s) for s in ds["subs"]]
-        elif v1 == v0:
-            subs = [list(s) for s in ds["subs"]]
-        else:
-            k = 1.0 if frac else 100.0
-            subs = [[k * (v - v0) / (v1 - v0) if _ok(v) else None for v in s] for s in ds["subs"]]
+        by, start = (1.0, 0.0) if v0 == v1 else ((1.0 if frac else 100.0), v0)
+
+        def f(v, r=0, by=by, start=start, span=None if v0 is None or v1 is None else v1 - v0 or 1.0):
+            return by * (v - start) / span if span is not None and _ok(v) else None
+        subs = [[f(v) for v in s] for s in ds["subs"]]
+        if entry and ds.get("errors"):
+            wide = math.nan if v0 is None or v1 is None else by / (v1 - v0 or 1.0)
+            kind_, errors = _as_sd(entry, ds)
+            fmt, more = _with_errors(kind_, errors, ds["subs"][0], f, lambda r, wide=wide: wide, False)
+            subs += more
         at = [r for r, m in enumerate(means) if m is not None]
         drop = {at[0 if (spec["defineAs"] == "FIRST") == (means[at[0]] <= means[at[-1]]) else -1] for spec in (z, h)
                 if at and spec.get("removeFromResults") and spec.get("defineAs") in ("FIRST", "LAST")}
         if drop:
             subs = [[None if r in drop else v for r, v in enumerate(s)] for s in subs]
         out.append({"title": ds["title"], "subs": subs})
-    return _out(table, "y_replicates" if len(table["sets"][0]["subs"]) > 1 else "y_single", out)
+    return _out(table, fmt or ("y_replicates" if len(table["sets"][0]["subs"]) > 1 else "y_single"), out)
+
+
+def _as_sd(entry: str, ds: dict) -> tuple[str, list]:
+    """A data set's entered errors, a %CV as the SD it stands for (moving a mean changes its %CV)."""
+    if entry != "y_cv_n":
+        return entry, ds["errors"]
+    cv = ds["errors"][0]
+    sd = [abs(m) * e / 100 if _ok(m) and _ok(e) else None for m, e in zip(ds["subs"][0], cv, strict=False)]
+    return "y_sd_n", [sd, *ds["errors"][1:]]
+
+
+def _entered_se(table: dict) -> list[list] | None:
+    """Each data set's SE per row of means entered with their SD and N, %CV and N, or SEM; None: the
+    table has none (an SD without N gives no SE)."""
+    entry = table.get("entry")
+    if entry in ("y_se", "y_se_n"):
+        return [d["errors"][0] for d in table["sets"]]
+    if entry not in ("y_sd_n", "y_cv_n") or any(len(d.get("errors") or []) < 2 for d in table["sets"]):
+        return None
+    out = []
+    for d in table["sets"]:
+        sd, n = _as_sd(entry, d)[1][:2]
+        out.append([s / math.sqrt(k) if _ok(s) and _ok(k) and k > 0 else None for s, k in zip(sd, n, strict=False)])
+    return out
 
 
 # ---------------------------------------------------------------- transform
@@ -398,7 +427,15 @@ _EXPR = {  # calc.expression -> (title template, value(a, b), SE(ma, sa, mb, sb)
 }
 
 
+class _Entered(list):
+    """One entered mean as the list of its value, with the SE that came with it."""
+
+    se: float | None = None
+
+
 def _mean_se(vals):
+    if isinstance(vals, _Entered):
+        return (vals[0], vals.se) if vals else (None, None)
     if not vals:
         return None, None
     m = float(np.mean(vals))
@@ -414,18 +451,28 @@ def remove_baseline(params: dict, table: dict) -> dict:
     _EXPR. treatSubcolumnsAs MEANS: mean with SE (delta method; a baseline
     of several rows: the mean and SE of their means), REPLICATES: each
     replicate against the baseline's mean, REPEATED_MEASURES: against the
-    same replicate of the baseline."""
+    same replicate of the baseline. Means entered with their SD and N, or SEM:
+    always with SE. The first and last rows are those of the table that hold a
+    Y value, in any data set (Prism 11.1, E-scan4)."""
     data = params.get("data", {})
+    ses = _entered_se(table)
     expr = params.get("calc", {}).get("expression", "RATIO")
     if expr not in _EXPR:
         raise NotImplementedError(f"baseline expression {expr}")
     tmpl, fval, fse = _EXPR[expr]
     single = all(len(d["subs"]) == 1 for d in table["sets"])
-    means_mode = data.get("treatSubcolumnsAs", "MEANS") == "MEANS" and not single
+    means_mode = ses is not None or data.get("treatSubcolumnsAs", "MEANS") == "MEANS" and not single
     matched = data.get("treatSubcolumnsAs") == "REPEATED_MEASURES" and not single
     letters = {id(d): variable_letter(i) for i, d in enumerate(table["sets"])}
     labels = params.get("options", {}).get("labelingColumnResults", "EXPRESSION_COLUMN_SHORTCUTS")
     nr = _n_rows(table)
+
+    def cell(d, r):
+        vals = _cell(table, d, r)
+        if ses is not None:
+            vals = _Entered(vals)
+            vals.se = ses[d][r] if r < len(ses[d]) and _ok(ses[d][r]) else None
+        return vals
 
     def safe(f, *a):
         try:
@@ -470,7 +517,7 @@ def remove_baseline(params: dict, table: dict) -> dict:
         for i in range(0, n - 1, 2):
             ai, bi = (i, i + 1) if cb == "EVERY_OTHER_COLUMN_2_4_6" else (i + 1, i)
             a, b = table["sets"][ai], table["sets"][bi]
-            cells = [combine(_cell(table, ai, r), _cell(table, bi, r), a["subs"], b["subs"], r, [r]) for r in range(nr)]
+            cells = [combine(cell(ai, r), cell(bi, r), a["subs"], b["subs"], r, [r]) for r in range(nr)]
             subs = [[c[s] for c in cells] for s in range(len(cells[0]))] if cells else []
             sets.append({"title": title(a, b), "subs": subs})
         rows, x = table.get("rows"), table.get("x")
@@ -486,22 +533,25 @@ def remove_baseline(params: dict, table: dict) -> dict:
             head, tail = (max(0, int(rb_.get(k, 3))) for k in ("firstRowsMeanCount", "lastRowsMeanCount"))
             if not head + tail:
                 raise ValueError("the baseline needs at least one row")
-        rb = [r for r in range(nr) if r < head or r >= nr - tail]
+        filled = [r for r in range(nr) if any(_cell(table, d, r) for d in range(len(table["sets"])))]
+        start, end = (filled[0], filled[-1] + 1) if filled else (0, 0)
+        head += start
+        rb = [r for r in range(start, end) if r < head or r >= end - tail]
         remove = params.get("options", {}).get("removeBaselineFromResults", True)
         for d, ds in enumerate(table["sets"]):
-            base = [_cell(table, d, r) for r in rb]
+            base = [cell(d, r) for r in rb]
             base = base[0] if len(rb) == 1 else [float(np.mean(c)) for c in base if c]
             cells = []
             for r in range(nr):
                 if remove and r in rb:
                     cells.append([None, None] if means_mode else [None] * len(ds["subs"]))
                 else:
-                    cells.append(combine(_cell(table, d, r), base, ds["subs"], ds["subs"], r, rb))
-            subs = [[c[s] for c in cells] for s in range(len(cells[0]))]
+                    cells.append(combine(cell(d, r), base, ds["subs"], ds["subs"], r, rb))
+            subs = [[c[s] for c in cells] for s in range(len(cells[0]))] if cells else [[] for _ in ds["subs"]]
             sets.append({"title": ds["title"], "subs": subs})
         rows, x = table.get("rows"), table.get("x")
         if remove:  # the last rows are dropped; the first ones stay, blank (verified)
-            keep = max(nr - tail, 0)
+            keep = max(end - tail, 0)
             sets = [{"title": s["title"], "subs": [sub[:keep] for sub in s["subs"]]} for s in sets]
             if rows:
                 rows = ["" if r < head else t for r, t in enumerate(rows[:keep])]
@@ -664,7 +714,8 @@ def fraction_of_total(params: dict, table: dict) -> dict:
     the totals and all three. calc.ci.calculate: Wilson/Brown or
     Clopper-Pearson interval of each fraction (counts; y_high_low: the
     fraction, then its distances to the upper and lower limits).
-    options.reportResultsAs FRACTIONS | PERCENTAGES."""
+    options.reportResultsAs FRACTIONS | PERCENTAGES. A negative value is no part of a total: its
+    column, row or (GRAND) the whole table has no fractions (Prism 11.1, E-scan4)."""
     from .roc import _prop_ci
 
     calc = params.get("calc", {})
@@ -681,12 +732,17 @@ def fraction_of_total(params: dict, table: dict) -> dict:
     col_tot = [sum(v for v in c if v is not None) for c in vals]
     row_tot = [sum(c[r] for c in vals if c[r] is not None) for r in range(nr)]
     grand = sum(col_tot)
+    below = {(j, r) for j, c in enumerate(vals) for r, v in enumerate(c) if v is not None and v < 0}
+    no_col, no_row = {j for j, _r in below}, {r for _j, r in below}
+
+    def no_parts(how, j, r):
+        return j in no_col if how == "COLUMN" else r in no_row if how == "ROW" else bool(below)
 
     def frac(how):
         out = []
         for j, c in enumerate(vals):
             tot = col_tot[j] if how == "COLUMN" else None
-            out.append([None if v is None else (v / (tot if how == "COLUMN" else row_tot[r] if how == "ROW" else grand)
+            out.append([None if v is None or no_parts(how, j, r) else (v / (tot if how == "COLUMN" else row_tot[r] if how == "ROW" else grand)
                                                 if (tot if how == "COLUMN" else row_tot[r] if how == "ROW" else grand)
                                                 else None)
                         for r, v in enumerate(c)])
@@ -728,7 +784,7 @@ def fraction_of_total(params: dict, table: dict) -> dict:
         up, lo = [], []
         for r, v in enumerate(vals[j]):
             n = col_tot[j] if kind == "COLUMN" else row_tot[r] if kind == "ROW" else grand
-            if v is None or not n or not float(v).is_integer() or not float(n).is_integer():
+            if v is None or not n or no_parts(kind, j, r) or not float(v).is_integer() or not float(n).is_integer():
                 up.append(None)
                 lo.append(None)
                 continue

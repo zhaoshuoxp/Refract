@@ -25,10 +25,16 @@ from .numeric import (
     finite,
     no_spread,
     reference,
+    stored,
 )
 from .one_way import clean_groups, complete_rows
 
 UNDEFINED_P = "undefined"
+
+
+def _limits(diff: float, half: float, level: float) -> dict:
+    """The interval diff +- half; "-inf" to "+inf" where no critical value exists (Prism 11.1, E-scan4)."""
+    return {"lower": stored(diff - half), "upper": stored(diff + half), "level": level}
 
 
 def _p(value: float, alpha: float) -> dict:
@@ -190,7 +196,7 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
             qc = D.qtukey(1 - alpha, k, df) / math.sqrt(2)
             stat = q if method == "TUKEY" else t
             tests[(i, j)] = {"status": "VALID", "meansDifference": diff, "meansDifferenceSE": se,
-                             "meansDifferenceCI": {"lower": diff - qc * se, "upper": diff + qc * se, "level": level},
+                             "meansDifferenceCI": _limits(diff, qc * se, level),
                              "statistic": stat, "df": df, "pValueAdjusted": _p(p, alpha)}
         name = "Tukey" if method == "TUKEY" else "Games-Howell"
     elif method == "NEWMAN_KEULS":
@@ -225,7 +231,7 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
                     sig_tested[(a, b)] = False
                     stat, pv = "undefined", 1.0
                 tests[(i, j)] = {"status": "VALID", "meansDifference": diff, "meansDifferenceSE": se,
-                                 "meansDifferenceCI": {"lower": diff - qc * se, "upper": diff + qc * se, "level": level},
+                                 "meansDifferenceCI": _limits(diff, qc * se, level),
                                  "statistic": stat, "df": df, "pValueAdjusted": _p(pv, alpha)}
         tests = {pr: tests[pr] for pr in prs if pr in tests}
         name = "Newman-Keuls"
@@ -262,7 +268,7 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
                 ci = {"lower": "undefined", "upper": "undefined", "level": level}
             else:
                 c = D.smm_crit(alpha, m, dfi)
-                ci = {"lower": diff - c * se, "upper": diff + c * se, "level": level}
+                ci = _limits(diff, c * se, level)
             tests[(i, j)] = {"status": "VALID", "meansDifference": diff, "meansDifferenceSE": se,
                              "meansDifferenceCI": ci, "statistic": t, "df": df, "pValueAdjusted": _p(p, alpha)}
         name = "Dunnett T3"
@@ -273,7 +279,7 @@ def adjust_family(raw: list, method: str, mc_type: str, alpha: float, k: int, me
                 crit[df] = D.dunnett_crit(alpha, lam, df)
             c = crit[df]
             tests[(i, j)] = {"status": "VALID", "meansDifference": diff, "meansDifferenceSE": se,
-                             "meansDifferenceCI": {"lower": diff - c * se, "upper": diff + c * se, "level": level},
+                             "meansDifferenceCI": _limits(diff, c * se, level),
                              "statistic": t, "df": df, "pValueAdjusted": _p(D.dunnett_sf(t, lam, df), alpha)}
         name = "Dunnett"
     else:

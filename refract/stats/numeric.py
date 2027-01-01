@@ -151,7 +151,7 @@ def entered_differences(a, b) -> np.ndarray:
     neighbours never merges values further apart."""
     a, b = np.broadcast_arrays(np.asarray(a, float), np.asarray(b, float))
     out = (b - a).astype(float)
-    r = _half_ulp(a) + _half_ulp(b)
+    r = _half_ulp(a) + _half_ulp(b) + _half_ulp(out)  # and the subtraction's own rounding
     mag = np.abs(out)
     order = np.argsort(mag, kind="stable")
     start = 0

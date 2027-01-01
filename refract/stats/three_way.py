@@ -167,7 +167,8 @@ def _repeated(params: dict, columns: list, rows_used: list, titles: list[str], r
     if not np.isfinite(x).any(axis=3).all():
         return {"status": {"error": "INVALID_DATA_MISSING_TREATMENT_COMBINATION", "warning": []}}
     rm, report = params.get("repeatedMeasures") or {}, params.get("report") or {}
-    sph = bool(rm.get("assumeSphericity", False))
+    # one matched factor with two levels has no sphericity to assume: Prism turns the option on (verified)
+    sph = bool(rm.get("assumeSphericity", False)) or w in ("a", "b") or (w == "r" and len(rows_used) == 2)
     label = _labels(params)
     fit = strata = None
     fnames = {"colABCDFactor": label["a"], "colACBDFactor": label["b"], "rowFactor": label["r"],

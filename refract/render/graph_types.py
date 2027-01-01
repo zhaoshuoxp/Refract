@@ -186,7 +186,7 @@ def plot_option(gt: GraphType, error: str | None) -> str | None:
     keys = [k for k, _ in gt.plots]
     if not keys:
         return None
-    e = OLD_ERRORS.get(error or "", error)
+    e = error if error in keys else OLD_ERRORS.get(error or "", error)  # ("none" is a choice of some types)
     return e if e in keys else keys[0]
 
 
@@ -727,11 +727,16 @@ def _grouped_graph(t: DataTable, gt: GraphType, plot: str | None, title: str) ->
         return g
     if k == "grp_rep_lines":  # each replicate (subcolumn) joined across the rows
         g = Graph(title=title, family="grouped", categories=rows,  # a legend entry per data set (Prism)
-                  x_as_columns=True, x_columns_length=WIDE_LENGTH)
+                  x_as_columns=True, x_columns_length=WIDE_LENGTH, bar_gap=0.0)  # (no bars: evenly spaced, E-frozen)
+        kept = kept_cells(t)[3]
+        entered = t.data_format not in ("y_replicates", "y_single")  # (one value, the mean, in each cell)
         for j, name in enumerate(sets):
-            reps = max((len(vals[r][j]) for r in range(len(rows))), default=0)
-            for q in range(max(reps, 1)):
-                pts = [(float(r), vals[r][j][q]) for r in range(len(rows)) if q < len(vals[r][j])]
+            subs = [[v[0] if v else None for v in (row[j] for row in vals)]] if entered else \
+                [[col[r] if r < len(col) else None for r in kept]
+                 for col in (t.values(j, q) for q in range(t.subcolumns_per_dataset))]
+            last = max((q for q, col in enumerate(subs) if any(v is not None for v in col)), default=0)
+            for q, col in enumerate(subs[:last + 1]):
+                pts = [(float(r), v) for r, v in enumerate(col) if v is not None]
                 g.series.append(Series(name, "points", [x for x, _ in pts], [y for _, y in pts],
                                        symbol=build.SYMBOLS[(j + 1) % 6], connect=True, symbol_size=5.0,
                                        in_legend=q == 0, part_of=j if q else None))

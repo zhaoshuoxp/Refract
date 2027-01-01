@@ -80,6 +80,7 @@ SYMBOL_WIDTH = (124, 157, 273)  # the same three for a symbol's border (E-border
 # between slices; f32 +592 the outer width in 1/600 inch - only a copy: Prism goes on drawing the width the
 # pie had when it is changed here, and where it takes that from is not known
 PIE_TAG, PIE_FLAGS, PIE_WIDTH = 0x80D6, 16, 592
+PIE_CODE, PIE_AUTO, PIE_WIDEST = 40, 588, 14  # the outer width's code; bit 0: Prism picks it (bit 1: the inner one's)
 SLICE_TAG = 0x00D7  # one per slice
 WIDTH_FIELDS = {"border_width": (94, 149, 265), "line_width": (92, 145, 261), "error_width": (122, 153, 269)}
 # hatch patterns: 0x8028 +96 and 0x009C +85 the pattern (Prism numbers the data sets' unhatched fills 2, 3,
@@ -258,13 +259,16 @@ def _axis(ch: list[Chunk], which: int, fmt: dict, resolved: tuple[float, float, 
         if "min" in fmt or "max" in fmt:
             m.flags |= F.AxisMode.MANUAL_RANGE
             s.min, s.max = math.log(lo, base), math.log(hi, base)
+            _drawn(ch, which, s)
     elif log:
         m.scale, m.scale2 = F.AxisMode.LOG10, 1
         m.flags |= F.AxisMode.MANUAL_RANGE
         s.log10, s.min, s.max, s.major_tick = 1, math.log10(lo), math.log10(hi), 1.0
+        _drawn(ch, which, s)
     else:
         if m.scale or s.log10:  # from another scale: its range is no use on this one
             s.min, s.max, s.major_tick = lo, hi, tick
+            _drawn(ch, which, F.AxisSettings(**{**vars(s), "log10": 0}), 0.0 if lo <= 0.0 <= hi else lo)
         m.scale = m.scale2 = 0
         s.log10 = 0
         upper = _upper(sets, 3 * which)
@@ -320,16 +324,21 @@ def _probability(ch: list[Chunk], which: int, whole: int) -> None:
         a.write(axis)
 
 
-def _drawn(ch: list[Chunk], which: int, s: F.AxisSettings) -> None:
-    """A probability axis's drawn range where Prism caches it: it starts where the other axis crosses it."""
+def _drawn(ch: list[Chunk], which: int, s: F.AxisSettings, cross: float | None = None) -> None:
+    """An axis's drawn range where Prism caches it, in the scale's own units (exponents on a log axis), and where
+    the other axis crosses it (at its start). Prism lays a graph out the first time from these: with the values
+    of a log axis here instead of their exponents it put the X axis at 10 to the power of the minimum (E-log)."""
+    cross = s.min if cross is None else cross
     c = F.axis_settings(ch)[3 * which]
     p = bytearray(c.payload)
-    struct.pack_into("<2d", p, CROSS_AT, s.min, s.min)
+    struct.pack_into("<2d", p, CROSS_AT, cross, cross)
     c.payload = bytes(p)
     axis = F.axes(ch)[which] if len(F.axes(ch)) > which else None
     if axis is not None and axis.payload and len(axis.payload) == 60:
         a = F.Axis.read(axis)
-        a.draw_min, a.draw_max, a.cross = s.min, s.max, s.min
+        a.draw_min, a.draw_max, a.cross = s.min, s.max, cross
+        if a.log not in PROBABILITY_CODES.values():
+            a.log = s.log10
         a.write(axis)
 
 
@@ -656,13 +665,16 @@ def _symbols_only(rec: bytes, family: str) -> bool:
 
 
 def _pie_edge(ch: list[Chunk], width: float | None, notes: list[str]) -> None:
-    """The pie's outer border on, or off (width 0)."""
+    """The pie's outer border on in the width given, or off (width 0)."""
     for c in ch:
         if c.tag == PIE_TAG and c.payload and len(c.payload) >= PIE_WIDTH + 4:
             q = bytearray(c.payload)
-            stored = struct.unpack_from("<f", q, PIE_WIDTH)[0] * 72 / 600
-            if width and abs(width - stored) > 0.36:
-                notes.append(f"the width of the pie's border (Prism draws {stored:.2f} pt)")
+            if width:  # its code and f32 count only when the width is not left to Prism (E-pie-width)
+                q[PIE_AUTO] &= 0xFE
+                q[PIE_CODE] = min(_width_code(width), PIE_WIDEST)
+                if width > (PIE_WIDEST - 6.5) * 0.72:
+                    notes.append(f"a pie's border wider than {(PIE_WIDEST - 7) * 0.72:.2f} pt, the widest Prism draws")
+                struct.pack_into("<f", q, PIE_WIDTH, (q[PIE_CODE] - 7) * 6.0)
             q[PIE_FLAGS] = q[PIE_FLAGS] | 1 if width is None or width > 0 else q[PIE_FLAGS] & 0xFE
             c.payload = bytes(q)
 
@@ -1161,8 +1173,6 @@ def apply(ch: list[Chunk], fmt: dict, family: str, n_plots: int, resolved_x, res
         notes.append("raised and lowered characters in text boxes (Prism shows them on the line)")
     if any(k in v for v in fmt.get("notes") or [] if isinstance(v, dict) for k in ("align", "spacing", "angle")):
         notes.append("text boxes aligned, turned or with another line spacing")
-    if fmt.get("letters"):
-        notes.append("the compact letter display (Prism can add it: Draw \u25b8 compact letters)")
     if "risk" in fmt:
         notes.append("the number-at-risk table shown or hidden")
     if any(isinstance(v, dict) and v.get("link") for v in fmt.get("notes") or []):

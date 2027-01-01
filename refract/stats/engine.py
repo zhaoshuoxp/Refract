@@ -39,6 +39,7 @@ from . import pca as PCA
 from . import roc as RC
 from . import smooth as SM
 from . import survival as SV
+from . import three_way_compare as TWC
 from . import two_way as TW
 from . import xy_basic as XB
 from ._scipy import stats
@@ -267,6 +268,11 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
     # groups entered as mean, SD and N: the ANOVA from those sufficient statistics (numeric.Summary, H09)
     summary = bool(columns) and all(isinstance(c, Summary) for c in columns)
     if kind == "rm":
+        # a row without any value is no subject (Prism 11.1, E-scan4)
+        n = max(len(c) for c in columns)
+        here = [r for r in range(n) if any(r < len(c) and c[r] is not None and math.isfinite(c[r]) for c in columns)]
+        if 0 < len(here) < n:
+            columns = [[c[r] if r < len(c) else None for r in here] for c in columns]
         x = OW.complete_rows(columns)
         if len(x) < max(len(c) for c in columns):  # missing values: Prism fits a mixed model (REML)
             mixed = True
@@ -327,7 +333,8 @@ def _one_way(params: dict[str, Any], columns: list[list[float | None]], titles: 
             body["compactLetterDisplay"] = {"status": "INVALID"} if untestable else _letters(columns, tests, titles)
         pt_warn += [{"CORRECTION_NOT_APPLICABLE": "POSTTEST_NOT_APPLICABLE",
                      "INVALID_INDIVIDUAL_TTEST": "POSTTEST_INVALID_INDIVIDUAL_TTEST"}.get(mc["status"], "")]
-        if mc_type == "STATISTICAL" and alpha != 0.05:  # verified: 20 Prism-saved analyses at 0.01
+        # verified: 20 Prism-saved analyses at 0.01; none after a Welch ANOVA (E-scan4)
+        if mc_type == "STATISTICAL" and alpha != 0.05 and kind != "welch":
             pt_warn.append("POST_TESTS_SIG_LEVEL_OTHER_THAN_0_05")
     elif pt.get("type") == "LINEAR_TREND_TEST" and kind in ("ordinary", "rm") and body != {"status": "VALID"}:
         trend = OW.linear_trend(body, columns, ow_fit if mixed else None)
@@ -491,6 +498,9 @@ def _two_way(params: dict[str, Any], columns: list[list[list[float | None]]], ti
     mixed_fit = None
     if design != "ORDINARY_ANOVA":
         cells = _present_subjects(cells, design)
+        most = max(len(cell) for row in cells for cell in row)
+        if most < 2:
+            raise ValueError("a repeated-measures two-way ANOVA needs at least two subjects (subcolumns with values)")
     if design == "ORDINARY_ANOVA":
         model = TW.ordinary(cells, interaction=params.get("options", {}).get("includeInteractionTerm", True),
                             row_titles=row_titles, col_titles=titles)
@@ -717,7 +727,7 @@ def _one_tailed(res: dict, alpha: float) -> None:
 
 COMPARED = {  # the means whose comparison is known, per ANOVA (None: it has no such setting)
     "ONE_WAY_ANOVA": None, "TWO_WAY_ANOVA": {"NO_TESTS", "COMPARE_COLUMNS", "COMPARE_ROWS", "COMPARE_CELLS", *TW.SIMPLE},
-    "THREE_WAY_ANOVA": {"NO_TESTS", "COMPARE_CELLS", "COMPARE_ROWS"}}
+    "THREE_WAY_ANOVA": {"NO_TESTS", *TWC.DESIGNS}}
 
 
 def _unknown_comparisons(analysis_class: str, params: dict) -> bool:
@@ -728,6 +738,8 @@ def _unknown_comparisons(analysis_class: str, params: dict) -> bool:
         return False
     pw = pt.get("pairwiseTests") or {}
     known = COMPARED[analysis_class]
+    if analysis_class == "THREE_WAY_ANOVA" and pw.get("meansDesignType") in TWC.GIVEN:
+        return False  # (Prism stores UNKNOWN for which pairs)
     return known is not None and pw.get("meansDesignType", "NO_TESTS") not in known or \
         (pw.get("pairwiseDesign") or {}).get("type", "ALL_VS_ALL") not in ("ALL_VS_ALL", "CONTROL_VS_ALL", "SELECTED_VS_SELECTED")
 
@@ -880,7 +892,7 @@ def _compute(analysis_class: str, params: dict[str, Any], columns: list,
             else columns[0]
         return LG.simple_logistic(params, x_values or [], y, titles[0] if titles else "Y")
     if analysis_class == "IDENTIFY_OUTLIERS":
-        return OL.identify_outliers(params, columns)["results"]
+        return OL.identify_outliers(params, columns, titles)["results"]
     if analysis_class == "BLAND_ALTMAN":
         return OL.bland_altman(params, columns)["results"]
     if analysis_class == "ROC_CURVE":  # columns: one list of values per data set

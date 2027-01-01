@@ -462,10 +462,13 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
         warnings.append("ONE_SIDED_P_VALUE")
     a, b, c, d = (int(v) for v in (m[0, 0], m[0, 1], m[1, 0], m[1, 1]))  # whole numbers (checked above)
     n1, n2 = a + b, c + d
+    none = (math.nan,) * 3  # a row without subjects has no proportion: nothing to compare
     if calc.get("relativeRisk", {}).get("calculate"):
-        rr = _div(a / n1, c / n2)
+        rr = _div(_div(a, n1), _div(c, n2))
         rm = calc["relativeRisk"].get("ciMethod", "CI_RELATIVE_RISK_METHOD_KOOPMAN")
-        if rm == "CI_RELATIVE_RISK_METHOD_KATZ_LOG":
+        if not (n1 and n2):
+            rr, lo, hi = none
+        elif rm == "CI_RELATIVE_RISK_METHOD_KATZ_LOG":
             rr, lo, hi = katz_log(a, n1, c, n2, z)
         else:
             lo, hi = koopman(a, n1, c, n2, z)
@@ -475,14 +478,16 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
                                                                "ci": _ci(_div(1, hi), _div(1, lo), level)}}
     if calc.get("differenceBetweenProportions", {}).get("calculate"):
         dm = calc["differenceBetweenProportions"].get("ciMethod", "CI_PROPORTIONS_DIFFERENCE_METHOD_NEWCOMBE_WILSON_CC")
-        if dm == "CI_PROPORTIONS_DIFFERENCE_METHOD_ASYMPTOTIC":
+        if not (n1 and n2):
+            ar, lo, hi = none
+        elif dm == "CI_PROPORTIONS_DIFFERENCE_METHOD_ASYMPTOTIC":
             ar, lo, hi = asymptotic_difference(a, n1, c, n2, z)
         else:
             ar, lo, hi = newcombe_cc(a, n1, c, n2, z, cc=dm != "CI_PROPORTIONS_DIFFERENCE_METHOD_NEWCOMBE_WILSON")
         nnt = _ci(1 / hi, 1 / lo, level) if lo > 0 else {"lower": "undefined", "upper": "undefined", "level": level}
         out["proportionsDifferenceModel"] = {
             "ciMethod": dm,
-            "attributableRisk": {"value": ar, "ci": _ci(lo, hi, level)},
+            "attributableRisk": {"value": _num(ar), "ci": _ci(lo, hi, level)},
             "nnt": {"value": _num(_div(1, ar)), "ci": nnt}}
     if calc.get("oddsRatio", {}).get("calculate"):
         orv = _div(a * d, b * c)
@@ -499,13 +504,13 @@ def contingency(params: dict, table: list[list[float]]) -> dict:
         pm = calc["proportions"].get("ciMethod", "CI_PROPORTION_METHOD_WILSON_BROWN")
 
         def prop(x, n):
-            lo, hi = proportion_ci(pm, x, n, z, alpha)
-            return {"value": x / n, "ci": _ci(lo, hi, level)}
+            lo, hi = proportion_ci(pm, x, n, z, alpha) if n else (math.nan, math.nan)
+            return {"value": _num(_div(x, n)), "ci": _ci(lo, hi, level)}
 
         sens, spec = prop(a, a + c), prop(d, b + d)
         out["proportionsModel"] = {"ciMethod": pm,
                                    "sensitivity": sens, "specificity": spec,
                                    "positivePredictiveValue": prop(a, a + b), "negativePredictiveValue": prop(d, c + d),
-                                   "likelihoodRatio": "undefined" if spec["value"] == 1 else sens["value"] / (1 - spec["value"])}
+                                   "likelihoodRatio": "undefined" if "undefined" in (sens["value"], spec["value"]) or spec["value"] == 1 else sens["value"] / (1 - spec["value"])}
     out["dataSummary"] = {"rowCount": float(nr), "colCount": float(nc)}
     return out

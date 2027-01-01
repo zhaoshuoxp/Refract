@@ -34655,14 +34655,14 @@
     "/models/Model 2|col0/value/parameters/Bottom/se": 3.1703057651511517,
     "/models/Model 2|col0/value/parameters/Bottom/status": "REGULAR",
     "/models/Model 2|col0/value/parameters/EC50/ci/level": 95.0,
-    "/models/Model 2|col0/value/parameters/EC50/ci/lower": "undefined",
-    "/models/Model 2|col0/value/parameters/EC50/ci/upper": "undefined",
+    "/models/Model 2|col0/value/parameters/EC50/ci/lower": 312.3746669143822,
+    "/models/Model 2|col0/value/parameters/EC50/ci/upper": 1730414881812.5083,
     "/models/Model 2|col0/value/parameters/EC50/dsList[0]": 0.0,
     "/models/Model 2|col0/value/parameters/EC50/estimate": 70258056.97905181,
     "/models/Model 2|col0/value/parameters/EC50/status": "REGULAR",
     "/models/Model 2|col0/value/parameters/LogEC50/ci/level": 95.0,
-    "/models/Model 2|col0/value/parameters/LogEC50/ci/lower": "undefined",
-    "/models/Model 2|col0/value/parameters/LogEC50/ci/upper": "undefined",
+    "/models/Model 2|col0/value/parameters/LogEC50/ci/lower": 2.4946758060458376,
+    "/models/Model 2|col0/value/parameters/LogEC50/ci/upper": 12.23815024144101,
     "/models/Model 2|col0/value/parameters/LogEC50/dsList[0]": 0.0,
     "/models/Model 2|col0/value/parameters/LogEC50/estimate": 7.846696134995654,
     "/models/Model 2|col0/value/parameters/LogEC50/se": 0.3660505426751619,
@@ -34707,14 +34707,14 @@
     "/models/Model 2|col1/value/parameters/Bottom/se": 1.6975312573278627,
     "/models/Model 2|col1/value/parameters/Bottom/status": "REGULAR",
     "/models/Model 2|col1/value/parameters/EC50/ci/level": 95.0,
-    "/models/Model 2|col1/value/parameters/EC50/ci/lower": "undefined",
-    "/models/Model 2|col1/value/parameters/EC50/ci/upper": "undefined",
+    "/models/Model 2|col1/value/parameters/EC50/ci/lower": 760.7815790747774,
+    "/models/Model 2|col1/value/parameters/EC50/ci/upper": 9138407601633.615,
     "/models/Model 2|col1/value/parameters/EC50/dsList[0]": 1.0,
     "/models/Model 2|col1/value/parameters/EC50/estimate": 103435256.83225977,
     "/models/Model 2|col1/value/parameters/EC50/status": "REGULAR",
     "/models/Model 2|col1/value/parameters/LogEC50/ci/level": 95.0,
-    "/models/Model 2|col1/value/parameters/LogEC50/ci/lower": "undefined",
-    "/models/Model 2|col1/value/parameters/LogEC50/ci/upper": "undefined",
+    "/models/Model 2|col1/value/parameters/LogEC50/ci/lower": 2.881259988415387,
+    "/models/Model 2|col1/value/parameters/LogEC50/ci/upper": 12.960870525047376,
     "/models/Model 2|col1/value/parameters/LogEC50/dsList[0]": 1.0,
     "/models/Model 2|col1/value/parameters/LogEC50/estimate": 8.0146685971507,
     "/models/Model 2|col1/value/parameters/LogEC50/se": 0.3779649950200146,
@@ -34735,9 +34735,7 @@
     "/models/Model 2|col1/value/parameters/Top/status": "REGULAR",
     "/models/Model 2|col1/value/status": "COMPLETED",
     "/status/error": "VALID",
-    "/status/warning": [
-     "INCOMPLETE_CI"
-    ]
+    "/status/warning": []
    },
    "cmp_equation=assoc": {
     "/_tables/Curve/columns[0]": "X",
@@ -52288,6 +52286,12 @@
     "/status/error": "VALID",
     "/status/warning": []
    },
+   "compare=COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS": {
+    "/_outcome": "refused: ValueError: three-way ANOVA: these comparisons need a table of two rows"
+   },
+   "compare=COMPARE_CELLS_THAT_DIFFER_BY_SINGLE_FACTOR": {
+    "/_outcome": "refused: ValueError: three-way ANOVA: these comparisons need a table of two rows"
+   },
    "compare=COMPARE_ROWS": {
     "/ordinaryAnovaModel/anovaTable/colABCDFactor/df": 1.0,
     "/ordinaryAnovaModel/anovaTable/colABCDFactor/fTest/dfDenominator": 24.0,
@@ -57694,7 +57698,7 @@
   }
  },
  "meta": {
-  "generated_from": "46be1315364f074e4dd56b441b0cff98bc580b69",
+  "generated_from": "d294170dc54f340eeed0633d42c8a1729b006b17",
   "note": "Regenerate with python -m tools.audit.golden --write after an accepted change.",
   "numpy": "2.5.4",
   "scipy": "1.18.1",

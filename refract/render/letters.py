@@ -3,8 +3,9 @@ do not differ significantly. It needs an analysis that compares every group with
 every column mean; two-way ANOVA: every cell mean); the letters themselves are
 refract.stats.multiple_comparisons.compact_letters.
 
-A graph's format holds "letters": {"case": "upper" | "lower", "order": "largest" | "smallest" (the mean that gets
-the first letter), "apart": what stands between two letters, "stars": the edits of the brackets they replace}.
+A graph's format holds "letters": {"case": "upper" | "lower" | "number", "order": "largest" | "smallest" (the mean that gets
+the first letter), "apart": what stands between two letters, "stars": the edits of the brackets they replace};
+false: the letters a file's graph brought with it are not shown.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from ..stats.multiple_comparisons import compact_letters
 from . import build, formatting
 from .model import Graph
 
-DEFAULT = {"case": "upper", "order": "largest", "apart": ""}
+DEFAULT = {"case": "upper", "order": "largest", "apart": " "}  # as Prism shows them
 GAP = 2.6  # pt between what is plotted and a letter
 ROOM = 0.06  # over the data, for a letter's height (of the data's span)
 
@@ -83,6 +84,19 @@ def _mean(t, col: int, row: int | None) -> float | None:
     return sum(nums) / len(nums) if nums else None
 
 
+def _number(letter: str) -> str:
+    """A: 1, B: 2, ..., AA: 27."""
+    n = 0
+    for c in letter:
+        n = 26 * n + ord(c) - 64
+    return str(n)
+
+
+def without_prisms(g: Graph) -> None:
+    """Take away the letters Prism drew in a file's graph (the other texts keep their ids)."""
+    g.annotations = [{**a, "text": ""} if a.get("letters") else a for a in g.annotations]
+
+
 def add(g: Graph, t, sets: list[int] | None, found: tuple, options: dict | None) -> Graph:
     """The letters over the graph's groups, in place of its brackets."""
     opt = {**DEFAULT, **{k: v for k, v in (options or {}).items() if k in DEFAULT}}
@@ -103,7 +117,10 @@ def add(g: Graph, t, sets: list[int] | None, found: tuple, options: dict | None)
 
     if opt["order"] == "smallest":
         means = [-m for m in means]
-    names = [x.replace(" ", str(opt["apart"])) for x in compact_letters(means, different)]
+    names = compact_letters(means, different)
+    if opt["case"] == "number":
+        names = [" ".join(map(_number, x.split())) for x in names]
+    names = [x.replace(" ", str(opt["apart"])) for x in names]
     if opt["case"] == "lower":
         names = [x.lower() for x in names]
     out = []
@@ -125,8 +142,6 @@ def add(g: Graph, t, sets: list[int] | None, found: tuple, options: dict | None)
         if top is None or ext is None or (log and top <= 0):
             continue
         room = (max(ext[3], 0.0) - min(ext[2], 0.0)) * ROOM or 1.0
-        if s.kind == "bar" and not log:  # over the axis, for a bar that hangs from it
-            top = max(top, 0.0)
         out.append({"x1": x, "x2": x, "y": top,
                     "gap": GAP + (s.symbol_size / 2 if any(s.points) else 0.0),
                     "top": top * 1.4 if log else top + room * 1.4, "label": name, "letters": True,
@@ -153,7 +168,7 @@ def switched(fmt: dict | None, on: bool, options: dict | None = None) -> dict:
     import copy
 
     out = copy.deepcopy(fmt or {})
-    old = out.pop("letters", None)
+    old = out.pop("letters", None) or None
     texts = out.get("texts") or {}
 
     def take() -> dict:

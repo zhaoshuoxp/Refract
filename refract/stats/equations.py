@@ -42,7 +42,10 @@ EQUATIONS: dict[str, dict] = {
     "binding": _eq("One-site binding (hyperbola)", "Y=Bmax*X/(Kd+X)", ["Bmax", "Kd"],
                    {"Bmax": (1.0, "*YMAX"), "Kd": (0.3, "*XMID")}, {"Bmax": _POS, "Kd": _POS}, min_x="X=0"),
     "decay": _eq("One-phase exponential decay", "Y=(Y0 - Plateau)*exp(-K*X) + Plateau", ["Y0", "Plateau", "K"],
-                 {"Y0": (1.0, "*YMAX"), "Plateau": (1.0, "*YMIN"), "K": (1.0, "/X_AT_YMID")}, {"K": _POS}, min_x="X=0"),
+                 {"Y0": (1.0, "*YMAX"), "Plateau": (1.0, "*YMIN"), "K": (1.0, "/X_AT_YMID")}, {"K": _POS},
+                 [{"name": "HalfLife", "definition": "ln(2)/K", "ciMethod": "ASYMMETRICAL"},
+                  {"name": "Tau", "definition": "1/K", "ciMethod": "ASYMMETRICAL"},
+                  {"name": "Span", "definition": "Y0-Plateau", "ciMethod": "SYMMETRICAL"}], min_x="X=0"),
     "gaussian": _eq("Gaussian", "Y=(AREA/(SD*(2*pi)^0.5))*exp(-0.5*((X-Mean)/SD)^2)", ["AREA", "SD", "Mean"],
                     {"AREA": (0.2, "(YMAX-YMIN)*(XMAX-XMIN)"), "SD": (0.2, "*(XMAX-XMIN)"), "Mean": (1.0, "*XMID")}),
 }

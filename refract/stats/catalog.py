@@ -71,7 +71,10 @@ COMPARE = [("NONE", "No multiple comparisons"), ("ALL_VS_ALL", "Compare every me
            ("SELECTED_VS_SELECTED", "Compare selected pairs of columns")]
 TREND = ("LINEAR_TREND_TEST", "Test for a linear trend across the columns, in their order")
 THREE_WAY_COMPARE = [("NO_TESTS", "No multiple comparisons"), ("COMPARE_CELLS", "Cell means (a row of a data set each)"),
-                     ("COMPARE_ROWS", "Row means (three or more rows)")]
+                     ("COMPARE_ROWS", "Row means (three or more rows)"),
+                     ("COMPARE_CELLS_THAT_DIFFER_BY_SINGLE_FACTOR", "Cell means that differ in one factor only (two rows)"),
+                     ("COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS", "Within each data set, compare the rows (two rows)")]
+GIVEN = tuple(k for k, _ in THREE_WAY_COMPARE[3:])  # which pairs is part of the choice (three_way_compare.GIVEN)
 TWO_WAY_COMPARE = [
     ("NO_TESTS", "No multiple comparisons"),
     ("COMPARE_COLUMNS", "Column means (main column effect)"),
@@ -108,6 +111,8 @@ def post_tests(analysis_class: str, design: str, compare: str, against: str = "A
         return ["TUKEY", "NEWMAN_KEULS", *ANY_PAIRS]
     if analysis_class in ("TWO_WAY_ANOVA", "THREE_WAY_ANOVA"):
         first = {"CONTROL_VS_ALL": ["DUNNET"], "SELECTED_VS_SELECTED": []}.get(against, ["TUKEY", "NEWMAN_KEULS"])
+        if analysis_class == "THREE_WAY_ANOVA" and compare in GIVEN:
+            first = []
         return [] if compare == "NO_TESTS" else [*first, *ANY_PAIRS]
     if analysis_class in ("ONE_WAY_NESTED_ANOVA", "MULTI_FACTOR_ANOVA"):
         first = {"CONTROL_VS_ALL": ["DUNNET"], "ALL_VS_ALL": ["TUKEY", "NEWMAN_KEULS"]}.get(compare, [])
@@ -116,6 +121,7 @@ def post_tests(analysis_class: str, design: str, compare: str, against: str = "A
 
 
 CUSTOM_BINS = ("CUSTOM_BINS", "BIN_WIDTH")  # Prism's name; the one Refract wrote before 0.9.1 (Prism drops it)
+NO_END = 1e300  # a range of X without an end, as the file stores it
 ALPHA = Field("alpha", "Significance level (alpha)", "float", default=0.05)
 Y_FUNCS = [("", "None"), ("Y*K", "Y = Y * K"), ("Y+K", "Y = Y + K"), ("Y-K", "Y = Y - K"), ("Y/K", "Y = Y / K"),
            ("Y^2", "Y = Y squared"), ("Y^K", "Y = Y ^ K"), ("LOG10(Y)", "Y = log10(Y)"), ("LN(Y)", "Y = ln(Y)"),
@@ -879,8 +885,8 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
         if tests:
             pw = c["postTests"]["pairwiseTests"]
             c["postTests"]["type"], pw["meansDesignType"] = "PAIRWISE_TESTS", v["compare"]
-            pw["pairwiseDesign"]["type"] = v["against"]
-            if v["against"] == "SELECTED_VS_SELECTED":
+            pw["pairwiseDesign"]["type"] = "UNKNOWN" if v["compare"] in GIVEN else v["against"]
+            if v["against"] == "SELECTED_VS_SELECTED" and v["compare"] not in GIVEN:
                 pw["pairwiseDesign"]["selectedPairIDList"] = _typed_pairs(v, table, sets, strict)
             _mc(pw["multipleComparisons"], _method(v, tests, strict), alpha)
     elif k == "mv_desc":
@@ -921,10 +927,9 @@ def _build(choice: Choice, values: dict[str, Any], table=None, sets: list[int] |
     elif k == "prune":
         calc = c.setdefault("calc", {})
         calc["pruneByRange"] = v["mode"] == "RANGE"
-        xs = [q for q in (table.x_values() if table is not None and table.x is not None else []) if q is not None]
-        lo = float(v["from"]) if v.get("from") is not None else (min(xs) if xs else 0.0)
-        hi = float(v["to"]) if v.get("to") is not None else (max(xs) if xs else 0.0)
-        calc["xRangeToKeep"] = {"from": lo, "to": hi}
+        # an end left blank is no end, whatever X is added later (the file needs a number: NO_END)
+        calc["xRangeToKeep"] = {k_: sign * NO_END if v.get(k_) is None else float(v[k_])
+                                for k_, sign in (("from", -1), ("to", 1))}
         calc["averageType"] = "EVERY_OTHER_ROW" if v["mode"] == "PAIRS" else "EVERY_NTH_ROW"
         calc["n"] = max(2, int(v["n"]))
         calc["averageOnly"] = {"greaterThan": bool(v["above"]), "xThreshold": float(v["threshold"])}
@@ -1134,7 +1139,7 @@ def _options_of(choice: Choice, content: dict, sets: list[int] | None = None) ->
                 v["interaction"] = opt.get("includeInteractionTerm", True)
             else:
                 kind = (pw.get("pairwiseDesign") or {}).get("type")
-                v["against"] = kind if kind in dict(OPT.AGAINST) or v["compare"] != "NO_TESTS" else v["against"]
+                v["against"] = kind if kind in dict(OPT.AGAINST) or v["compare"] not in ("NO_TESTS", *GIVEN) else v["against"]
         t = mc.get("type", "STATISTICAL")
         v["test"] = {"FDR": "FDR", "NO_CORRECTION": "FISHER_LSD"}.get(t) or mc.get("statistical", {}).get("test", "TUKEY")
         if v["test"] == "NO_TEST":  # no comparisons stored: the dialog's own
@@ -1287,7 +1292,8 @@ def _options_more(k: str, content: dict, v: dict) -> dict[str, Any]:
                    n=_num(calc.get("n"), v["n"]), above=bool(only.get("greaterThan", v["above"])),
                    threshold=_num(only.get("xThreshold"), v["threshold"]))
         if rng.get("from") != rng.get("to"):  # an empty range (built without a table): the table's X range
-            out.update(**{"from": _num(rng.get("from"), v["from"]), "to": _num(rng.get("to"), v["to"])})
+            out.update({k_: None if abs(q) >= NO_END else q for k_ in ("from", "to")
+                        if (q := _num(rng.get(k_), None)) is not None})
     elif k == "deming":
         m = g("model", {}) or {}
         out.update(sd=m.get("sdType", v["sd"]), xsd=_num(m.get("xSD"), v["xsd"]), ysd=_num(m.get("ySD"), v["ysd"]),

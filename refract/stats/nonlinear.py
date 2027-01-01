@@ -79,8 +79,9 @@ def undetermined(null: np.ndarray, grad: np.ndarray, sizes: np.ndarray) -> bool:
 def x_limits(params: dict) -> tuple:
     """The fitted X range of the analysis (data.range minX / maxX when enabled)."""
     rng = params.get("data", {}).get("range", {})
-    return (rng.get("minX", {}).get("value") if rng.get("minX", {}).get("enabled") else None,
-            rng.get("maxX", {}).get("value") if rng.get("maxX", {}).get("enabled") else None)
+    ends = [rng.get(k) or {} for k in ("minX", "maxX")]
+    values = [e.get("value") if e.get("enabled") else None for e in ends]  # "undefined": no limit there
+    return tuple(v if isinstance(v, int | float) and math.isfinite(v) else None for v in values)
 
 
 def _points(x, subs, rng=None, individual=True, ids=None):
@@ -308,7 +309,8 @@ PROFILE_CALLS = (50000, 2000)  # evaluations of the curve the search for a cross
 # a + b k; a limit not bracketed by then (a curve the data hardly determine) is "undefined"
 PROFILE_NOISE = 1e-9  # what a refit far from its start leaves of the SS, as a share: not refined below it
 PROFILE_JUMP = 1e-6  # a search that comes no closer to the SS of the limit, as a share, met a jump
-PROFILE_MAX_SE = 6.0  # Prism: defined limits seen up to 4.3 SE, undefined from 9.6 SE (verified)
+PROFILE_MAX_SE = 1e4  # Prism gives limits hundreds of SE away: 1 df at 95% is 12.7 SE, at 99.9% 637 (E-scan4)
+PROFILE_MIRROR_SE = 6.0  # Prism gives such a mirrored limit at 1.9 SE and none at 9.2 and 9.6 (verified)
 
 
 class FitFailed(ValueError):
@@ -820,8 +822,16 @@ def _robust_steps(fit: Fit, start: np.ndarray, criterion: str) -> tuple[np.ndarr
 
 def moved_limits(ci: tuple, moved, est: float) -> dict:
     """The limits of a value of one parameter from that parameter's (moved: its value there; est: at the estimate).
-    One that is not defined leaves the other (verified: EC50, half-lives)."""
-    ends = [moved(v) for v in ci if v is not None]
+    One that is not defined leaves the other (verified: EC50, half-lives). An interval of K that holds
+    0 takes ln(2)/K through infinity: that side has no end (Prism 11.1 stores "+inf", E-scan4)."""
+    with np.errstate(all="ignore"):
+        ends = [moved(v) for v in ci if v is not None]
+    if len(ends) == 2 and math.isfinite(est) and (max(ends) < est or min(ends) > est):
+        # both on one side of the estimate: the one that went there through infinity is the one of other sign
+        over = [e for e in ends if e * est < 0]
+        if len(over) == 1:
+            end = ends[0] if ends[1] == over[0] else ends[1]
+            return {"lower": end, "upper": "+inf"} if end < est else {"lower": "-inf", "upper": end}
     if len(ends) == 1:
         ends = [ends[0], None] if ends[0] < est else [None, ends[0]]
     lo, hi = sorted(ends) if ends and None not in ends else ends or (None, None)
@@ -1044,8 +1054,7 @@ def _profile_ci(fit: Fit, q: np.ndarray, ss: float, df: int, se: np.ndarray, lev
             fit.calls, fit.limit = 0, PROFILE_CALLS[0] + PROFILE_CALLS[1] * len(q)
             # march outwards in growing steps (the profile need not be monotone,
             # so the first crossing is wanted); no crossing within PROFILE_MAX_SE
-            # standard errors -> "undefined" (Prism: defined limits seen up to
-            # 4.3 SE, undefined where the profile first crosses at 9.6 SE and beyond)
+            # standard errors, or none the search can reach -> "undefined"
             step, a = 0.1 * unit, q[k]
             lo_b, hi_b = fit.bounds[0][k], fit.bounds[1][k]
             found = None
@@ -1077,6 +1086,11 @@ def _profile_ci(fit: Fit, q: np.ndarray, ss: float, df: int, se: np.ndarray, lev
                     break
                 a, step = b, step * 1.3
             ends.append(found)
+        far = 0 if q[k] > 0 else 1
+        if None not in ends and abs(sum(ends)) < 1e-3 * abs(q[k]) and abs(ends[far] - q[k]) > PROFILE_MIRROR_SE * unit:
+            # one limit is the other with its sign turned, though the estimate is not 0: the same curve
+            # once more (a Hill slope with Top and Bottom exchanged), reached through 0
+            ends[far] = None
         out.append(tuple(ends))
     fit.limit = math.inf
     return out

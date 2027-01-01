@@ -92,7 +92,10 @@ class Scale:
     origin: float = 0.0  # the ticks are counted from here
 
     def foot(self, columns: bool = False) -> float:
-        """The value bars start at: 0, or the end nearest to it."""
+        """The value bars start at: 0, or the end nearest to it. On a log axis the lower end, but a column
+        graph's bars start at 1 (Prism: E-log-bars), also when the axis ends below it: they hang down then."""
+        if self.log and columns:
+            return max(self.lo, 1.0)
         return max(self.lo, min(0.0, self.hi))
 
     def __call__(self, v: float) -> float:
@@ -2291,7 +2294,7 @@ def _on_plot(lay: Layout, x: float, y: float) -> bool:
     return left - OUTSIDE <= x <= right + OUTSIDE and top - OUTSIDE <= y <= bottom + OUTSIDE
 
 
-def _cut(lay: Layout, s: Series, numeric_x: bool):
+def _cut(lay: Layout, s: Series, numeric_x: bool, columns: bool = False):
     """Where a data set's bars, boxes, lines and error bars end: the axis ends its values pass (Prism cuts them
     there, without an end line). None: all its values are within the axes."""
     from PySide6.QtCore import QRectF
@@ -2301,6 +2304,8 @@ def _cut(lay: Layout, s: Series, numeric_x: bool):
     ends = [v for vs in (s.ys, s.err_lo, s.err_hi, s.base or ()) for v in vs if v is not None]
     ends += [b[k] for b in s.box or () if b for k in ("lo", "hi") if b.get(k) is not None]
     ends += [v for b in s.box or () if b and b.get("kde") for v in (b["kde"][0][0], b["kde"][-1][0])]  # a violin's tails
+    if columns and s.kind == "bar":
+        ends.append(value.foot(True))  # above a log axis that ends below 1
     at = [value(v) for v in ends if math.isfinite(v)]
     far = 1e4  # past any graph: this side is not cut
     a, b = (min(at, default=lo) < lo - OUTSIDE, max(at, default=hi) > hi + OUTSIDE)
@@ -2337,7 +2342,7 @@ def _bar_line(p, g: Graph, s: Series, lay: Layout, pen) -> None:
 
     value = lay.x if lay.horizontal else lay.y
     v = value.foot(g.family == "column")
-    if s.kind != "bar" or value.log or abs(value(v) - value(value.lo)) < 0.05 or g.estimation is not None:
+    if s.kind != "bar" or abs(value(v) - value(value.lo)) < 0.05 or v > value.hi or g.estimation is not None:
         return
     left, top, right, bottom = lay.plot
     at = value(v)
@@ -2347,7 +2352,7 @@ def _bar_line(p, g: Graph, s: Series, lay: Layout, pen) -> None:
 
 
 def _draw_bars(p, s: Series, lay: Layout, st: Style, family: str = "column") -> None:
-    with _within(p, _cut(lay, s, False)):
+    with _within(p, _cut(lay, s, False, family == "column")):
         _paint_bars(p, s, lay, st, family)
 
 
@@ -2357,11 +2362,12 @@ def _unit(lay: Layout, s: Series) -> float:
     linear one."""
     if not lay.x.log and not isinstance(lay.x, ProbabilityScale):
         return abs(lay.x(1.0) - lay.x(0.0))
-    xs = sorted({x for x in s.xs if x is not None and x > 0})
+    every = sorted({x for x in s.xs if x is not None})
+    xs = [x for x in every if x > 0]
     if len(xs) < 2:
         return (lay.plot[2] - lay.plot[0]) / 4
-    pairs = list(itertools.pairwise(xs))
-    return min(abs(lay.x(b) - lay.x(a)) for a, b in pairs) / min(b - a for a, b in pairs)
+    return min(abs(lay.x(b) - lay.x(a)) for a, b in itertools.pairwise(xs)) / \
+        min(b - a for a, b in itertools.pairwise(every))  # (the widths are shares of this distance)
 
 
 def _paint_bars(p, s: Series, lay: Layout, st: Style, family: str = "column") -> None:
@@ -2458,7 +2464,8 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
         _draw_box(p, g, s, lay, st, cut)
         return
     if s.fill_area:
-        pts = [(lay.x(x), lay.y(y)) for x, y in zip(s.xs, s.ys, strict=False) if y is not None]
+        pts = [(lay.x(x), lay.y(y)) for x, y in zip(s.xs, s.ys, strict=False)
+               if y is not None and not (lay.x.log and x <= 0)]  # as its line
         if len(pts) > 1:
             base = lay.y(lay.y.foot(g.family == "column"))
             area = QPainterPath(QPointF(pts[0][0], base))
@@ -2497,7 +2504,8 @@ def _draw_marks(p, g: Graph, s: Series, lay: Layout, st: Style) -> None:
         from .curves import clipped
 
         path = QPainterPath()
-        pts = [(lay.x(x), lay.y(y)) for x, y in zip(s.xs, s.ys, strict=False) if y is not None]
+        pts = [(lay.x(x), lay.y(y)) for x, y in zip(s.xs, s.ys, strict=False)
+               if y is not None and not (lay.x.log and x <= 0)]  # no place on a log axis: no line to it (Prism)
         left, top, right, bottom = lay.plot  # a curve that leaves the axes' range ends there, with a round end (Prism)
         boxes = [(left, top, right, bottom)]
         if isinstance(lay.x, SegmentedScale):  # nothing is drawn across the break
@@ -3661,7 +3669,7 @@ def _draw_h(p, g: Graph, lay: Layout, st: Style) -> None:
         if s.kind != "bar":
             continue
         bw = st.bar_border if s.border_width is None else s.border_width
-        cut = _cut(lay, s, False)
+        cut = _cut(lay, s, False, g.family == "column")
         for i, (c, v) in enumerate(zip(s.xs, s.ys, strict=False)):
             if v is None:
                 continue
@@ -3936,9 +3944,8 @@ def _draw_waffle(p, g: Graph, lay: Layout, st: Style) -> None:
     w = g.waffle
     total = sum(v for _, v, _ in w["parts"]) or 1.0
     n = w["rows"] * w["cols"]
-    counts = [round(v / total * n) for _, v, _ in w["parts"]]
-    if counts:
-        counts[-1] = max(0, n - sum(counts[:-1]))
+    ends = [round(x / total * n) for x in itertools.accumulate(v for _, v, _ in w["parts"])]
+    counts = [b - a for a, b in itertools.pairwise([0, *ends])]  # none is off by more than a cell
     fills = [f for (_, _, f), c in zip(w["parts"], counts, strict=True) for _ in range(c)]
     left, top = lay.plot[0], lay.plot[1]
     p.setPen(QPen(_qcolor((0, 0, 0, 255)), 0.5))

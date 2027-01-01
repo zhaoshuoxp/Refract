@@ -28,6 +28,7 @@ from ..model.document import (
     Analysis,
     DataSet,
     DataTable,
+    Graph,
     LayoutItem,
     NativeGraph,
     NativeLayout,
@@ -39,6 +40,7 @@ from ..render.formatting import rebased
 from ..stats import catalog
 from ..stats import inputs as INP
 from ..stats import transforms as TR
+from . import frozen_sheets as FS
 
 
 def _for_plots(fmt: dict, g) -> dict:
@@ -155,7 +157,12 @@ class Document(QObject):
         self._gone: set[str] = set()  # copies and companions a save took out of the file (still in project's lists)
         # Prism graphs and analyses whose stored ranges, curves and results are of older data (sheet_marks.read_stale)
         self._stale: set[str] = SM.read_stale(self.archive) if self.archive is not None else set()
+        # the same of the Prism copies of Refract's graphs, which Prism may have drawn of older data
+        self._stale_copies: set[str] = self._stale & set(self.prism_copies.values())
+        self._stale -= self._stale_copies
         self._axes_read = SM.read_stale_axes(self.archive) if self.archive is not None else {}  # of those, Prism's ranges
+        self._opened = self.archive  # the file as opened: what the results tables placed on its graphs show is of its data
+        self._pages_then: list[tuple[str, list | None, list]] | None = None
         self._restored = SM.restore_clocks(self.archive, project) if self.archive is not None else []  # their units
         # Prism graphs gone stale here: the file as it last was current for them, with its analyses' parameters
         self._current_in: dict[str, tuple[ZipArchive, dict]] = {}
@@ -174,6 +181,8 @@ class Document(QObject):
         project.name = project.name or (os.path.splitext(os.path.basename(path))[0] if path else "")
         self._marks: dict[int, tuple[object, SM.Marks]] = {}  # id(sheet's object) -> it, and what is marked on it
         self._marks_written: dict[int, tuple[object, SM.Marks]] = {}
+        self._held_then: dict[int, dict] = {}  # id(sheet) -> what it was frozen with when the file was opened
+        self._in_prism: set[str] = set()  # the graph sheets frozen in the file Prism opens as well
         self._read_marks()
         self.tableEdited.connect(self._recompute_for)
         # ng -> its starting format (the default colour scheme, set by the window); None: none
@@ -286,7 +295,7 @@ class Document(QObject):
     # what a save records of the file it writes: restored when the save fails
     _SAVE_STATE = ("_source", "path", "archive", "new_tables", "tables_written", "written", "written_content",
                    "prism_copies", "prism_companions", "last_report", "prism_formats", "prism_formats_written",
-                   "original_blobs", "saved_params", "_marks_written", "_gone", "_stale", "_current_in", "_held_formats", "_texts_written", "_title_looks")
+                   "original_blobs", "saved_params", "_marks_written", "_in_prism", "_gone", "_stale", "_stale_copies", "_current_in", "_held_formats", "_texts_written", "_title_looks")
 
     @staticmethod
     def _held(attrs: dict) -> dict:
@@ -339,6 +348,8 @@ class Document(QObject):
             self._convert_to_prism()
         arc = self.archive.fork()
         stale = self._stale_now()
+        copies = {ng.prism_uid for ng in self.project.native_graphs
+                  if ng.prism_uid and (ng.prism_uid in self._stale_copies or self._differs_from_saved(ng.table))}
         touched = PW.update_project(arc, self.project, self._kept_results())
         self._table_notes: list[str] = []
         touched += self._write_tables(arc)
@@ -349,6 +360,8 @@ class Document(QObject):
         touched += self._write_prism_graphs(arc)
         self.last_report[:0] = self._table_notes
         touched += self._write_prism_formats(arc)
+        touched += self._write_letters(arc)
+        touched += self._write_placed_tables(arc)
         self._record_prism_bases(arc)
         touched += self._write_native_graphs(arc)
         touched += self._write_marks(arc)
@@ -358,9 +371,9 @@ class Document(QObject):
         for u in stale - self._stale:
             self._current_in[u] = (self.archive, drawn)
         self._current_in = {u: v for u, v in self._current_in.items() if u in stale}
-        self._stale = stale
+        self._stale, self._stale_copies = stale, copies
         axes = {g.uid: self._prism_ranges(g.uid) for g in self.project.graphs if g.uid in stale}
-        if SM.write_stale(arc, stale - self._gone, axes):
+        if SM.write_stale(arc, (stale | copies) - self._gone, axes):
             touched.append(SM.STALE)
         if SM.write_clocks(arc, self.project):
             touched.append(SM.CLOCKS)
@@ -806,7 +819,9 @@ class Document(QObject):
                                 len(ng.table.datasets))
                     GP.set_heat_colors(ch, g.heatmap["cmap"])
                 elif (built or typed is not None) and g.extent() and family != "pie":  # the seed's caches are its own
-                    GP.write_ranges(ch, g.family, g.extent(), rx, ry, horizontal, scale_of(g))
+                    plain = replace(g, significance=[])  # Prism's graph has no brackets to make room for
+                    px, py = Q.resolve_axes(plain)
+                    GP.write_ranges(ch, g.family, plain.extent(), px, py, horizontal, scale_of(g))
                 GP.set_horizontal(ch, horizontal)  # first: which stored axis is which depends on it
                 notes += GP.apply(ch, fmt, family, len(seed.y_fens), rx, ry, pstyle, perror, clock=scale_of(g),
                                   order=GTY.plot_places(ng.style, ng.table.kind, len(ng.table.datasets), len(g.series), len(seed.y_fens)),
@@ -872,19 +887,175 @@ class Document(QObject):
         g = from_prism.graph(project, index, self.archive, use_cached=not edited, results=results)
         if edited and project is self.project:
             self._keep_ranges(g, project.graphs[index].uid)
+        self._placed_tables(g, results, edited, self.project.graphs[index])
         fmt = self.shown_prism_format(index)
         formatting.apply(g, fmt)
         t = next(iter(from_prism.source_tables(project, index, self.archive)), None)
         risk_table.switch(g, t, fmt.get("risk"))
-        if isinstance(fmt.get("letters"), dict) and t is not None:
+        shown = fmt.get("letters")
+        if shown is None and edited:  # Prism's letters are of the data before
+            shown = self.prism_letters(index)
+        if shown is False:
+            letters.without_prisms(g)
+        if isinstance(shown, dict) and t is not None:
+            letters.without_prisms(g)
             found = letters.source(project, t, results, source, g)
             if found is not None:
                 letters.without_brackets(g)
-                letters.add(g, t, found[1], found[2], fmt["letters"])
+                letters.add(g, t, found[1], found[2], shown)
                 own = {k: v for k, v in (fmt.get("texts") or {}).items() if k.startswith("sig.")}
                 if own:
                     formatting.apply(g, {"texts": own})
         return g
+
+    def _placed_tables(self, g, results, edited: bool, sheet) -> None:
+        """Results tables placed on a graph from the file, with the values of the present data (placed_tables)."""
+        from ..render import placed_tables
+        from ..stats import report
+
+        placed = [a for a in g.annotations if a.get("table") and self._opened is not None and self._opened.has(a["table"])]
+        if not placed or not edited and self.archive is self._opened and not self.modified:
+            return
+        held = self.marks(sheet).snapshot
+        if held is not None and held is self._held_then.get(id(sheet)):  # frozen when it was opened: as the file has them
+            for a in placed:
+                a["data"] = None if a["table"] in held.get("no_table", ()) else self._opened.read(a["table"])
+            return
+        if self._pages_then is None:
+            old = Document(read_archive(self._opened), None, self._opened.to_bytes())
+            self._pages_then = []
+            for a in old.project.analyses:
+                ways = (a.results.get("content"), None if a.analysis_class in INP.NO_INPUT else old.results(a))
+                src = old.source_of(a) if a.analysis_class not in INP.NO_INPUT else None
+                read = None if src is None else [(d.title or "", d.uid) for k, d in enumerate(src[0].datasets)
+                                                 if src[1] is None or k in src[1]]
+                self._pages_then.append((a.uid, read, [report.build(r, a.parameters.get("content", {})) for r in ways
+                                                 if r and not (len(r) == 1 and "error" in r)]))
+        here = {a.uid: a for a in self.project.analyses if a.uid}
+
+        def present(uid: str):
+            a = here.get(uid)
+            r = results(a) if a is not None else {"error": ""}
+            return [] if len(r) == 1 and "error" in r else report.build(r, a.parameters.get("content", {}))
+
+        def places(uid: str, read):
+            """Where the data sets it read are now among those it reads."""
+            src = self.source_of(here[uid]) if read is not None and uid in here else None
+            if src is None:
+                return None
+            now = [d.uid for k, d in enumerate(src[0].datasets) if src[1] is None or k in src[1]]
+            return [(title, now.index(u) if u in now else None) for title, u in read]
+
+        known = [(pages, lambda uid=uid: present(uid), places(uid, read)) for uid, read, pages in self._pages_then]
+        for a in placed:
+            drawn = self._opened.read(a["table"])
+            now = placed_tables.updated(drawn, known)
+            if now is not None:
+                a["data"] = now
+            else:
+                a["data"] = drawn if placed_tables.unchanged(
+                    [(pages, lambda uid=uid: present(uid)) for uid, _read, pages in self._pages_then if edited or uid in here]) else None
+
+    def _write_placed_tables(self, arc: ZipArchive) -> list[str]:
+        """The drawings of those tables as Refract shows them: Prism draws them from there too."""
+        touched = []
+        for i, g in enumerate(self.project.graphs):
+            sheet = f"graphs/{g.uid}/sheet.json"
+            if not g.uid or not arc.has(sheet) or b'"wmf"' not in arc.read(sheet):
+                continue
+            try:
+                shown = self.prism_graph(i).annotations
+            except (NotImplementedError, ValueError, ArithmeticError, LookupError):  # not drawn: its tables stay
+                continue
+            for a in shown:
+                name = a.get("table")
+                if not name or not arc.has(name):
+                    continue
+                if not a["data"]:
+                    held = self.marks(g).snapshot if self.marks(g).frozen else None
+                    if held is not None:
+                        held["no_table"] = sorted({*held.get("no_table", ()), name})
+                    self.last_report.append(f"{g.title}: the results table on it is of the data before (it is not known "
+                                            "which results it shows)")
+                elif a["data"] != arc.read(name):
+                    arc.put(name, a["data"])
+                    touched.append(name)
+        return touched
+
+    def _letters_of(self, index: int) -> Analysis | None:
+        """The analysis that gives a file's graph Prism's own letters."""
+        from ..formats import prism_letters as PL
+        from ..formats.pcff.walker import parse
+
+        blob = self.original_blobs.get(self.project.graphs[index].uid)
+        if not blob or PL.SWITCH.to_bytes(2, "little") not in blob or self.archive is None:
+            return None
+        found = PL.read(parse(blob))
+        for a in self.project.analyses if found is not None else ():
+            name = f"analyses/{a.uid}/sheet.json"
+            if a.uid and self.archive.has(name) and json.loads(self.archive.read(name)).get("fenID") == found["analysis"]:
+                return a
+        return None
+
+    def prism_letters(self, index: int) -> dict | None:
+        """The options of the compact letter display a graph from the file came with (refract.formats.prism_letters)."""
+        from ..formats import prism_letters as PL
+        from ..formats.pcff.walker import parse
+
+        blob = self.original_blobs.get(self.project.graphs[index].uid)
+        if not blob or PL.SWITCH.to_bytes(2, "little") not in blob:
+            return None
+        found = PL.read(parse(blob))
+        return None if found is None else {"case": found["case"]}
+
+    def _write_letters(self, arc: ZipArchive) -> list[str]:
+        """The letters of a graph as Prism's own compact letter display: it draws them itself, from the analysis
+        named in the graph."""
+        from ..formats import prism_letters as PL
+        from ..formats.pcff.walker import parse, serialize
+        from ..render import from_prism, letters
+
+        def source_table(t, sheet):  # as it was when the graph was frozen
+            held = self.marks(sheet).snapshot if self.marks(sheet).frozen else None
+            return next((c for x, c in held["tables"] if x is t), t) if held is not None else t
+
+        touched = []
+        tables = {id(t) for t in self.project.tables}
+        todo = [(ng.prism_uid, ng.title, ng.format.get("letters"), ng.table, lambda ng=ng: self.native_graph(ng), ng)
+                for ng in self.project.native_graphs if ng.prism_uid and id(ng.table) in tables]
+        for i, g in enumerate(self.project.graphs):
+            if g.uid and "letters" in self.prism_formats.get(g.uid, {}):
+                todo.append((g.uid, g.title, self.prism_formats[g.uid]["letters"],
+                             next(iter(from_prism.source_tables(self.project, i, self.archive)), None),
+                             lambda i=i: self.prism_graph(i), g))
+        for uid, title, opt, table, drawn, sheet in todo:
+            name = f"graphs/{uid}/data.bin"
+            if opt is None or table is None or not arc.has(name):
+                continue
+            ch, number = parse(arc.read(name)), None
+            if opt:
+                _project, results, source, _edited = self._frozen_view(sheet)
+                try:
+                    found = letters.source(self.project, source_table(table, sheet), results, source, drawn())
+                except (NotImplementedError, ValueError, ArithmeticError, LookupError):  # not drawn here either
+                    found = None
+                sheet = f"analyses/{found[0].uid}/sheet.json" if found is not None else None
+                number = json.loads(arc.read(sheet)).get("fenID") if sheet and arc.has(sheet) else None
+                if number is None:
+                    self.last_report.append(f"{title}: the compact letter display (no analysis in the file compares "
+                                            "every mean with every other)")
+            changed = PL.write(ch, {**letters.DEFAULT, **opt}["case"] if number is not None else None, number)
+            if number is not None:
+                changed = PL.drop_brackets(ch) or changed
+                other = [what for key, what in (("order", "the first letter for the smallest mean"),
+                                                ("apart", "what stands between two letters"))
+                         if opt.get(key, letters.DEFAULT[key]) != letters.DEFAULT[key]]
+                if other:
+                    self.last_report.append(f"{title}: compact letter display: {' and '.join(other)}")
+            if changed:
+                arc.put(name, serialize(ch))
+                touched.append(name)
+        return touched
 
     def _keep_ranges(self, g, uid: str) -> None:
         """Prism's own axis ranges stay on an edited graph as long as they suit its data."""
@@ -918,6 +1089,9 @@ class Document(QObject):
     def _prism_graph_edited(self, index: int) -> bool:
         from ..render import from_prism
 
+        named = self._letters_of(index)
+        if named is not None and self._changed_since_save(named, set()):  # its letters are of other comparisons
+            return True
         if self.project.graphs[index].uid in self._stale:  # Prism has not drawn it since its data were edited
             return not self._as_drawn(index)
         return any(self._differs_from_saved(t)
@@ -1050,6 +1224,7 @@ class Document(QObject):
                 src = self.source_of(a)
                 if src is not None and any(src[0] is t for t in tables):
                     results(a)
+            self._placed_tables(self.prism_graph(i), results, True, sheet)  # and results tables on it, of any table
         return {"results": copy.deepcopy(used), "tables": [(t, copy.deepcopy(t)) for t in tables], "edited": edited,
                 "current": False}
 
@@ -1072,22 +1247,44 @@ class Document(QObject):
         found = {**SM.read_prism(self.archive), **SM.read_own(self.archive)}
         held = SM.read_frozen(self.archive, self.project) if any(m.frozen for m in found.values()) or \
             self.archive.has(SM.FROZEN) else {}
+        both = SM.read_in_prism(self.archive) if held else set()
+        copies = set(self.prism_copies.values())
         for sheet in self._marked_sheets():
             uid = self._uid(sheet)
             m = found.get(uid)
-            if m is None and uid not in held:
+            graph = isinstance(sheet, NativeGraph) or isinstance(sheet, Graph) and uid not in copies
+            there = graph and FS.flagged(self.archive, FS.prism_uid(sheet))
+            if m is None and uid not in held and not there:
                 continue
             m = m or SM.NONE
-            if uid in held:
+            if uid in held and not (graph and uid in both and not there):  # (else it was unfrozen in Prism)
                 m = replace(m, frozen=True, snapshot=held[uid])
-            elif m.frozen and not isinstance(sheet, Analysis):
-                m = replace(m, frozen=False)  # nothing is known of what it showed
+                if there:
+                    self._in_prism.add(FS.prism_uid(sheet))
+                    self._marks[id(sheet)] = (sheet, m)  # drawn as it was frozen here
+                    if uid in both and FS.shows_other(self, sheet):
+                        del self._marks[id(sheet)]
+                        if (shown := FS.adopt(self, sheet)) is not None:
+                            m = replace(m, snapshot=shown)
+                        else:
+                            self.project.warnings.append(f"{sheet.title}: frozen again in Prism, with data that are not "
+                                                         "known here; Refract shows what it was frozen with before")
+            elif there and uid not in held and (shown := FS.adopt(self, sheet)) is not None:
+                m = replace(m, frozen=True, snapshot=shown)
+                self._in_prism.add(FS.prism_uid(sheet))
+            elif (m.frozen or there) and not isinstance(sheet, Analysis):
+                if there:
+                    self.project.warnings.append(f"{sheet.title}: frozen in Prism, with data that are not known here; "
+                                                 "Refract draws it from the present data")
+                m = replace(m, frozen=False)
             self._marks[id(sheet)] = (sheet, m)
         self._marks_written = dict(self._marks)
+        self._held_then = {k: m.snapshot for k, (_s, m) in self._marks.items() if m.frozen and m.snapshot is not None}
 
     def _write_marks(self, arc: ZipArchive) -> list[str]:
         touched: list[str] = []
-        own, held = {}, {}
+        own, held, both = {}, {}, set()
+        copies = self.prism_copy_uids()
         written = {}
         for sheet in self._marked_sheets():
             new, old = self.marks(sheet), self._marks_written.get(id(sheet), (None, SM.NONE))[1]
@@ -1100,14 +1297,27 @@ class Document(QObject):
                 own[uid] = new
             elif new != old or new.snapshot is not old.snapshot:
                 touched += SM.write_prism(arc, uid, sheet.title, old, new)
+            graph = isinstance(sheet, NativeGraph) or isinstance(sheet, Graph) and uid not in copies
+            if graph and not new.frozen and FS.prism_uid(sheet) in self._in_prism:
+                touched += FS.release(self, arc, FS.prism_uid(sheet))
             if new.frozen and new.snapshot is not None:
                 held[uid] = new.snapshot
+                why = None
+                if graph:
+                    entries, why = FS.write(self, arc, sheet, new.snapshot)
+                    touched += entries
+                    if why is None:
+                        both.add(uid)
+                        continue
                 if not (isinstance(sheet, Analysis) and new.snapshot.get("current")):
-                    self.last_report.append(f"{sheet.title}: frozen in Refract (in Prism it follows the data)")
+                    self.last_report.append(
+                        f"{sheet.title}: frozen in Refract (in Prism it stays as it was frozen there)"
+                        if graph and FS.flagged(arc, FS.prism_uid(sheet)) else
+                        f"{sheet.title}: frozen in Refract (in Prism it follows the data" + (f": {why})" if why else ")"))
         if SM.write_own(arc, own):
             touched.append(SM.SHEETS)
         try:
-            if SM.write_frozen(arc, held):
+            if SM.write_frozen(arc, held, both):
                 touched.append(SM.FROZEN)
         except TypeError as e:
             self.last_report.append(f"what the frozen sheets show was not saved ({e}): they follow the data when opened again")
@@ -1201,6 +1411,9 @@ class Document(QObject):
                 self._held_formats.discard(uid)
             arc.put(name, blob)
             touched.append(name)
+            if uid not in self._in_prism and FS.flagged(arc, uid) and FS.looks_other(self.original_blobs[uid], blob):
+                touched.extend(FS.release(self, arc, uid))  # the places it was frozen with are not those of this formatting
+                self.last_report.append(f"{self.project.graphs[i].title}: no longer frozen in Prism (its formatting changed)")
             self.prism_formats_written[uid] = copy.deepcopy(self.prism_formats.get(uid, {}))
             self._texts_written[uid] = copy.deepcopy(fmt)
         return touched

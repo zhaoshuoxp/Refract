@@ -19,7 +19,9 @@ from ._scipy import stats
 from .numeric import DERIVED_ULPS, differences_kind, reference
 from .three_way_rm import _contrast, subsets
 
-DESIGNS = ("COMPARE_CELLS", "COMPARE_ROWS")
+# Prism's two choices whose pairs are given (its dialog offers them for a table of two rows; E-three-way-pairs)
+GIVEN = {"COMPARE_CELLS_THAT_DIFFER_BY_SINGLE_FACTOR": ("r", "a", "b"), "COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS": ("r",)}
+DESIGNS = ("COMPARE_CELLS", "COMPARE_ROWS", *GIVEN)
 
 
 def _paired(a: np.ndarray, b: np.ndarray) -> tuple:
@@ -78,9 +80,11 @@ def compare(pw: dict, x: np.ndarray, titles: list[str], rows_used: list[int], ro
         raise NotImplementedError(f"three-way ANOVA comparisons {md}")
     s = MC.settings(pw)
     pd_ = pw.get("pairwiseDesign") or {}
-    if s["design"] not in ("ALL_VS_ALL", "CONTROL_VS_ALL", "SELECTED_VS_SELECTED"):
+    if md not in GIVEN and s["design"] not in ("ALL_VS_ALL", "CONTROL_VS_ALL", "SELECTED_VS_SELECTED"):
         return None
     kr = x.shape[0]
+    if md in GIVEN and kr != 2:
+        raise ValueError("three-way ANOVA: these comparisons need a table of two rows")
     n = np.isfinite(x).sum(axis=3)
     pooled = sphericity or w in ("a", "b") or not w
 
@@ -113,9 +117,17 @@ def compare(pw: dict, x: np.ndarray, titles: list[str], rows_used: list[int], ro
         size = [int(n[i, j // 2, j % 2]) for i, j in items]
     k = len(items)
     control = place(pd_.get("controlID") or {})
-    if s["design"] == "CONTROL_VS_ALL" and control is None:
+    if md not in GIVEN and s["design"] == "CONTROL_VS_ALL" and control is None:
         raise ValueError("three-way ANOVA: the control chosen for the comparisons has no values")
-    if s["design"] == "SELECTED_VS_SELECTED":
+
+    def factors(p, q) -> str:
+        (i1, j1), (i2, j2) = items[p], items[q]
+        return ("r" if i1 != i2 else "") + ("" if j1 is None or j1 // 2 == j2 // 2 else "a") + \
+            ("" if j1 is None or j1 % 2 == j2 % 2 else "b")
+
+    if md in GIVEN:
+        prs = [pr for pr in MC.pairs(k, "ALL_VS_ALL", 0) if factors(*pr) in GIVEN[md]]
+    elif s["design"] == "SELECTED_VS_SELECTED":
         ends = [[place(q) for q in p] for p in pd_.get("selectedPairIDList") or [] if isinstance(p, list) and len(p) == 2]
         prs = [(a, b) for a, b in ends if a is not None and b is not None and a != b]
     else:
@@ -130,11 +142,6 @@ def compare(pw: dict, x: np.ndarray, titles: list[str], rows_used: list[int], ro
         beta = fit["beta"].copy()
         beta[0] -= ref
         est = [float(v) for v in lm @ beta]
-
-    def factors(p, q) -> str:
-        (i1, j1), (i2, j2) = items[p], items[q]
-        return ("r" if i1 != i2 else "") + ("" if j1 is None or j1 // 2 == j2 // 2 else "a") + \
-            ("" if j1 is None or j1 % 2 == j2 % 2 else "b")
 
     def test(p, q) -> tuple:
         ends = [(est[p] + ref, size[p]), (est[q] + ref, size[q])]

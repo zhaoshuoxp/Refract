@@ -154,7 +154,7 @@ def write_prism(arc: ZipArchive, uid: str, title: str, old: Marks, new: Marks) -
                 a["highlightColor"] = f"{new.color}ff" if new.color else NO_COLOR
             if stays:
                 a["isFrozen"] = True
-            else:
+            elif at.startswith("analyses/"):  # (a graph's: frozen_graph.write)
                 a.pop("isFrozen", None)
 
         B.edit_json(arc, "document.json", attributes)
@@ -284,10 +284,17 @@ def read_frozen(arc: ZipArchive, project) -> dict[str, dict]:
         try:
             tables = [(by_uid[u], decode(t)) for u, t in j["tables"].items() if u in by_uid]
             out[uid] = {"results": decode(j["results"]), "tables": tables, "edited": j.get("edited") is True,
-                        "current": j.get("current") is True}
+                        "current": j.get("current") is True,
+                        "no_table": [x for x in j.get("no_table") or [] if isinstance(x, str)]}
         except (KeyError, TypeError, ValueError, AttributeError):
             project.warnings.append(f"{FROZEN}: a frozen sheet's data could not be read; it follows the data again")
     return out
+
+
+def read_in_prism(arc: ZipArchive) -> set[str]:
+    """The sheets among them that Refract froze in the file Prism opens as well."""
+    sheets = _entry(arc, FROZEN).get("sheets") or {}
+    return {uid for uid, j in sheets.items() if isinstance(j, dict) and j.get("in_prism") is True}
 
 
 def _stale_data(arc: ZipArchive, uid: str) -> str | None:
@@ -372,11 +379,13 @@ def write_restored(arc: ZipArchive, columns: list[DataSet]) -> list[str]:
     return touched
 
 
-def write_frozen(arc: ZipArchive, snapshots: dict[str, dict]) -> bool:
+def write_frozen(arc: ZipArchive, snapshots: dict[str, dict], in_prism: set[str] = frozenset()) -> bool:
     from .native_graphs import VERSION, _write_entry
 
     body = {uid: {"results": encode(s["results"]), "edited": bool(s.get("edited")), "current": bool(s.get("current")),
-                  "tables": {t.sheet_uid: encode(copy) for t, copy in s["tables"] if t.sheet_uid}}
+                  "tables": {t.sheet_uid: encode(copy) for t, copy in s["tables"] if t.sheet_uid},
+                  **({"no_table": s["no_table"]} if s.get("no_table") else {}),
+                  **({"in_prism": True} if uid in in_prism else {})}
             for uid, s in snapshots.items()}
     data = json.dumps({"version": VERSION, "sheets": body}, ensure_ascii=False) + "\n"
     return _write_entry(arc, FROZEN, data.encode("utf-8") if body else None)

@@ -113,6 +113,11 @@ def _x50_profile(x, y, b, ll, level, ll0=None):
     Newton run that stalls far from the estimate cannot fake a crossing."""
     crit = stats.chi2.ppf(level / 100, 1)
     target = ll - crit / 2
+    # in units of about the range of X (a power of 2: no rounding), so that the steps and tolerances
+    # below fit whatever the unit of X is
+    wide = float(np.ptp(x))
+    unit = 2.0 ** math.floor(math.log2(wide)) if wide > 0 else 1.0
+    x, b = np.asarray(x) / unit, (float(b[0]), float(b[1]) * unit)
     x50 = -b[0] / b[1]
 
     def ll1(v, b1):
@@ -128,8 +133,10 @@ def _x50_profile(x, y, b, ll, level, ll0=None):
                 break
             step = g / hh
             cur = ll1(v, b1)
-            while not ll1(v, b1 + step) >= cur and abs(step) > 1e-300:
+            while not ll1(v, b1 + step) >= cur:
                 step /= 2
+                if abs(step) < 1e-14 * (1 + abs(b1)):  # as good as it gets: only rounding is left
+                    return cur
             b1 += step
             if abs(step) < 1e-14 * (1 + abs(b1)):
                 break
@@ -152,7 +159,8 @@ def _x50_profile(x, y, b, ll, level, ll0=None):
             ends.append(None)  # no crossing: the region is unbounded on this side
     reenter = [side for side, e in zip(("lower", "upper"), ends, strict=True)
                if e is not None and ll0 is not None and ll0 >= target]
-    return ends[0], ends[1], reenter
+    lower, upper = (None if e is None else e * unit for e in ends)
+    return lower, upper, reenter
 
 
 EXP_MAX = math.log(np.finfo(float).max)

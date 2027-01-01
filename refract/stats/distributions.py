@@ -111,10 +111,21 @@ def tukey_sf(q: float, k: int, df: float) -> float:
     return 1.0 - ptukey(q, k, df)
 
 
+def _critical(excess, lo: float, hi: float, xtol: float) -> float:
+    """The root of a function that falls or rises through 0 above lo: hi is where the search starts
+    (1 df at alpha = 0.001 needs values in the thousands). inf: beyond what the tail can resolve."""
+    low = excess(lo)
+    while low * excess(hi) > 0:
+        lo, hi = hi, hi * 10
+        if hi > 1e12:
+            return math.inf
+    return float(optimize.brentq(excess, lo, hi, xtol=xtol, rtol=1e-15))
+
+
 @lru_cache(maxsize=4096)
 def qtukey(p: float, k: int, df: float) -> float:
     """Inverse of ptukey (critical q for confidence p)."""
-    return float(optimize.brentq(lambda q: ptukey(q, k, df) - p, 1e-8, 200.0, xtol=1e-15, rtol=1e-15))
+    return _critical(lambda q: ptukey(q, k, df) - p, 1e-8, 200.0, 1e-15)
 
 
 # ------------------------------------------------------------------ Dunnett
@@ -160,7 +171,7 @@ def dunnett_crit(alpha: float, lam, df: float) -> float:
 
 @lru_cache(maxsize=1024)
 def _dunnett_crit(alpha: float, lam: tuple, df: float) -> float:
-    return float(optimize.brentq(lambda c: dunnett_sf(c, lam, df) - alpha, 1e-6, 100.0, xtol=1e-14, rtol=1e-15))
+    return _critical(lambda c: dunnett_sf(c, lam, df) - alpha, 1e-6, 100.0, 1e-14)
 
 
 # ------------------------------------------- studentized maximum modulus (T3)
@@ -186,4 +197,4 @@ def smm_sf(c: float, m: int, df: float) -> float:
 
 @lru_cache(maxsize=1024)
 def smm_crit(alpha: float, m: int, df: float) -> float:
-    return float(optimize.brentq(lambda c: smm_sf(c, m, df) - alpha, 1e-6, 1000.0, xtol=1e-14, rtol=1e-15))
+    return _critical(lambda c: smm_sf(c, m, df) - alpha, 1e-6, 1000.0, 1e-14)

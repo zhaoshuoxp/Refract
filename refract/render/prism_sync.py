@@ -59,6 +59,7 @@ def summary(project, index: int, archive=None) -> dict | None:
     titles that are not automatic, manual axis ranges, the horizontal flag.
     None if the graph cannot be read."""
 
+    from ..formats import prism_letters
     from ..formats.pcff import fields as F
     from ..formats.pcff import texts as TX
     from ..formats.pcff import walker
@@ -96,7 +97,8 @@ def summary(project, index: int, archive=None) -> dict | None:
                 ranges[name] = {"ms": [round(v / 10_000) for v in ends], "tick": s.major_tick}
     titles = {"title": _explicit_title(ch, TX.graph_title_id(ch)),
               "x": _explicit_title(ch, TX.axis_title_id(ch, 0)), "y": _explicit_title(ch, TX.axis_title_id(ch, 1))}
-    return _clean({"horizontal": bool(head is not None and len(head) > 29 and head[29] & from_prism.HORIZONTAL),
+    letters = prism_letters.read(ch)
+    return _clean({**({"letters": letters["case"]} if letters else {}), "horizontal": bool(head is not None and len(head) > 29 and head[29] & from_prism.HORIZONTAL),
                    "plots": out_plots, "ranges": ranges, "titles": titles})
 
 
@@ -163,6 +165,12 @@ def apply(ng, base: dict, now: dict) -> list[str]:
                 fmt.setdefault(names[key], {})["title"] = nt[key]
             took.append({"title": "title", "x": "X title", "y": "Y title"}[key] if not horizontal or key == "title"
                         else f"{names[key].upper()} title")
+    if base.get("letters") != now.get("letters"):
+        if now.get("letters"):
+            fmt["letters"] = {**(fmt.get("letters") or {}), "case": now["letters"]}
+        else:
+            fmt.pop("letters", None)
+        took.append("compact letter display")
     ng.format = {k: v for k, v in fmt.items() if v != {}}
     return took
 

@@ -28,6 +28,7 @@ import struct
 from dataclasses import replace
 from statistics import NormalDist
 
+from ..formats import prism_letters
 from ..formats.pcff import fields as F
 from ..formats.pcff import propstore as PS
 from ..formats.pcff import walker
@@ -54,8 +55,8 @@ def _table_for(project: Project, uids: list[str], archive=None, fresh=None) -> D
             idx = [t.datasets.index(ds) for ds in sel]
             return replace(t, datasets=[t.datasets[i] for i in idx])
     s = _result_sheet(uids, archive)
-    if s is None:
-        return None
+    if s is None or any(t.sheet_uid and t.sheet_uid == s["uid"] and not t.is_result for t in project.tables):
+        return None  # (data sets of a table, deleted since the file was saved)
     t = _input_table(project, s, archive)
     if t is not None and t.kind == "multivariable":  # survival curves are drawn from the table the analysis read
         from .result_tables import Fresh
@@ -282,7 +283,7 @@ def _spacing(g: Graph, plots: list[dict], head: bytes | None, length: int, kind:
 def _bar_gap(g: Graph, head: bytes | None) -> None:
     """The gap between columns, 0x0013 +18 in percent of a bar's width (50: Prism's default)."""
     gap = struct.unpack_from("<H", head, 18)[0] / 100 if head is not None else 0.5
-    if gap == 0.5 or gap > 5 or not (g.family == "column" or g.x_as_columns):
+    if gap == 0.5 or gap > 5 or g.bar_gap == 0 or not (g.family == "column" or g.x_as_columns):
         return
     g.bar_gap = gap
     for s in g.series:
@@ -828,7 +829,8 @@ def pictures(chunks, rect, archive, uid: str | None, current: bool = True) -> li
     """Pictures (0x8020 type 4) and result tables or other programs' objects (type 13) placed on the graph,
     as annotations: a 0x20C7 names one in the sheet's mediaCollection, a bitmap or a Windows metafile. The
     object's third box holds it, 0x0022 its frame's line. current False: the data were edited, so the
-    drawing Prism keeps of a table no longer holds; its place says so."""
+    drawing Prism keeps of a table no longer holds; its place says so, unless what it shows can be told
+    (refract.render.placed_tables). table: the archive entry of a results table's drawing."""
     import json
     import struct
 
@@ -858,7 +860,7 @@ def pictures(chunks, rect, archive, uid: str | None, current: bool = True) -> li
             border = (width * U, (line[6], line[5], line[4], 255)) if 0 < width < 200 else None
         if x1 > x0 and y1 > y0:
             out.append({"kind": "picture", "data": archive.read(name) if name and (current or not table) else b"", "border": border,
-                        "note": OUTDATED if table else "",
+                        "note": OUTDATED if table else "", **({"table": name} if name and table else {}),
                         "box": tuple((v - o) * U for v, o in zip((x0, y0, x1, y1), rect[:2] * 2, strict=True))})
     return out
 
@@ -963,7 +965,7 @@ def annotations(chunks, rect, used: set) -> list[dict]:
     import struct
 
     x0, y0 = rect[0], rect[1]
-    hidden = hidden_texts(chunks)
+    hidden, letters = hidden_texts(chunks), prism_letters.text_ids(chunks)
     objs, turns, left = text_objects(chunks), text_angles(chunks), left_texts(chunks)
     out = []
     label_next = False  # the object before was a line or bracket: a text now is its label
@@ -1031,7 +1033,8 @@ def annotations(chunks, rect, used: set) -> list[dict]:
                     out[-1]["comparison"] = True  # Prism's own label: an analysis's comparison, not a drawn bracket
             if txt and txt not in PLACEHOLDERS:
                 a = {"kind": "text", "cx": ((box[0] + box[2]) / 2 - x0) * U, "top": (box[1] + TEXT_PAD - y0) * U,
-                     "text": rich.join("\n", [x.strip(" \t") for x in rich.lines(txt)]), "style": style}
+                     "text": rich.join("\n", [x.strip(" \t") for x in rich.lines(txt)]), "style": style,
+                     **({"letters": True} if tid in letters else {})}
                 if turns.get(tid):
                     a["angle"], a["cy"] = turns[tid], ((box[1] + box[3]) / 2 - y0) * U
                     if turns[tid] % 90:  # the box is the level text's: the turned one starts at the same top
@@ -1368,6 +1371,10 @@ def graph(project: Project, index: int, archive=None, use_cached: bool = True, r
                     ax.segments = [(low.min, low.max, tick, low.length * U),
                                    (s.min, s.max, s.major_tick, (s.length & 0xFFFF) * U)]
                 s = replace(s, min=sets[0].min, length=sets[0].length + (s.length & 0xFFFF))
+                broken_x = s
+            elif horizontal and s is not sets[0] and sets[0].log10 == s.log10 and s.min >= sets[0].max:
+                # a broken value axis of a graph on its side: drawn whole too, without the break
+                s = replace(s, min=sets[0].min, length=(sets[0].length & 0xFFFF) + (s.length & 0xFFFF))
                 broken_x = s
             # the stored range is what Prism drew (manual, or its automatic choice
             # cached when the graph was last shown); used for display
@@ -2096,11 +2103,18 @@ def _plot_kinds(g: Graph, t: DataTable, plots: list[dict]) -> None:
             if ps["style"] != BEFORE_AFTER or j + 1 >= len(g.series) or j + 1 >= len(t.datasets) or \
                     plots[j + 1]["style"] == MEANS:
                 continue
-            a, b = t.values(j, 0), t.values(j + 1, 0)
+            a = t.values(j, 0)
+            end = next((k for k in range(j + 1, len(plots)) if plots[k]["style"] == MEANS), len(plots))
+            later = range(j + 1, min(end, len(g.series), len(t.datasets)))
             for r in range(n):
-                if r < len(a) and r < len(b) and a[r] is not None and b[r] is not None:
-                    lines.append(build.Series("", "line", [float(j), float(j + 1)], [a[r], b[r]], connect=True,
-                                              color=g.series[j].color, in_legend=False))
+                if r >= len(a) or a[r] is None:
+                    continue
+                for k in later:  # a row's line passes over the columns without a value (Prism, E-frozen)
+                    b = t.values(k, 0)
+                    if r < len(b) and b[r] is not None:
+                        lines.append(build.Series("", "line", [float(j), float(k)], [a[r], b[r]], connect=True,
+                                                  color=g.series[j].color, in_legend=False))
+                        break
         for j, s in enumerate(g.series):  # the values at their column, no centre line
             if (s.kind == "scatter" or s.kind == "points" and styles[j] == BEFORE_AFTER) and j < len(t.datasets):
                 s.kind, s.spread_step = "points", 0.0

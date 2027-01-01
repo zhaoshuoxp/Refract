@@ -30,9 +30,9 @@ class LettersDialog(look.Dialog):
         form = QFormLayout(self)
         self.boxes = {}
         for key, label, choices in (
-                ("case", "Letters", (("upper", "A, B, C"), ("lower", "a, b, c"))),
+                ("case", "Letters", (("upper", "A, B, C"), ("lower", "a, b, c"), ("number", "1, 2, 3"))),
                 ("order", "First letter to", (("largest", "The largest mean"), ("smallest", "The smallest mean"))),
-                ("apart", "Several letters", (("", "AB"), (" ", "A B"), (",", "A,B")))):
+                ("apart", "Several letters", ((" ", "A B"), ("", "AB"), (",", "A,B")))):
             box = QComboBox()
             for v, text in choices:
                 box.addItem(text, v)
@@ -71,8 +71,7 @@ class WriteCommands:
         self.letters_menu = QMenu("Compact Letter Display", self)
         self.letters_menu.addAction("Show the Letters", lambda: self.show_letters(True))
         again = self.letters_menu.addAction("Show Brackets and Stars Again", lambda: self.show_letters(False))
-        self.letters_menu.aboutToShow.connect(lambda: again.setEnabled(bool(
-            ((v := self._graph_view()) is not None and v.current_format() or {}).get("letters"))))
+        self.letters_menu.aboutToShow.connect(lambda: again.setEnabled(self._letters_shown(self._graph_view()) is not None))
         self.letters_menu.addSeparator()
         self.letters_menu.addAction("Options\u2026", self.letters_dialog)
 
@@ -153,10 +152,21 @@ class WriteCommands:
                                                                                self.doc.archive)), None)
         return letters.source(self.doc.project, t, self.doc.results, self.doc.source_of, v.graph) if t is not None else None
 
+    def _prism_letters(self, v) -> dict | None:
+        """The options of the letters a file's graph came with."""
+        return self.doc.prism_letters(v.index) if v is not None and getattr(v, "ng", None) is None else None
+
+    def _letters_shown(self, v) -> dict | None:
+        """The options of the letters the shown graph has; None: it has none."""
+        if v is None:
+            return None
+        own = (v.current_format() or {}).get("letters")
+        return (self._prism_letters(v) or None) if own is None else own or None
+
     def toggle_letters(self) -> bool:
         """The letters over the groups; with them shown, their options (as a second click does in Prism)."""
         v = self._graph_view()
-        if v is not None and (v.current_format() or {}).get("letters"):
+        if self._letters_shown(v) is not None:
             return self.letters_dialog()
         return self.show_letters(True)
 
@@ -168,13 +178,16 @@ class WriteCommands:
             return self._no("Letters need an analysis of this table that compares every mean with every other mean: "
                             "Analyze \u25b8 one-way ANOVA (or two-way ANOVA, all cell means, for a graph with the "
                             "groups side by side) with multiple comparisons.")
-        return v.set_format(letters.switched(v.current_format(), on, options))
+        fmt = letters.switched(v.current_format(), on, options)
+        if not on and self._prism_letters(v):
+            fmt["letters"] = False
+        return v.set_format(fmt)
 
     def letters_dialog(self) -> bool:
         v = self._graph_view()
         if v is None:
             return False
-        d = LettersDialog((v.current_format() or {}).get("letters") or {}, self)
+        d = LettersDialog(self._letters_shown(v) or {}, self)
         return self._exec(d) and self.show_letters(True, d.options())
 
     def toggle_risk(self) -> bool:

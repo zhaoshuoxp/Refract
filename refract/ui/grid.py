@@ -5,8 +5,16 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QRect, QSize, Qt
+from PySide6.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
+    QLocale,
+    QRect,
+    QSize,
+    Qt,
+)
 from PySide6.QtGui import QAction, QFontMetrics, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
@@ -111,6 +119,22 @@ def block_of(text: str) -> list[list[str]]:
     while block and block[-1] == [""]:
         block.pop()
     return block
+
+
+def without_thousands(block: list[list[str]], comma: bool | None = None) -> list[list[str]]:
+    """Pasted numbers written with a comma between the thousands, without it: 1,234.5 is 1234.5. 1,234 alone can be
+    either: it is taken as the system writes numbers (comma: it is the decimal mark there), and as a decimal comma
+    when another cell can only be one (7,5)."""
+    cells = [v.strip() for line in block for v in line if "," in v]
+    groups = re.compile(r"[-+]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?")
+    if not any(map(groups.fullmatch, cells)):
+        return block
+    if not any("." in v or v.count(",") > 1 for v in cells if groups.fullmatch(v)):
+        if comma is None:
+            comma = QLocale.system().decimalPoint() == ","
+        if comma or any(re.fullmatch(r"[-+]?\d*,\d+", v) and not groups.fullmatch(v) for v in cells):
+            return block
+    return [[v.replace(",", "") if groups.fullmatch(v.strip()) else v for v in line] for line in block]
 
 
 def cell_text(v: str) -> str:
@@ -257,6 +281,7 @@ class TableSheet(QTableView):
         if not block:
             return False
         r0, _r1, c0, _c1 = self._bounds() or (0, 0, 0, 0)
+        block = without_thousands(block)
         cols = self.model_.cols
         if transpose:
             n = max(map(len, block))

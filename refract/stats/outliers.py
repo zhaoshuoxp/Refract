@@ -92,7 +92,7 @@ def rout(vals, q: float) -> list[int]:
     return [int(i) for i in order[:k]]
 
 
-def identify_outliers(params: dict, columns) -> dict:
+def identify_outliers(params: dict, columns, names: list[str] | None = None) -> dict:
     calc = params.get("calc", {})
     method = calc.get("method", "GRUBBS_SINGLE")
     alpha, q = calc.get("alpha", 0.05), calc.get("q", 1.0)
@@ -100,7 +100,7 @@ def identify_outliers(params: dict, columns) -> dict:
         raise ValueError("Grubbs alpha must be greater than 0 and less than 1")
     if method == "ROUT" and not 0 < q < 100:
         raise ValueError("ROUT Q must be greater than 0% and less than 100%")
-    titles = [chr(65 + i) for i in range(len(columns))]
+    titles = [names[i] if names and i < len(names) and names[i] else chr(65 + i) for i in range(len(columns))]
     samples, cleaned, outl = {}, [], []
     total = 0
     for c, col in enumerate(columns):

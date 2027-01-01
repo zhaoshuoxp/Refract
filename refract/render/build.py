@@ -272,6 +272,13 @@ def group_centre(g: Graph, s: Series, j: int) -> float:
     return (min(s.xs) + max(s.xs)) / 2 if g.dividers and s.xs else float(j)
 
 
+def bar_foot(g: Graph) -> float:
+    """The value its bars start at, on an axis that shows it (qt.Scale.foot)."""
+    if g.y_axis.log:
+        return 1.0 if g.family == "column" else 0.0
+    return g.y_axis.probability / 2 if g.y_axis.probability and g.family == "column" else 0.0
+
+
 def _top_near(g: Graph, x1: float, x2: float) -> float | None:
     """The highest thing plotted between two positions (bars, error bars, points); on a nested graph, in the
     whole of the groups there."""
@@ -284,6 +291,9 @@ def _top_near(g: Graph, x1: float, x2: float) -> float | None:
         for i, x in enumerate(s.xs):
             if lo <= x <= hi:
                 vals += [v for v in ([s.ys[i]] if i < len(s.ys) else []) if v is not None]
+                if s.kind == "bar" and i < len(s.ys) and s.ys[i] is not None:  # a bar that hangs ends where it starts
+                    vals.append(s.base[i] if s.base is not None and i < len(s.base) and s.base[i] is not None else
+                                bar_foot(g))
                 vals += [v for e in (s.err_hi,) if i < len(e) for v in [e[i]] if v is not None]
                 vals += list(s.points[i]) if i < len(s.points) else []
                 if s.box and i < len(s.box) and s.box[i]:
@@ -303,12 +313,15 @@ def add_significance(g: Graph, pairs: list[tuple[float, float, str] | tuple[floa
         return g
     log = g.y_axis.log
     if log:  # stacked in decades: work in log10 units
-        tops = [v for v in (ext[2], ext[3]) if v > 0]
+        tops = [v for v in (ext[2], ext[3], bar_foot(g) if any(s.kind == "bar" for s in g.series) else 0.0) if v > 0]
         if not tops:
             return g
         span = max(math.log10(max(tops)) - math.log10(min(tops)), 1.0)  # at least a decade
     else:
-        span = (ext[3] - min(ext[2], 0.0)) or 1.0
+        high = max(ext[3], 0.0) if any(s.kind == "bar" for s in g.series) else ext[3]
+        span = (high - min(ext[2], 0.0)) or 1.0
+        if high > ext[3]:  # every bar hangs: the axis is made longer at both ends
+            span *= 1.5
     placed: list[dict] = []
     for x1, x2, label, *identity in sorted(pairs, key=lambda p: (abs(p[1] - p[0]), min(p[0], p[1]))):
         base = _top_near(g, x1, x2)

@@ -326,7 +326,7 @@ Rules come from `tools/nonlinear_parity.py`: 14 data sets generated from the 7 b
   - `goodnessOfFit` {df, r2, adjR2, ss, syx, rmse, aicc}. r2 and ss are wrapped in another hash layer.
   - `dataSummary`, `iterationCount` (not reproduced), plus the equation text and TeX.
 - **Verified rules:**
-  - **Profile likelihood** (`confidence.ciMethod` PROFILE_LIKELIHOOD; the other value is WALD): the limits are where the re-minimised SS reaches SS·(1 + F(level; 1, df)/df). We march outwards from the estimate in growing steps and take the first crossing. A limit with no crossing within 6 SE is "undefined": Prism's defined limits reach at most 4.3 SE, and its undefined ones cross only at 9.6 SE or beyond (batch 11h; 100 SE before).
+  - **Profile likelihood** (`confidence.ciMethod` PROFILE_LIKELIHOOD; the other value is WALD): the limits are where the re-minimised SS reaches SS·(1 + F(level; 1, df)/df). We march outwards from the estimate in growing steps and take the first crossing. How far away a limit may lie is given under "Fixes of the fourth scan" (E-scan4); the 6 SE once used here were wrong.
   - **Transforms:** an ASYMMETRICAL one-parameter transform maps the CI endpoints, each by itself (one that is undefined leaves the other). A side where the SS only jumps over the target, at a bound where the curve becomes another one, is undefined (E-profile-jump). Otherwise the SE comes from the delta method, and under profile likelihood the CI is "undefined".
   - **Goodness of fit:** rmse = √(SS/(n−1)); AICc counts K = free parameters + 1; adjR2 uses df = n − free parameters.
   - **Constraints:** `model.constraints` = {name: {"type": T, "value": v}}, with T = CONST, GREATER or LESS. Nine other names and a per-data-set list form were all reset to UNKNOWN.
@@ -581,7 +581,7 @@ The parameter layout comes from a Prism-made sample (`corpus/manual/batch4_sampl
 - **Comparison** (`modelComparison`): one entry per data set when both models are per data set, otherwise one global entry (ids without col), in which a per-data-set model contributes the sums of its SS and df.
   - **F test:** the simple model is the one with more df. F = ((SS_s − SS_c)/(df_s − df_c))/(SS_c/df_c). The complex model is preferred when P < alpha. Equal df gives status MODELS_EQUAL_DF, f and P "undefined", dfNumerator 0, and Model 1 preferred.
   - **AICc:** aicDifference = AICc(simple) − AICc(complex); probability(simple) = 1/(1 + e^(Δ/2)). probabilitiesRatio is the larger probability over the smaller, and the preferred model is the more probable one.
-- **Profile-likelihood limits:** a limit with no crossing within **6 SE** is "undefined". The sample has undefined limits at 9.6 and 92 SE, and the earlier parity has defined ones up to 4.3 SE. Profile refits are warm-started and use a 1e-12 tolerance, which brings a 3-curve global profile down from minutes to seconds.
+- **Profile-likelihood limits:** see "Fixes of the fourth scan" for the limits Prism leaves undefined. Profile refits are warm-started and use a 1e-12 tolerance, which brings a 3-curve global profile down from minutes to seconds.
 - **Starts:** a single start can stop in a worse local minimum (one table: SS 3418 against Prism's 2760). The global fit therefore also starts from each data set's own estimates and from their mean for the shared parameters, and keeps the lowest SS.
 - **UNSTABLE:** a parameter whose Jacobian column has vanished (a Hill slope run off to a step) has status UNSTABLE, se and CI "undefined", and is left out of the covariance, as Prism reports it.
 - **Known:**
@@ -1302,7 +1302,52 @@ by Prism 11.1; 24 linear fits and 18 graphs compared with Refract's. Tests: test
   its window is 1/600 inch; the object's third box is its place, `0x0022` the frame's line.
 - Refract plays the metafile (refract/render/metafile.py). Prism lays the table out again when
   it exports a graph, so its last columns can be narrower than in the stored drawing.
-- After an edit of the data the drawing is out of date: its place says so instead.
+- **E-placed-live (2026-12-31):** nothing in the file says which results sheet the table came from,
+  yet Prism recomputes it when it opens a file whose data changed. Refract finds the analysis, rows
+  and columns whose earlier readings are the numbers the drawing shows, and puts the present ones
+  there (refract/render/placed_tables.py). A table it cannot place (composite ANOVA tables) still
+  says in its place that it is out of date.
+  Tests: tests/test_placed_tables.py.
+
+## Frozen graphs (E-frozen, 2026-12-31)
+
+Method: graphs frozen in Prism 11.1 beside the same ones not frozen; Refract's files opened there.
+Code: refract/formats/frozen_graph.py, refract/ui/frozen_sheets.py. Tests: tests/test_frozen_graph.py.
+
+- **Switch:** `isFrozen: true` in `graphs/<uid>/sheet.json`. Prism lays nothing out on a frozen sheet:
+  it draws the places kept in the graph, so only a graph that Prism itself laid out, with these data
+  and this formatting, can be frozen in the file. Changed colours (`0x0852`) keep the layout valid.
+- **`0x20D1`**, one per plot after its `0x009C`: nine int32 (kind, points, numbers per point, total,
+  lines or not, -1, -1, 0, -1), then the numbers in 1/600 inch from the axes' origin; -1 is a missing
+  value. `0x20D0`: the same per row, for grouped and nested graphs with symbols, boxes or violins.
+- **Kinds:** 0 XY and survival, 1 and 2 grouped (vertical, horizontal), 3 column scatter, 4 box and
+  floating bars, 5 and 6 column bars, 7 means, 8 before-after, 9 pie, 10 heat map, 11 violin.
+  A heat map's cells are in `0x80F6`. Survival curves: the third number is 0x80000 for a censored
+  subject, and symbol code 14 keeps the ticks.
+- Lines per replicate (`0x809E`) have a value that is not understood: such graphs are not frozen in
+  the file, and saving says so.
+
+## Logarithmic axes as Prism lays them out (E-log, E-log-bars, 2026-12-31)
+
+- `0x0017` +16/+24, the range drawn last, and the crossing hold exponents on a logarithmic axis.
+  Prism lays out from them first; plain values there put the graph far outside its page.
+- Bars of a column table start at 1 on a logarithmic axis; those of grouped, XY and stacked graphs
+  start at the axis. Points at X = 0 are not joined on a logarithmic X axis.
+
+## Letters over the groups (E-letters, 2026-12-31)
+
+Code: refract/formats/prism_letters.py. Tests: tests/test_prism_letters.py.
+
+- **`0x2017`** (76 bytes, before the graph's `0x8012`) is the switch: +8 shown, +24 the graph's own
+  number (the payload of `0x8012`; Prism drops the switch when it is another one), +28 outside the
+  plot, +32 the analysis (its `fenID`), +36 colour, +40 size (f32), +48 automatic font, +52 direction,
+  +56 case (0 upper, 1 lower, 2 numbers), +60 gap (f64, inch).
+- Prism works the letters out, draws them and lets them follow the data; they are ordinary texts, the
+  last ones, as many as `0x2016` +8 says. Taking the switch off leaves them, so they are deleted too.
+- Brackets of comparisons beside letters are deleted with their labels: the hidden flag has no effect.
+- One-way and two-way (every cell compared) work; stacked graphs draw no letters. The order of the
+  letters and what stands between two of them are not in the file.
+
 
 ## Fitted curves (E-curves, 2026-12-30)
 
@@ -1384,9 +1429,10 @@ Method: one field changed at a time, exported by Prism 11.1. Tests: tests/test_b
   `PCFF_Plot::symbolBorderColor`. Its width is the code in `0x8028` +124 and `0x009C` +157, (code - 7) x
   0.72 pt, and the f32 at `0x009C` +273 in 1/600 inch. The line is centred on the symbol's own outline.
 - **Pies, `0x80D6`:** +16 bit 0 outlines the outer edge (a donut's hole too) and the legend's swatches, bit 1
-  draws lines between the slices, in `PCFF_PiePlotData::clOuterBorderColor` and `clInnerBorderColor`. The f32
-  at +592 and +596 are the two widths. They are right in files Prism saved, but Prism goes on drawing the old
-  width when only they are changed: where it takes it from was not found, so Refract writes no width.
+  draws lines between the slices, in `PCFF_PiePlotData::clOuterBorderColor` and `clInnerBorderColor`. The
+  widths are the codes at +40 (outer) and +48 (inner), (code - 7) x 0.72 pt, with the f32 at +592 and +596 in
+  1/600 inch. They count only when the width is not left to Prism: +588 bit 0 (outer) and bit 1 (inner) are set
+  while it is automatic. Prism draws no border wider than code 14, 5.04 pt (E-pie-width).
 - **`0x009C` +137 = 0x8b** ties the plot to its pie record: with another value Prism draws no pie.
 - **Pie legends:** a placeholder "Row n" shows the row's title, or "Legend" when it has none; an entry without a
   slice is left out and the ones below move up.
@@ -1751,6 +1797,9 @@ a PNG looks darker than the graph on screen. Refract shows and exports what Pris
 fills of bars without values are the exception: they carry the stored numbers as sRGB. Multiple-variables graphs
 keep their colours in JSON as hexadecimal numbers; the same conversion applies (their PDFs name the Generic RGB
 profile). The named colour maps are drawn with their published colours.
+- **Saturated colours:** Generic RGB holds no pure sRGB red, green, blue or magenta. What Refract
+  stores for the three primaries is within 0.2 of the nearest colour it can hold; of 216 colours over the cube the
+  worst could come 3.3 (CIE 1976 difference) nearer, by getting lighter.
 
 ## Analyses offered and checked in phase 8 (E-stats8)
 
@@ -1786,7 +1835,7 @@ profile). The named colour maps are drawn with their published colours.
   letters in 875 of 879 t tests and 861 of 920 one-way ANOVAs of the
   corpus (the rest: P values at the threshold, older stored results
   without letters, and a few groupings where several letterings are
-  valid). Two-way ANOVA's letters are not written yet.
+  valid). For letters over a graph see "Letters over the groups".
 - **Fit spline / LOWESS (phase 8: first findings; see phase 8c):** the curve is a results table
   (view) whose X is a series from the first to the last X, 4 points per
   data point (Prism sets calc.curve.segmentCount so). CUBIC_SPLINE is a
@@ -2109,6 +2158,11 @@ tables computed by the trial Prism; every value matched.
   at its own level (98.828125 for n = 11 at 95 %); harmonicMean (positive values; CI: the t
   interval of the reciprocals, inverted) and quadraticMean (CI: the square root of the t interval
   of the squares, lower end at least 0).
+- **Pairs that are part of the choice (E-three-way-pairs, 2026-12-31):** with two rows Prism also
+  offers `COMPARE_CELLS_THAT_DIFFER_BY_SINGLE_FACTOR` (12 comparisons) and
+  `COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS` (4); `pairwiseDesign.type` is "UNKNOWN". They are ordinary
+  cell comparisons, corrected as one family. Prism has no chosen pairs and no chosen control cell for
+  a three-way ANOVA. Tests: tests/test_three_way_pairs.py.
 
 ## Options of the analyses (E-options-prism)
 
@@ -2469,3 +2523,27 @@ tests/test_curve_fits.py, tests/test_equation_language.py, tests/test_fit_option
   effect, LS or ROBUST), nor an equation with an undeclared name: Prism 11.1 crashed on both.
 - **Residual graphs:** `graph.residualPlots` knows QQ_PLOT and ACTUAL_VS_PREDICTED; the names of the others are
   not known.
+
+## Fixes of the fourth scan (E-scan4, 2026-12-31)
+
+Method: synthetic tables recomputed by Prism 11.1. Tests: tests/test_scan4_stats.py.
+
+- **Repeated measures one-way ANOVA:** a row without any value is no subject; it does not make the
+  table one with missing values (GLM, not the mixed model).
+- **Area under the curve:** a point on the baseline ends a peak. The next peak starts at the last such
+  point before it: 0, 5, 0, 0, 5, 0 at X = 0..5 has peaks from 0 to 2 and from 3 to 5.
+- **Remove baseline:** the first and last rows are those of the whole table that hold a Y value in any
+  data set. Means entered with SD and N, or SEM and N, give the result's SE; an SD without N gives none.
+- **Normalize:** entered SD or SEM is stretched along and N is kept. With %CV Prism stretches the %CV
+  number as if it were an SD; Refract converts it to the SD first (on purpose different).
+- **Fraction of total:** a negative value leaves its column, row or (grand total) the whole table blank.
+- **Profile likelihood:** limits lie as far out as the data put them (12.7 SE with 1 df at 95%; up to
+  870 SE in stored results). Two undefined ones at 9.2 and 9.6 SE were the other limit with its sign
+  turned (Hill slope, Top and Bottom exchanged); one at 1.9 SE was given. Over 5900 stored limits agree.
+- **ln(2)/K when the interval of K holds 0:** the limit on that side is "+inf".
+- **Tukey and Games-Howell near 1 df:** the algorithm has no P below about 0.02 there, so at alpha
+  0.01 the interval is "-inf" to "+inf". After a Welch ANOVA there is no warning about another alpha.
+- **Prune rows:** an end left blank is stored as 1e300 (or -1e300); Prism keeps every row with it.
+- **One matched factor with two levels** (two- and three-way ANOVA; rows, if the table has two): Prism
+  stores `assumeSphericity` as true whatever was asked for, and compares with the pooled error. Refract
+  computes so too: 96 of 96 comparisons of a three-way ANOVA matched by two rows agree.

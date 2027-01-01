@@ -649,7 +649,8 @@ def write(key: str, fs: list[Field], c: dict, v: dict, levels) -> None:
         if f.path and v.get(f.key) is not None:
             x = v[f.key]
             put(c, f.path, int(x) if f.kind == "int" else float(x) if f.kind == "float" else x)
-    if key in ("two_way", "three_way") and v["against"] == "CONTROL_VS_ALL" and v["compare"] != "NO_TESTS":
+    if key in ("two_way", "three_way") and v["against"] == "CONTROL_VS_ALL" and v["compare"] not in (
+            "NO_TESTS", "COMPARE_CELLS_THAT_DIFFER_BY_SINGLE_FACTOR", "COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS"):
         md = v["compare"]
         columns = md in ("COMPARE_COLUMNS", "COMPARE_CELLS") or md.startswith("COMPARE_CELLS_BY_COLUMNS")
         rows = md in ("COMPARE_ROWS", "COMPARE_CELLS") or md.startswith("COMPARE_CELLS_BY_ROWS")

@@ -180,7 +180,7 @@ LABELS = {
     "ggEpsilon": "Geisser-Greenhouse epsilon", "factorNames": "Factor names", "warning": "Warnings",
     "xIntercept": "X intercept", "yIntercept": "Y intercept", "slope": "Slope",
     "sample1": "First", "sample2": "Second", "rankMeansDifference": "Difference of mean ranks",
-    "meanRanks": "Mean rank", "sumOfRanks": "Sum of ranks", "rankSumsDifference": "Difference of rank sums",
+    "meanRanks": "Mean rank", "sumOfRanks": "Sum of ranks", "rankSumsDifference": "Difference of mean ranks",
     "missing": "Missing values", "hypotheticalValue": "Hypothetical value", "discrepancy": "Discrepancy",
     "rowFactorVsColFactor": "Interaction", "colCount": "Number of columns", "rowCount": "Number of rows",
     "isBalancedDesign": "Balanced design", "nnt": "Number needed to treat", "dAgostinoPearsonTest":
@@ -419,6 +419,11 @@ def status_text(v: str) -> str:
 MAIN_P = {"pValue", "pValueAdjusted"}
 
 
+def decides(key: str, v: dict) -> bool:
+    """The P value of a test that decides: an uncorrected one where it is the only one (Fisher's LSD)."""
+    return key in MAIN_P or key == "pValueIndividual" and not any(k in v for k in (*MAIN_P, "qValue"))
+
+
 NOT_TESTED = "Not available"  # a comparison or test without a valid P value: no summary, never significant
 
 
@@ -537,7 +542,7 @@ def _cells(v, s: Style, key: str = "") -> dict[str, str]:
             x = x["value"]
         if is_p(x):
             out[label(k)] = p_text(x.get("value"), s)
-            if k in MAIN_P:
+            if decides(k, v):
                 out["Summary"] = summary(x, s, v.get("status"))
                 out["Significant?"] = _yes_no(significance(x, v.get("status")))
         elif is_ci(x):
@@ -775,7 +780,8 @@ def build(content: dict, params: dict | None = None, meta: list[tuple[str, str]]
             if is_p(v):
                 into.rows += _p_rows(k, v, s, level)
             elif is_ci(v):
-                into.rows.append(Row(ci_label(k, v), [ci_text(v, s)], level))
+                name = f"{v.get('level', 95):g}% limits of agreement" if k == "ci" and "bias" in d else ci_label(k, v)
+                into.rows.append(Row(name, [ci_text(v, s)], level))
             elif isinstance(v, dict):
                 n0 = len(into.rows)
                 name = "Number of clusters" if k == "models" and clusters else label(k)

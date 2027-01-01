@@ -87,7 +87,8 @@ def roc_curve(params: dict, columns) -> dict:
 # ------------------------------------------------------------- area under curve
 def _segments(x, d):
     """Split the curve (x, d = y - baseline) at its baseline crossings (linear
-    interpolation): [(sign, x_start, x_end, area, [point indices])]."""
+    interpolation): [(sign, x_start, x_end, area, [point indices])]. A point on the baseline ends a
+    peak; the next one starts at the last such point before it (Prism 11.1, E-scan4)."""
     segs = []
     cur = None
     for i in range(len(x)):
@@ -97,7 +98,15 @@ def _segments(x, d):
             continue
         j = i - 1
         sj = cur["sign"]
-        if s == sj or s == 0 or sj == 0:
+        if s == 0:
+            if sj != 0:
+                cur["area"] += (x[i] - x[j]) * d[j] / 2
+                cur["pts"].append(i)
+                cur["x1"] = x[i]
+                segs.append(cur)
+            cur = {"sign": 0, "x0": x[i], "area": 0.0, "pts": [i]}
+            continue
+        if s == sj or sj == 0:
             cur["area"] += (x[i] - x[j]) * (d[i] + d[j]) / 2
             cur["pts"].append(i)
             if sj == 0:

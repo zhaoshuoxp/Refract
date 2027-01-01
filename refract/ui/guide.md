@@ -20,7 +20,7 @@ The toolbar's **Sheet** group marks the shown sheet:
 
 - **Highlight the Sheet** gives it a colour in the side bar.
 - **Floating Note** puts a note over it. Drag it by its top strip, resize it at its corner, fold it with the arrow, delete it with the cross.
-- **Freeze** keeps a results sheet or a graph as it is when the data change; a snowflake marks it in the side bar. Click again to let it follow the data. In Prism a graph frozen in Refract still follows the data.
+- **Freeze** keeps a results sheet or a graph as it is when the data change; a snowflake marks it in the side bar. Click again to let it follow the data. A graph that Prism has drawn with the same data and formatting is frozen in Prism as well; the report after saving names those that are not.
 
 ## Data tables
 

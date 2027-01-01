@@ -71,10 +71,12 @@ def test_pie_borders_are_written(tmp_path, style):
     assert not own.series[0].border_width and not prism.series[0].border_width
 
 
-def test_a_pie_border_width_prism_does_not_take_is_reported(tmp_path):
-    d, own, prism = written(tmp_path, "parts_of_whole", "pie", {"0": {"border_width": 3}})
-    assert own.series[0].border_width == 3 and prism.series[0].border_width == pytest.approx(1.44)
-    assert any("the width of the pie's border" in x for x in d.last_report)
+@pytest.mark.parametrize("width, drawn", [(0.3, 0.72), (2, 2.16), (3, 2.88), (4, 4.32), (6, 5.04)])
+def test_a_pie_border_width_is_written(tmp_path, width, drawn):
+    """As Prism 11.1 drew them: steps of 0.72 pt, and nothing wider than 5.04 (E-pie-width)."""
+    d, own, prism = written(tmp_path, "parts_of_whole", "pie", {"0": {"border": "#ff0000", "border_width": width}})
+    assert own.series[0].border_width == width and prism.series[0].border_width == pytest.approx(drawn)
+    assert any("widest Prism draws" in x for x in d.last_report) == (width > 5.4)
 
 
 def test_a_pies_legend_has_the_rows_titles(tmp_path):

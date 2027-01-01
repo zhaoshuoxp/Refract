@@ -1549,23 +1549,36 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
         self.doc.copy_prism_layout(index)
 
     def _analysis_changed(self, a) -> None:
-        from ..render import from_prism
-
         src = self.doc.source_of(a) if self.doc is not None else None
         self._refresh_native(src[0] if src else None)
-        for ref in list(self.views):  # the file's graphs of its results
-            if self.doc is not None and ref[0] == "graphs" and any(x is a for x in from_prism.source_analyses(
-                    self.doc.project, ref[1], self.doc.archive)):
+        for ref in list(self.views):  # the file's graphs: of its results, or with letters, a table or a text of them
+            if self.doc is not None and ref[0] == "graphs":
                 self._invalidate(ref)
 
     def _table_edited(self, table) -> None:
         from ..render import from_prism
 
         self._refresh_native(table)
+        self._retitle()
         for ref in list(self.views):
             if ref[0] == "graphs" and any(t is table for t in from_prism.source_tables(
                     self.doc.project, ref[1], self.doc.archive)):
                 self._invalidate(ref)
+
+    def _retitle(self) -> None:
+        """A renamed table's name in the side bar, its family and the bottom bar."""
+        titles = {("tables", i): t.title or "(untitled)" for i, t in enumerate(self.doc.project.tables)}
+        old = [it for it in self.sheet_items() if it.text(0) != titles.get(tuple(it.data(0, ROLE)), it.text(0))]
+        for it in old:
+            it.setText(0, titles[tuple(it.data(0, ROLE))])
+            it.setToolTip(0, it.text(0))
+        ref = self._current_ref()
+        if old:
+            self._families = None
+            self._show_family()
+            if ref is not None and self._gallery is None:
+                kind = look.SHEET_ICONS[ref[0]]
+                self.bottom.show_sheet(kind, dict(self._sections())[dict(SECTIONS)[kind]], ref)
 
     def _file_job(self, message, operation):
         if self._busy:
@@ -1575,6 +1588,8 @@ class MainWindow(SheetCommands, ClipboardCommands, ArrangeCommands, WriteCommand
             return run_file_job(self, message, operation)
         finally:
             self._busy = False
+            if (view := self.current_view()) is not None:
+                self._update_actions(view)  # enabling the window enabled every menu in it
             if self._pending_files:
                 look.later(self, self._open_pending)
 
