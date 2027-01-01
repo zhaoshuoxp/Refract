@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
@@ -345,7 +346,10 @@ class SettingsDialog(look.Dialog):
             look.forget_setting(DEFAULT_KEY)
         super().accept()
 
-    def reject(self) -> None:
-        self.toolbar.closed = True
-        self.toolbar.ribbon.arrange(prefs.get("toolbar/layout"))
-        super().reject()
+    def done(self, r: int) -> None:
+        """Cancelled: the toolbar as it was. (Not in a `reject` of its own: PySide 6.8, in the Linux packages, damages
+        memory when a dialog goes that has both an `accept` and a `reject` in Python for its buttons.)"""
+        if r != QDialog.Accepted:
+            self.toolbar.closed = True
+            self.toolbar.ribbon.arrange(prefs.get("toolbar/layout"))
+        super().done(r)

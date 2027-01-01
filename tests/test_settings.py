@@ -25,16 +25,29 @@ def app(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def w():
+def another():
+    """Makes main windows. Each is deleted as Qt deletes one: PySide 6.8 (the Linux packages) can crash later on when
+    Python drops a main window that is no longer named, which the app never does."""
     from refract.ui.main_window import MainWindow
 
-    w = MainWindow()
-    w.new_graph_style = "default"
-    yield w
-    if w.doc is not None:
-        w.doc.undo.setClean()
-    w.close()
-    w.deleteLater()
+    made = []
+
+    def make():
+        made.append(MainWindow())
+        made[-1].new_graph_style = "default"
+        return made[-1]
+
+    yield make
+    for w in made:
+        if w.doc is not None:
+            w.doc.undo.setClean()
+        w.close()
+        w.deleteLater()
+
+
+@pytest.fixture
+def w(another):
+    return another()
 
 
 def choose(w, change):
@@ -112,14 +125,11 @@ def test_theme_button_and_follow_button(w, app):
     assert w.a_dark.isChecked() and not w.a_light.isChecked() and look.is_dark()
 
 
-def test_chosen_theme_is_there_at_the_next_start(w):
-    from refract.ui.main_window import MainWindow
-
+def test_chosen_theme_is_there_at_the_next_start(w, another):
     w.a_dark.trigger()
     look.use_theme("system")
-    w2 = MainWindow()
+    w2 = another()
     assert look.is_dark() and look.DARK["panel"] in w2.styleSheet() and w2.a_dark.isChecked()
-    w2.close()
 
 
 def test_a_forced_theme_goes_first(w, monkeypatch):
@@ -171,7 +181,7 @@ def test_groups_and_commands_of_the_toolbar(w):
     assert rb.shown[:2] == ["Undo", "Sheet"]
 
 
-def test_the_toolbar_page_goes_back_on_cancel_and_stays_on_ok(w):
+def test_the_toolbar_page_goes_back_on_cancel_and_stays_on_ok(w, another):
     own = list(w.ribbon.shown)
     d = S.SettingsDialog(w, S.TOOLBAR)
     d.toolbar.tree.topLevelItem(0).setCheckState(0, Qt.Unchecked)
@@ -180,11 +190,8 @@ def test_the_toolbar_page_goes_back_on_cancel_and_stays_on_ok(w):
     d.reject()
     assert w.ribbon.shown == own
     choose(w, lambda d: d.toolbar.tree.topLevelItem(0).setCheckState(0, Qt.Unchecked))
-    from refract.ui.main_window import MainWindow
-
-    w2 = MainWindow()
+    w2 = another()
     assert w.ribbon.shown == w2.ribbon.shown == own[1:]
-    w2.close()
 
 
 def test_a_layout_of_another_version(w):
@@ -224,22 +231,19 @@ def test_first_window_shows_the_toolbar_on_one_line(w, app):
     assert w.ribbon.one_line() > need and flow.heightForWidth(w.ribbon.host.width()) > flow.heightForWidth(9000)
 
 
-def test_window_as_it_was(w, app):
-    from refract.ui.main_window import MainWindow
-
+def test_window_as_it_was(w, app, another):
     prefs.put("view/window", "last")
     w.show()
     w.resize(700, 600)
     app.processEvents()
     w.close()
-    w2 = MainWindow()
+    w2 = another()
     w2.open_on_screen()
     assert w2.height() == 600 and w2.width() < w2.start_width()  # (the test screen is 800 px wide)
     prefs.put("view/window", "toolbar")
     w2.open_on_screen()
     room = w2.screen().availableSize()
     assert w2.width() == min(w2.start_width(), room.width()) and w2.height() <= room.height()
-    w2.close()
 
 
 # ------------------------------------------------- graphs, files, analyses
@@ -418,11 +422,14 @@ def test_printed_header_and_grid(w, tmp_path):
         return pypdfium2.PdfDocument(str(tmp_path / name))[0]
 
     pypdfium2 = pytest.importorskip("pypdfium2")
-    plain = printed("a.pdf", "")
-    assert "My project" not in plain.get_textpage().get_text_range()
-    assert "My project" in printed("b.pdf", "My project").get_textpage().get_text_range()
+
+    def drawn(name, header=""):  # (not the PDF's text: on Windows Qt draws the letters as shapes)
+        return len(list(printed(name, header).get_objects()))
+
+    plain = drawn("a.pdf")
+    assert drawn("b.pdf", "My project") > plain > 0
     prefs.put("print/grid", True)
-    assert len(list(printed("c.pdf", "").get_objects())) > len(list(plain.get_objects()))
+    assert drawn("c.pdf") > plain
 
 
 def test_printed_grid_leaves_headings_open():
@@ -695,3 +702,22 @@ def test_a_sheet_fitted_when_it_comes_back(w, app, how):
         assert v.canvas.width() <= room.width() and v.canvas.height() <= room.height()
         assert v.zoom_scale() == pytest.approx(fitted, rel=0.02)
         prefs.put("view/zoom", "own")
+
+
+def test_no_dialog_has_an_accept_and_a_reject_of_its_own():
+    """PySide 6.8 (the Linux packages) damages memory when such a dialog goes, both being connected to its buttons."""
+    import importlib
+    import pkgutil
+
+    import refract.ui
+
+    for m in pkgutil.iter_modules(refract.ui.__path__):
+        if m.name != "__main__":
+            importlib.import_module(f"refract.ui.{m.name}")
+
+    def below(c):
+        return {c, *(x for s in c.__subclasses__() for x in below(s))}
+
+    for c in below(QDialog):
+        own = {n for k in c.__mro__ if k.__module__.startswith("refract.") for n in ("accept", "reject") if n in vars(k)}
+        assert len(own) < 2, c
