@@ -797,10 +797,11 @@ def test_bracket_legs_of_significance_and_prism_brackets(app):
     assert g3.annotations[0]["points"][0] == (40.0, 60.0)
 
 
+@pytest.mark.parametrize("field", [0, 600])
 @pytest.mark.parametrize("kind", ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "nested"])
-def test_notes_of_the_format_panel_are_not_cut_off(kind, app):
-    """A form that asks for more width than the panel has gets the height of its wrapped note wrong."""
-    from PySide6.QtWidgets import QLabel
+def test_notes_of_the_format_panel_are_not_cut_off(kind, field, app):
+    """Also with fields that need more width than the panel has (the Windows style's)."""
+    from PySide6.QtWidgets import QDoubleSpinBox
 
     from refract.ui.main_window import MainWindow
 
@@ -813,14 +814,18 @@ def test_notes_of_the_format_panel_are_not_cut_off(kind, app):
     noted = 0
     for key in (None, "set.0", "title", "y.title", "x.labels", "legend.0"):
         v.canvas.select(key)
+        for box in v.panel.form_host.findChildren(QDoubleSpinBox):
+            box.setMinimumWidth(field)
         app.processEvents()
-        room = v.panel.maximumWidth() - 20  # its margins
-        assert v.panel.form_host.minimumSizeHint().width() <= room, key
-        for note in v.panel.form_host.findChildren(QLabel):
-            if note.wordWrap():
-                noted += 1
-                assert note.height() >= note.heightForWidth(note.width()), key
+        note = v.panel.note
+        if note.isVisible():
+            noted += 1
+            assert note.width() <= v.panel.width() and note.height() >= note.heightForWidth(note.width()), key
     assert noted >= 3
+    v.canvas.select("set.0")
+    v.canvas.group = ["set.0", "set.1"]
+    v.panel.show_for("set.0")
+    assert v.panel.note.isHidden() == (len(v.chosen_sets()) > 1)  # no note of the object before
     w.doc.undo.setClean()
     w.close()
     w.deleteLater()

@@ -103,7 +103,11 @@ LIC="$APP/Contents/Resources/LICENSES"
 cp "$LIC/NOTICE.txt" "$STAGE/Read Me.txt"
 cp "$LIC/Refract/LICENSE.txt" "$STAGE/License.txt"  # GPL-3.0: license and source beside the app
 cp "$LIC/Refract/refract-$VERSION-source.tar.gz" "$STAGE/"
-hdiutil create -quiet -volname "Refract $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO "$DMG"
+for try in 1 2 3; do  # a virus scan of the new files can make it fail with "Resource busy"
+  hdiutil create -ov -volname "Refract $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO "$DMG" && break
+  [ "$try" -lt 3 ] || exit 1
+  sleep 20
+done
 if [ -n "${REFRACT_SIGN_ID:-}" ]; then
   codesign --force --timestamp --sign "$REFRACT_SIGN_ID" "$DMG"
   if [ -n "${REFRACT_NOTARY_PROFILE:-}" ]; then

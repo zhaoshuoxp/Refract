@@ -5,7 +5,8 @@ look across platforms (CI uploads them from the Windows build):
 
 Uses the real platform plugin (not offscreen), so fonts, style and scaling are
 the system's own. Writes start.png, then one PNG per sheet of a sample project
-(generated tables only), three graphs at 300 dpi and the New Data Table dialog.
+(generated tables only), the Format panel of a data set, three graphs at 300 dpi
+and the New Data Table dialog.
 """
 
 from __future__ import annotations
@@ -74,6 +75,11 @@ def main() -> int:
         w.nav.setCurrentItem(item)
         name = "".join(c if c.isalnum() else "_" for c in item.text(0))[:40]
         shot(w, f"sheet_{i:02d}_{name}.png")
+
+    grouped = next(i for i, ng in enumerate(doc.project.native_graphs) if ng.table.kind == "grouped")
+    w.show_sheet(("ngraphs", grouped))
+    w.current_view().canvas.select("set.0")  # the Format panel with the most fields
+    shot(w, "format_panel.png")
 
     from refract.render import native
 

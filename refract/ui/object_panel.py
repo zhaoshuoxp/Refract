@@ -63,12 +63,18 @@ class ObjectPanel(QWidget):
         self.box.addWidget(self.heading)
         self.form_host = QWidget()
         self.box.addWidget(self.form_host)
+        self.note = QLabel()  # not a row of the form: wrapped for the panel's width, however wide the fields are
+        self.note.setWordWrap(True)
+        self.note.setObjectName("muted")
+        self.note.hide()
+        self.box.addWidget(self.note)
         self.box.addStretch(1)
         self.form: QFormLayout | None = None
         self.show_for(None)
 
     # ------------------------------------------------------------ building
     def _new_form(self) -> QFormLayout:
+        self.note.hide()
         old = self.form_host
         for w in old.findChildren(QWidget):  # losing the focus as it goes, a field must not change the next object
             w.blockSignals(True)
@@ -126,17 +132,15 @@ class ObjectPanel(QWidget):
             from PySide6.QtCore import QSize
 
             c.setIconSize(QSize(56, 18))
-        c.setMinimumWidth(80)  # not its longest item's: a form wider than the panel cuts off the note below it
+        c.setMinimumWidth(80)  # not its longest item's, which can be wider than the panel
         c.setCurrentIndex(max(0, c.findData(value)))
         c.currentIndexChanged.connect(lambda _i, n=name, c=c: self._change({n: c.currentData()}))
         self.form.addRow(label, c)
         return c
 
     def _note(self, text: str) -> None:
-        hint = QLabel(text)
-        hint.setWordWrap(True)
-        hint.setObjectName("muted")
-        self.form.addRow(hint)
+        self.note.setText(text)
+        self.note.show()
 
     def show_for(self, key: str | None) -> None:
         """Rebuild the panel for object `key` of the view's graph (None: the graph); the field in use stays in use."""
