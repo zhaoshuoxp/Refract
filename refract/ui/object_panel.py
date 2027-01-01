@@ -126,6 +126,7 @@ class ObjectPanel(QWidget):
             from PySide6.QtCore import QSize
 
             c.setIconSize(QSize(56, 18))
+        c.setMinimumWidth(80)  # not its longest item's: a form wider than the panel cuts off the note below it
         c.setCurrentIndex(max(0, c.findData(value)))
         c.currentIndexChanged.connect(lambda _i, n=name, c=c: self._change({n: c.currentData()}))
         self.form.addRow(label, c)

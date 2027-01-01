@@ -795,3 +795,32 @@ def test_bracket_legs_of_significance_and_prism_brackets(app):
     formatting.apply(g3, formatting.with_object({}, "abr.0", {"end": (4, 0.0, -6.0)}))
     assert g3.annotations[0]["points"][-1] == (120.0, 54.0)  # the right leg shorter, the rest as it was
     assert g3.annotations[0]["points"][0] == (40.0, 60.0)
+
+
+@pytest.mark.parametrize("kind", ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "nested"])
+def test_notes_of_the_format_panel_are_not_cut_off(kind, app):
+    """A form that asks for more width than the panel has gets the height of its wrapped note wrong."""
+    from PySide6.QtWidgets import QLabel
+
+    from refract.ui.main_window import MainWindow
+
+    w = MainWindow()
+    w.new_graph_style = "default"
+    w.new_project(T.make(kind, "Sample", sample=True))
+    w.show_sheet(("ngraphs", 0))
+    w.show()
+    v = w.current_view()
+    noted = 0
+    for key in (None, "set.0", "title", "y.title", "x.labels", "legend.0"):
+        v.canvas.select(key)
+        app.processEvents()
+        room = v.panel.maximumWidth() - 20  # its margins
+        assert v.panel.form_host.minimumSizeHint().width() <= room, key
+        for note in v.panel.form_host.findChildren(QLabel):
+            if note.wordWrap():
+                noted += 1
+                assert note.height() >= note.heightForWidth(note.width()), key
+    assert noted >= 3
+    w.doc.undo.setClean()
+    w.close()
+    w.deleteLater()
